@@ -227,8 +227,9 @@ class ActionExecutor:
     ) -> "ActionExecutor":
         """按 `config/runtime.json` 组装生产环境用的 `ActionExecutor`。
 
-        `dry_run`、`window_title`、`save_error_screenshots` 均读取自
-        `RuntimeConfig`（`wechat_helper.config.load_runtime_config`）；
+        `dry_run`、`window_title`、`save_error_screenshots`、`min_confidence`
+        （默认复用 `min_state_confidence`）均读取自 `RuntimeConfig`
+        （`wechat_helper.config.load_runtime_config`）；
         若 `save_error_screenshots` 为真且调用方未显式传入 `on_error`，
         自动接入 `make_error_screenshot_hook` 构建的默认截图钩子。
         其余构造参数可通过 `**overrides` 覆盖（供测试注入假依赖）。
@@ -240,6 +241,9 @@ class ActionExecutor:
             window_title=config.window_title,
             dry_run=config.dry_run,
             save_error_screenshots=config.save_error_screenshots,
+            # 复用页面状态判定阈值作为动作置信度门槛的默认值，调用方仍可用
+            # **overrides 显式覆盖（例如为某个动作单独设置更高的阈值）。
+            min_confidence=config.min_state_confidence,
         )
         if config.save_error_screenshots and "on_error" not in overrides:
             params["on_error"] = make_error_screenshot_hook(
