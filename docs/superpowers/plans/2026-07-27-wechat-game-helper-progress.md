@@ -1,36 +1,43 @@
 # Windows 微信小游戏合作副本辅助工具任务进度
 
-> 更新时间：2026-07-27
+> 更新时间：2026-07-27 22:10（分支 `feature/automation-tasks`）
 >
 > 依据当前工作区代码、素材目录、测试结果和实施计划整理。状态分为：已完成、部分完成、未开始。
+>
+> 逐次改动见文末「变更记录」。
 
 ## 总体状态
 
-当前完成的是“基础工程、纯逻辑策略、素材索引、窗口截图骨架和基础页面签名加载”。
+当前完成的是“基础工程与配置系统、OpenCV 模板匹配、多锚点页面识别、动作执行安全门控、纯逻辑策略、素材索引，以及组队流程（主城→发出邀请→队友加入判定→挑战门控）的决策层”。
 
-当前尚未完成的是“真实 OpenCV 页面识别、OCR、12 格动态识别、组队动作链、战斗实际操作和自动循环”。程序目前不会在未知状态下盲目点击。
+当前尚未完成的是“OCR、12 格棋盘动态识别、战斗实际操作、宝箱与结算自动化和完整自动循环”。组队与挑战的**决策逻辑**已就绪，但产出这些判断所需的**视觉输入**（队友卡片/请离按钮模板、票券数字）尚未接入，因此还不能真正跑通组队。程序目前不会在未知状态下盲目点击。
 
 ```text
 基础工程与测试             已完成
+配置系统与依赖清单         已完成
 技能配置与战斗决策         已完成
 素材索引                   已完成
 常驻程序与热键             已完成
 窗口截图                   已完成
-基础页面签名加载           已完成
-OpenCV 正式识别            未开始
+OpenCV 模板匹配            已完成
+多锚点页面识别             已完成
+动作执行与安全门控         已完成
+组队自动化（决策层）       已完成
+组队自动化（视觉输入）     未开始
 OCR                        未开始
-组队自动化                 未开始
 战斗棋盘识别               未开始
 自动召唤/合成/强化         未开始
 宝箱与结算自动化           未开始
 完整监督运行               未开始
 ```
 
+测试：`python -m unittest discover -s tests` 当前 **160 项全部通过**。
+
 ## 按顺序的任务清单
 
 ### Task 1：依赖和配置基础
 
-状态：`未开始`
+状态：`已完成`（提交 `dff7652`）
 
 计划目标：
 
@@ -42,20 +49,17 @@ OCR                        未开始
 
 当前情况：
 
-- 目前没有正式的 `requirements.txt`；
-- 目前没有正式的 `config/` 目录；
-- F8/F9 热键和窗口标题暂时写在 Python 运行时中；
-- 现有素材检查入口可以运行，但不是完整配置系统。
-
-下一步交付：
-
-- 配置文件加载器；
-- 配置格式测试；
-- OpenCV、Pillow 和 OCR 依赖说明。
+- `requirements.txt` 已列出 Pillow / opencv-python / numpy；
+- `config/runtime.json` 含窗口标题、客户区尺寸、F8/F9 热键、截图间隔、
+  `min_state_confidence`、缓存目录、异常截图上限，且 `dry_run` 默认为 `true`；
+- `config/regions.json` 已覆盖全部按钮、12 格英雄格子、资源与结算区域，
+  全部使用 0.0~1.0 相对坐标；
+- `wechat_helper/config.py` 负责 UTF-8 加载与校验，非法区域坐标、缺失字段
+  会在启动时报错；测试见 `tests/test_config.py`。
 
 ### Task 2：OpenCV 视觉适配器
 
-状态：`未开始`
+状态：`已完成`（提交 `e2d511b`、`15877c5`）
 
 计划目标：
 
@@ -66,63 +70,60 @@ OCR                        未开始
 
 当前情况：
 
-- 当前环境检测到 Pillow 可用；
-- 当前环境未检测到 OpenCV；
-- `wechat_helper/recognizer.py` 目前是 Pillow 的基础区域差异评分器；
-- Pillow 版本用于验证接口，不作为最终复杂画面识别方案。
-
-下一步交付：
-
-- `wechat_helper/cv_matcher.py`；
-- OpenCV 版本模板匹配测试；
-- 将现有识别器切换为 OpenCV 后端。
+- 当前环境已安装 OpenCV 4.11.0 + numpy 1.26.2；
+- `wechat_helper/cv_matcher.py` 提供 `TemplateMatcher`：同一目标可登记多个
+  模板，尺寸归一化后参与匹配（`match`），另有保持模板原始尺寸的精确定位
+  方法 `locate`（用于取得子位置坐标）；
+- `wechat_helper/recognizer.py` 保留 Pillow 评分器作为默认后端，可通过参数
+  切换到 `cv_matcher.CvImageMatcher`；延迟导入 `cv2`，使默认路径不强制依赖；
+- 页面锚点识别（Task 3）已实际使用 OpenCV 后端；测试见 `tests/test_cv_matcher.py`。
 
 ### Task 3：页面锚点识别
 
-状态：`部分完成`
+状态：`已完成`（提交 `75dcc43`、修复 `7592ea1`）
 
 已完成：
 
-- [x] `wechat_helper/recognizer.py` 基础状态评分器；
-- [x] `wechat_helper/workflow.py` 加载 Windows 图 1～图 9；
-- [x] 图 1～图 9映射为页面状态；
-- [x] 未知状态可以返回 `UNKNOWN`。
-
-未完成：
-
-- [ ] 使用多个独立锚点确认页面；
-- [ ] 使用 OpenCV 模板匹配；
-- [ ] 增加连续帧确认；
-- [ ] 增加状态置信度和超时；
-- [ ] 验证动态数字、伤害数字和动画对识别的影响；
-- [ ] 将红点明确排除在状态条件之外。
+- [x] `wechat_helper/page_signatures.py`：多锚点页面签名，锚点模板在运行时
+      从 `用户游戏截图/` 按 region 裁剪，不在代码中硬编码坐标或图片；
+- [x] 锚点匹配复用 `cv_matcher.TemplateMatcher`（OpenCV 归一化模板匹配）；
+- [x] `ContinuousStateConfirmer` 连续帧确认，过滤单帧抖动；
+- [x] 每状态可配 `min_anchor_hits`/`confirm_frames`/`timeout_ms`/
+      `min_confidence`，默认阈值取自 `config/runtime.json`；
+- [x] `wechat_helper/workflow.py` 的 `WorkflowStateTracker.observe`
+      串联“单帧识别 + 连续帧确认”，未知页面返回 `UNKNOWN_STATE`；
+- [x] 动态内容污染修复：锚点区域重新标定，避开玩家昵称、动态数字与动画，
+      并补充锚点抗扰动测试（连续遮挡边缘而非随机散点）；
+- [x] 超时判定基准修复：改用相邻帧间隔而非首帧起算；
+- [x] 红点未出现在任何状态签名中，明确不作为状态条件。
 
 ### Task 4：动作调度与安全门控
 
-状态：`部分完成`
+状态：`已完成`（提交 `15a6b20`，修复 `681db04`、`cc15c71`）
 
 已完成：
 
-- [x] F8 启动/暂停；
-- [x] F9 停止并退出；
-- [x] 常驻线程和停止事件；
-- [x] 未知状态暂停；
-- [x] `ActionGate` 拒绝未知状态点击；
-- [x] Windows 客户区相对坐标点击接口。
+- [x] F8 启动/暂停、F9 停止并退出、常驻线程和停止事件；
+- [x] `wechat_helper/actions.py` 的 `ActionExecutor` 作为所有自动点击的
+      唯一安全出口，逐项门控：运行状态非 RUNNING、页面状态未知、意图过期
+      （`state`/`state_version` 与 `confirm_state` 不一致）、动作未登记坐标、
+      置信度低于阈值、动作处于冷却期、窗口找不到或不在前台；
+- [x] `dry_run`（默认 `true`）：通过全部门控后只记录 `DRY_RUN` 日志，
+      不发送真实鼠标输入；
+- [x] 动作日志 `ActionLogEntry` 记录每次执行与拒绝原因；
+- [x] 异常截图钩子按 `max_error_screenshots` 上限滚动清理，不会撑满磁盘；
+- [x] `min_confidence` 改为必填参数（`cc15c71`），避免置信度门控被默认值
+      静默关闭。
 
-未完成：
+未完成（留待后续任务）：
 
-- [ ] 独立的 `ActionExecutor`；
-- [ ] 动作冷却和连续点击保护；
-- [ ] 窗口失焦自动暂停；
-- [ ] `dry_run` 配置；
 - [ ] 点击前后画面校验；
-- [ ] 拖动合成动作；
-- [ ] 完整动作日志和异常截图。
+- [ ] 拖动合成动作的真实轨迹合成——目前拖动即便 `dry_run=False` 也只记
+      `DRY_RUN`，不冒充“已执行”，实际实现随 Task 8 接入。
 
 ### Task 5：主城到组队大厅
 
-状态：`已完成（含执行结果确认修复）`
+状态：`已完成`（提交 `f6466e3`，修复 `c5a9ccc`）
 
 计划目标：
 
@@ -148,7 +149,7 @@ OCR                        未开始
 
 ### Task 6：队友加入和发起挑战
 
-状态：`纯逻辑层已完成，待接入视觉层`
+状态：`决策层已完成，待接入视觉输入`（提交 `ba01ded`）
 
 计划目标：
 
@@ -267,19 +268,60 @@ OCR                        未开始
 
 ## 已完成文件
 
+- `requirements.txt`：Pillow / opencv-python / numpy；
+- `config/runtime.json`、`config/regions.json`、`config/page_signatures.json`：
+  运行参数、相对坐标区域、页面锚点签名；
+- `wechat_helper/config.py`：UTF-8 配置加载与校验；
 - `wechat_helper/app.py`：素材检查入口和常驻入口；
 - `wechat_helper/runtime.py`：运行状态、F8/F9 控制基础；
 - `wechat_helper/window.py`：窗口查找、客户区截图和鼠标点击接口；
 - `wechat_helper/vision.py`：相对区域换算和安全门控；
-- `wechat_helper/recognizer.py`：Pillow 基础评分器；
-- `wechat_helper/workflow.py`：图 1～图 9页面签名加载；
+- `wechat_helper/cv_matcher.py`：OpenCV 模板匹配（`match`/`locate`）；
+- `wechat_helper/recognizer.py`：Pillow 评分器 + 可切换的 OpenCV 后端；
+- `wechat_helper/page_signatures.py`：多锚点页面签名、连续帧确认；
+- `wechat_helper/workflow.py`：页面状态跟踪流水线；
+- `wechat_helper/actions.py`：`ActionExecutor` 安全门控与动作日志；
+- `wechat_helper/team_workflow.py`：组队状态机 `TeamWorkflowEngine`；
+- `wechat_helper/policy/team_policy.py`：队友加入判定与挑战票券保护；
 - `wechat_helper/policy/skill_policy.py`：技能优先级和刷新规则；
 - `wechat_helper/policy/battle_policy.py`：银币、格子和基础动作策略；
 - `wechat_helper/assets/catalog.py`：英雄模板和棋盘参考图索引；
-- `tests/`：当前 `24` 项测试通过；
+- `tests/`：当前 `160` 项测试全部通过；
 - `技能/技能选择优先级.txt`：用户可维护技能配置；
 - `docs/superpowers/plans/2026-07-27-wechat-game-helper.md`：完整实施计划。
 
 ## 当前交接结论
 
-当前仓库可以继续开发，但不能宣称已经完成自动化功能。下一位接手者应从 Task 1 开始补配置和 OpenCV 依赖，然后按 Task 2～Task 10顺序推进。每个任务都必须遵循：先写失败测试、确认失败、实现最小功能、重新运行测试、再进入下一任务。
+当前仓库可以继续开发，但**不能宣称已经完成自动化功能**：组队与挑战的决策逻辑已就绪且有测试覆盖，但视觉输入还没接上，尚未在真实游戏窗口中做过人工监督运行。
+
+下一位接手者的建议顺序：先补齐视觉输入侧（队友卡片/请离按钮模板匹配、票券与银币 OCR，即 `TextRecognizer`），这是 Task 6 收尾与 Task 7/8 的共同前置；再按 Task 7～Task 10 推进。每个任务都必须遵循：先写失败测试、确认失败、实现最小功能、重新运行测试、再进入下一任务。
+
+## 变更记录
+
+按时间倒序记录本分支（`feature/automation-tasks`）的改动。日期均为 2026-07-27。
+
+| 时间 | 提交 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| 22:10 | （本次） | docs | 校准进度文档：Task 1～4 由“未开始/部分完成”更正为已完成（代码与测试早已交付但文档未同步），刷新总体状态与文件清单，新增本变更记录 |
+| 21:50 | `ba01ded` | feat | Task 6 决策层：新增 `policy/team_policy.py`（队友加入判定、挑战票券保护、不按昵称筛选），`TeamWorkflowEngine` 增加 `TEAM_READY` 分支与 `lobby` 参数；新增 `tests/test_team_ready.py` 23 项 |
+| 21:42 | `c5a9ccc` | fix | 幂等标志改为经 `notify_result` 回填执行结果后才置位，修复动作被门控拒绝（如窗口失焦）后「发布招募」永不重试、流程静默漂向邀请超时的缺陷 |
+| 20:21 | `f6466e3` | feat | Task 5：新增 `TeamWorkflowEngine`，覆盖主城 → 合作模式 → 组队大厅 → 发出邀请；标定主城/合作模式按钮坐标写入 `config/regions.json` |
+| 20:04 | `cc15c71` | fix | `ActionExecutor.min_confidence` 改为必填参数，避免置信度门控被默认值静默关闭 |
+| 19:53 | `681db04` | fix | `ActionExecutor.build` 默认复用 `min_state_confidence` 作为置信度门槛 |
+| 19:52 | `15a6b20` | feat | Task 4：新增 `ActionExecutor`，作为所有自动点击的唯一安全出口（状态/过期/置信度/冷却/前台门控 + `dry_run` + 动作日志 + 异常截图） |
+| 19:32 | `7592ea1` | fix | Task 3 复审修复：锚点区域重标定以避开动态内容污染，超时判定改用相邻帧间隔基准，补充锚点抗扰动测试 |
+| 18:54 | `75dcc43` | feat | Task 3：新增多锚点页面识别 `page_signatures.py`，取代整图评分雏形 |
+| 18:31 | `15877c5` | fix | `TemplateMatcher` 新增 `locate` 精确定位子位置方法 |
+| 18:23 | `e2d511b` | feat | Task 2：新增 OpenCV 模板匹配视觉适配器 `cv_matcher.py` |
+| 18:14 | `3a33b94` | fix | 修复技能优先级双正则一致性隐患并补充交叉测试 |
+| 18:04 | `dff7652` | feat | Task 1：增加配置系统（`config/*.json` + `config.py`）与依赖清单 |
+
+### 已修正的两类问题（供后续复盘）
+
+1. **状态标志早置位**（`c5a9ccc`）：引擎在“产生动作意图”的同刻就把
+   `recruit_published` 等幂等标志置真，等同于假定动作必然成功。一旦执行器
+   拒绝该动作，标志已永久置位，重试路径彻底消失。修正原则——**状态变更必须
+   跟随执行结果确认，不能跟随意图产生**；同一模式已应用于 `challenge_started`。
+2. **文档与实现脱节**（本次）：Task 1～4 早已交付，进度文档仍写“未开始”，
+   容易让接手者重复劳动或误判风险。修正原则——**功能改动与进度文档同一次
+   提交内同步更新**（见 CLAUDE.md「开发流程要求」）。
