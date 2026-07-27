@@ -342,11 +342,18 @@ class AnchorPageClassifier:
 
 @dataclass
 class _PendingState:
-    """尚未达到确认帧数的候选状态及其累计信息。"""
+    """尚未达到确认帧数的候选状态及其累计信息。
+
+    `last_seen_ms` 记录的是**最近一次**命中该候选状态的时间戳（而非该候选
+    状态第一次出现的时间戳）——超时判定必须比较“相邻两次命中之间的间隔”，
+    而不是“距离连续序列起点的总时长”，否则 `confirm_frames` 较大（如
+    VICTORY_RESULT 的 3）时，即便每一帧都紧邻上一帧、连续性从未真正中断，
+    也会仅仅因为“序列总时长”超过 `timeout_ms` 而被错误重置。
+    """
 
     state: str
     count: int
-    first_seen_ms: float
+    last_seen_ms: float
 
 
 class ContinuousStateConfirmer:
@@ -356,8 +363,11 @@ class ContinuousStateConfirmer:
 
     - 单帧命中不会立即切换已确认状态；
     - 同一状态连续命中达到该状态配置的 `confirm_frames` 次数后才切换；
-    - 若相邻两次命中之间的时间间隔超过该状态配置的 `timeout_ms`，视为
-      连续性中断，累计计数重新从 1 开始；
+    - 若**相邻两次命中之间**的时间间隔超过该状态配置的 `timeout_ms`（即
+      本次命中时间戳减去上一次命中时间戳，而非减去连续序列第一次命中的
+      时间戳），视为连续性中断，累计计数重新从 1 开始；`confirm_frames`
+      较大的状态（如 VICTORY_RESULT 的 3）也不会因为“序列总时长”较长而
+      被误判为超时——只要每相邻两帧间隔都未超过 `timeout_ms` 即可；
     - 切换为 `UNKNOWN` 同样遵循以上规则（默认沿用 `unknown_confirm_frames`/
       `unknown_timeout_ms`，避免瞬时误判把已确认的真实状态错误地清空）。
     """
@@ -399,14 +409,18 @@ class ContinuousStateConfirmer:
             return self._confirmed_state
 
         if self._pending is None or self._pending.state != detected_state:
-            self._pending = _PendingState(state=detected_state, count=1, first_seen_ms=timestamp_ms)
+            self._pending = _PendingState(state=detected_state, count=1, last_seen_ms=timestamp_ms)
         else:
-            elapsed = timestamp_ms - self._pending.first_seen_ms
+            # 用“本次命中”与“上一次命中”的间隔判定超时，而不是与本连续
+            # 序列第一次命中的间隔——避免 confirm_frames 较大的状态仅因
+            # 序列总时长较长（但相邻帧间隔始终正常）而被误判为超时中断。
+            elapsed = timestamp_ms - self._pending.last_seen_ms
             if elapsed > self._timeout_ms(detected_state):
                 # 相邻命中间隔过长，不算“连续”，重新计数。
-                self._pending = _PendingState(state=detected_state, count=1, first_seen_ms=timestamp_ms)
+                self._pending = _PendingState(state=detected_state, count=1, last_seen_ms=timestamp_ms)
             else:
                 self._pending.count += 1
+                self._pending.last_seen_ms = timestamp_ms  # 更新为最近一次命中时间戳
 
         if self._pending.count >= self._required_frames(detected_state):
             self._confirmed_state = detected_state

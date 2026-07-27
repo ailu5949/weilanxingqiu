@@ -51,6 +51,35 @@ def _noise_image(width: int, height: int, seed: int) -> Image.Image:
     return Image.fromarray(array, mode="RGB")
 
 
+def _perturb_region(
+    image: Image.Image, region: Region, *, fraction: float = 0.25, seed: int = 0
+) -> Image.Image:
+    """把 `image` 中 `region`（相对坐标）对应像素区域**靠右 `fraction` 比例
+    的连续像素块**替换为纯色，模拟审查扰动实验（"区域 25% 像素替换后分数
+    骤降到阈值以下"），用于验证：即便某个锚点因动态内容变化（如数字跳动）
+    /局部遮挡而被破坏，其余锚点仍应足以维持状态判定，或该状态应安全退化
+    为 UNKNOWN 而不是误判为其他状态。
+
+    这里用**连续色块**而非随机散点噪声：真实场景中的动态数字/遮挡都是
+    连续区域的内容替换，对 `cv2.matchTemplate` 归一化互相关分数的破坏力
+    与审查者的扰动实验结果一致（连续色块会显著降低分数，等量的随机散点
+    噪声则会被归一化匹配部分“平均掉”，达不到审查报告中 0.65～0.69 的
+    骤降幅度）。`seed` 参数保留用于兼容旧调用签名，当前实现未使用随机数。
+
+    返回一张新图像（不修改传入的 `image`）。
+    """
+    del seed  # 连续色块扰动不依赖随机数，仅保留参数以兼容调用方
+    perturbed = image.copy()
+    width, height = perturbed.size
+    left, top, right, bottom = region.to_pixels(width, height)
+
+    array = np.array(perturbed)
+    cut_width = max(1, int((right - left) * fraction))
+    array[top:bottom, right - cut_width : right] = (128, 128, 128)
+
+    return Image.fromarray(array, mode="RGB")
+
+
 class LoadPageSignaturesTests(unittest.TestCase):
     """配置文件加载与校验。"""
 
@@ -255,6 +284,102 @@ class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
         self.assertEqual(result.state, "UNKNOWN")
 
 
+class AnchorPerturbationRobustnessTests(unittest.TestCase):
+    """审查发现 2/4：BATTLE 的“波次标签/资源栏”、TEAM_LOBBY_EMPTY 的“挑战按钮”、
+    UPGRADE_SELECTION 的“请选择标题”此前几乎全由动态数字构成，一旦局部像素
+    发生变化（对应真实对局中数字变化）匹配分数会骤降到阈值以下。修复后这些
+    锚点已收紧为纯静态区域，本组测试用“25% 像素替换为纯色”模拟局部扰动，
+    验证：
+
+    1. 扰动确实会让被扰动锚点自身的匹配分数跌破 `min_confidence`（证明扰动
+       足够剧烈，不是没起作用的“伪扰动”）；
+    2. 但由于每个状态都配置了 >= 3 个独立锚点（`min_anchor_hits` 仍为 2），
+       其余未被扰动的锚点足以维持该状态的正确判定，不会退化、也不会误判
+       为其他状态。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.signatures = load_page_signatures()
+        cls.matcher = build_anchor_matcher(cls.signatures, screenshot_root=SCREENSHOT_ROOT)
+        cls.classifier = AnchorPageClassifier(cls.signatures, cls.matcher)
+
+    def _assert_anchor_score_drops_below_threshold(self, state, anchor_name, frame):
+        signature = self.signatures[state]
+        anchor = next(a for a in signature.anchors if a.name == anchor_name)
+        detection = self.matcher.match(
+            frame, f"{state}::{anchor_name}", anchor.region, threshold=0.0
+        )
+        self.assertIsNotNone(detection)
+        self.assertLess(
+            detection.score,
+            signature.min_confidence,
+            msg=f"扰动后「{state}」锚点「{anchor_name}」的分数仍未跌破阈值，扰动力度不足以验证鲁棒性",
+        )
+
+    def test_battle_still_confirmed_when_wave_label_anchor_is_perturbed(self):
+        reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
+        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "波次标签")
+        perturbed = _perturb_region(reference, anchor.region, seed=1)
+
+        self._assert_anchor_score_drops_below_threshold("BATTLE", "波次标签", perturbed)
+
+        result = self.classifier.classify(perturbed)
+        self.assertEqual(result.state, "BATTLE")
+        self.assertIn("资源栏", result.anchor_hits)
+        self.assertIn("左侧格子", result.anchor_hits)
+
+    def test_battle_still_confirmed_when_resource_bar_anchor_is_perturbed(self):
+        reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
+        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "资源栏")
+        perturbed = _perturb_region(reference, anchor.region, seed=2)
+
+        self._assert_anchor_score_drops_below_threshold("BATTLE", "资源栏", perturbed)
+
+        result = self.classifier.classify(perturbed)
+        self.assertEqual(result.state, "BATTLE")
+        self.assertIn("波次标签", result.anchor_hits)
+        self.assertIn("左侧格子", result.anchor_hits)
+
+    def test_battle_falls_back_to_unknown_when_two_of_three_anchors_perturbed(self):
+        """波次标签 + 资源栏同时被破坏时，只剩“左侧格子”一个锚点命中，
+        不足 `min_anchor_hits`（2），应安全退化为 UNKNOWN，而不是误判为
+        其他状态。"""
+        reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
+        wave_anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "波次标签")
+        resource_anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "资源栏")
+
+        perturbed = _perturb_region(reference, wave_anchor.region, seed=3)
+        perturbed = _perturb_region(perturbed, resource_anchor.region, seed=4)
+
+        result = self.classifier.classify(perturbed)
+        self.assertEqual(result.state, "UNKNOWN")
+
+    def test_upgrade_selection_still_confirmed_when_title_anchor_is_perturbed(self):
+        reference = Image.open(SCREENSHOT_ROOT / "Windows图7_强化选择.png").convert("RGB")
+        anchor = next(a for a in self.signatures["UPGRADE_SELECTION"].anchors if a.name == "请选择标题")
+        perturbed = _perturb_region(reference, anchor.region, seed=5)
+
+        self._assert_anchor_score_drops_below_threshold("UPGRADE_SELECTION", "请选择标题", perturbed)
+
+        result = self.classifier.classify(perturbed)
+        self.assertEqual(result.state, "UPGRADE_SELECTION")
+        self.assertIn("刷新按钮", result.anchor_hits)
+        self.assertIn("当局剩余观看次数", result.anchor_hits)
+
+    def test_team_lobby_still_confirmed_when_challenge_button_anchor_is_perturbed(self):
+        reference = Image.open(SCREENSHOT_ROOT / "Windows图3_组队大厅.png").convert("RGB")
+        anchor = next(a for a in self.signatures["TEAM_LOBBY_EMPTY"].anchors if a.name == "挑战按钮")
+        perturbed = _perturb_region(reference, anchor.region, seed=6)
+
+        self._assert_anchor_score_drops_below_threshold("TEAM_LOBBY_EMPTY", "挑战按钮", perturbed)
+
+        result = self.classifier.classify(perturbed)
+        self.assertEqual(result.state, "TEAM_LOBBY_EMPTY")
+        self.assertIn("邀请卡片", result.anchor_hits)
+        self.assertIn("队长标签", result.anchor_hits)
+
+
 class ContinuousStateConfirmerTests(unittest.TestCase):
     """连续帧确认逻辑：避免单帧误判导致状态抖动。"""
 
@@ -346,6 +471,46 @@ class ContinuousStateConfirmerTests(unittest.TestCase):
 
         self.assertEqual(confirmed_after_two, "UNKNOWN")
         self.assertEqual(confirmed_after_three, "STATE_B")
+
+    def test_timeout_uses_gap_between_consecutive_hits_not_gap_from_first_hit(self):
+        """审查发现 3（回归测试）：`confirm_frames=3` 时（对应 VICTORY_RESULT 的
+        真实配置），超时判定必须比较“相邻两次命中之间”的间隔，而不是“距离
+        连续序列第一次命中”的间隔。
+
+        构造：timeout_ms=1000，三次命中分别发生在 t=0 / t=900 / t=1700。
+        - 相邻间隔：900-0=900ms，1700-900=800ms，均未超过 1000ms → 应正常
+          累计到 3 帧并确认为 STATE_A；
+        - 若错误地用“距首次命中的间隔”判断（旧实现的 bug），第三帧的
+          1700-0=1700ms > 1000ms 会被误判为超时中断，导致重新计数为 1，
+          永远无法在第三帧就确认，退化为 confirm_frames=3 的状态“更早误
+          触发重置”（对应 VICTORY_RESULT 的真实故障场景）。
+        """
+        confirmer = ContinuousStateConfirmer(self._signatures(confirm_frames=3, timeout_ms=1000))
+
+        confirmed_after_one = confirmer.update("STATE_A", timestamp_ms=0)
+        confirmed_after_two = confirmer.update("STATE_A", timestamp_ms=900)
+        confirmed_after_three = confirmer.update("STATE_A", timestamp_ms=1700)
+
+        self.assertEqual(confirmed_after_one, "UNKNOWN")
+        self.assertEqual(confirmed_after_two, "UNKNOWN")
+        self.assertEqual(confirmed_after_three, "STATE_A")
+
+    def test_timeout_still_triggers_when_a_single_gap_exceeds_timeout(self):
+        """与上一测试对照：只要有任意相邻两帧间隔本身就超过 timeout_ms，
+        仍应正确判定为超时中断并重新计数（证明修复没有把超时判定彻底关闭，
+        只是改成了“相邻帧间隔”而不是“距首帧间隔”）。"""
+        confirmer = ContinuousStateConfirmer(self._signatures(confirm_frames=3, timeout_ms=1000))
+
+        confirmer.update("STATE_A", timestamp_ms=0)
+        confirmer.update("STATE_A", timestamp_ms=900)
+        # 第二、三次命中之间间隔 1200ms > timeout_ms(1000ms)，中断重新计数为 1。
+        confirmed_after_gap = confirmer.update("STATE_A", timestamp_ms=2100)
+        self.assertEqual(confirmed_after_gap, "UNKNOWN")
+
+        # 重新计数后再连续命中两次（间隔均在 timeout_ms 内）才能凑够 3 帧确认。
+        confirmer.update("STATE_A", timestamp_ms=2200)
+        confirmed_after_three_more = confirmer.update("STATE_A", timestamp_ms=2300)
+        self.assertEqual(confirmed_after_three_more, "STATE_A")
 
 
 if __name__ == "__main__":
