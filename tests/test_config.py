@@ -43,18 +43,7 @@ REQUIRED_REGION_KEYS = [
     "挑战按钮",
     "队友区域",
     "请离按钮",
-    "英雄格子_01",
-    "英雄格子_02",
-    "英雄格子_03",
-    "英雄格子_04",
-    "英雄格子_05",
-    "英雄格子_06",
-    "英雄格子_07",
-    "英雄格子_08",
-    "英雄格子_09",
-    "英雄格子_10",
-    "英雄格子_11",
-    "英雄格子_12",
+    "己方棋盘区域",
     "银币",
     "召唤费用",
     "强化费用",
@@ -194,11 +183,26 @@ class LoadRegionsConfigTests(unittest.TestCase):
         for key in REQUIRED_REGION_KEYS:
             self.assertIn(key, regions, msg=f"缺少必须的区域：{key}")
 
-    def test_hero_slot_regions_cover_all_twelve_slots(self):
-        regions = load_regions_config()
-        hero_slot_keys = [name for name in regions if name.startswith("英雄格子_")]
+    def test_no_fixed_hero_slot_regions(self):
+        """棋盘格子不得配成固定坐标。
 
-        self.assertEqual(len(hero_slot_keys), 12)
+        第 8 格起解锁位置随机（`slot_unlocked = min(7 + summon_count // 5, 12)`），
+        因此不存在「第 8 格固定在某坐标」这回事；格子必须在己方棋盘区域内
+        动态检测，配置里只保留棋盘整体范围。
+        """
+        regions = load_regions_config()
+
+        fixed_slot_keys = [name for name in regions if name.startswith("英雄格子_")]
+
+        self.assertEqual(fixed_slot_keys, [], msg="棋盘格子位置随机，不能写死为固定区域")
+
+    def test_own_board_region_stays_on_left_half(self):
+        """己方棋盘区域必须完全落在画面左半边，绝不覆盖右侧队友棋盘。"""
+        region = load_regions_config()["己方棋盘区域"]
+
+        self.assertLessEqual(
+            region.x + region.width, 0.5, msg="己方棋盘区域越过中线，会扫到右侧队友棋盘"
+        )
 
     def test_out_of_range_region_raises_config_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

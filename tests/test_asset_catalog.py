@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,10 +23,20 @@ class AssetCatalogTests(unittest.TestCase):
         self.assertTrue(all("棋盘+英雄" in path.parts for path in board_paths))
 
     def test_keeps_incomplete_template_set_without_failing(self):
-        catalog = AssetCatalog(Path("英雄"))
+        """素材不全时只收录已有文件，不报错也不臆造缺失项。
 
-        self.assertIn(HeroTemplate("冰姬", 2, "朝右"), catalog.hero_templates)
-        self.assertNotIn(HeroTemplate("冰姬", 2, "朝左"), catalog.hero_templates)
+        用临时目录构造「只有朝右、缺朝左」的素材，而不是断言真实素材目录
+        当前恰好缺哪一张——后者会随用户补图而失效。
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            hero_dir = Path(tmp_dir) / "冰姬"
+            hero_dir.mkdir()
+            (hero_dir / "冰姬_2星_朝右.png").touch()
+
+            catalog = AssetCatalog(Path(tmp_dir))
+
+            self.assertIn(HeroTemplate("冰姬", 2, "朝右"), catalog.hero_templates)
+            self.assertNotIn(HeroTemplate("冰姬", 2, "朝左"), catalog.hero_templates)
 
 
 if __name__ == "__main__":
