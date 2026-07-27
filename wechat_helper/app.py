@@ -6,7 +6,9 @@ import threading
 import time
 
 from wechat_helper.assets.catalog import AssetCatalog
+from wechat_helper.config import load_runtime_config
 from wechat_helper.policy.skill_policy import load_skill_priorities
+from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController, RuntimeState, START_HOTKEY, STOP_HOTKEY
 from wechat_helper.window import capture_client, find_window_by_title
 
@@ -39,18 +41,43 @@ def run_resident() -> int:
             user32.UnregisterHotKey(None, 2)
         raise OSError("无法注册 F8/F9 全局热键，可能已被其他程序占用")
 
+    try:
+        runner = AutomationRunner.build(controller)
+        runtime_config = load_runtime_config()
+    except Exception as exc:  # noqa: BLE001 - 配置/素材问题必须说清楚再退出
+        user32.UnregisterHotKey(None, 1)
+        user32.UnregisterHotKey(None, 2)
+        logging.error("主循环装配失败，无法启动：%s", exc)
+        raise
+
+    logging.info(
+        "组队路线：%s；dry_run=%s（为真时只记录日志，不发送真实点击）",
+        runtime_config.team_mode.value,
+        runtime_config.dry_run,
+    )
+    size_checked = False
+
     def worker() -> None:
+        nonlocal size_checked
         while not stop_event.is_set():
             if controller.state is RuntimeState.RUNNING:
-                hwnd = find_window_by_title("永远的蔚蓝星球")
+                hwnd = find_window_by_title(runtime_config.window_title)
                 if hwnd is None:
                     controller.pause("pause_game_window_not_found")
-                    logging.warning("找不到永远的蔚蓝星球窗口，已暂停")
                 else:
-                    capture_client(hwnd).close()
-                    controller.pause("pause_vision_not_configured")
-                    logging.warning("截图已完成，但流程识别器尚未配置，已暂停")
-            time.sleep(0.2)
+                    with capture_client(hwnd) as frame:
+                        if not size_checked:
+                            # 只在首帧自检一次：尺寸不符会让所有相对坐标整体偏移。
+                            runner.check_client_size(
+                                frame.size, expected=runtime_config.client_size
+                            )
+                            size_checked = True
+                        try:
+                            runner.tick(frame, time.monotonic() * 1000.0)
+                        except Exception as exc:  # noqa: BLE001 - 工作线程绝不能崩
+                            controller.pause("pause_tick_error")
+                            logging.exception("处理画面时发生异常：%s", exc)
+            time.sleep(runtime_config.capture_interval_ms / 1000.0)
 
     thread = threading.Thread(target=worker, name="game-worker", daemon=True)
     thread.start()

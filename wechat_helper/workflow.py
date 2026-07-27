@@ -27,8 +27,10 @@ from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_confi
 from wechat_helper.page_signatures import (
     DEFAULT_PAGE_SIGNATURES_CONFIG_PATH,
     DEFAULT_SCREENSHOT_ROOT,
+    UNKNOWN_STATE,
     AnchorPageClassifier,
     ContinuousStateConfirmer,
+    PageDetectionResult,
     PageStateSignature,
     build_anchor_matcher,
     load_page_signatures,
@@ -60,6 +62,9 @@ class WorkflowStateTracker:
     def __init__(self, classifier: AnchorPageClassifier, signatures: dict[str, PageStateSignature]):
         self._classifier = classifier
         self._confirmer = ContinuousStateConfirmer(signatures)
+        self._last_detection = PageDetectionResult(
+            state=UNKNOWN_STATE, confidence=0.0, anchor_hits={}
+        )
 
     @classmethod
     def build(
@@ -77,6 +82,17 @@ class WorkflowStateTracker:
         """当前已确认（经过连续帧验证）的页面状态。"""
         return self._confirmer.confirmed_state
 
+    @property
+    def last_detection(self) -> PageDetectionResult:
+        """最近一帧的**单帧**识别结果，含置信度。
+
+        与 :attr:`confirmed_state` 的区别：本属性是「这一帧看起来像哪一页」，
+        而 `confirmed_state` 是「连续多帧确认后认定的页面」。页面切换过程中
+        两者会不一致，主循环据此判断状态是否已确认到位；动作意图携带的
+        置信度也必须来自本属性，否则会把上一页的置信度安到新页面上。
+        """
+        return self._last_detection
+
     def observe(self, frame: Image.Image, timestamp_ms: float) -> str:
         """处理一帧截图：先做单帧多锚点识别，再喂给连续帧确认器。
 
@@ -84,4 +100,5 @@ class WorkflowStateTracker:
         状态刚发生切换的前 `confirm_frames - 1` 帧内可能不同。
         """
         result = self._classifier.classify(frame)
+        self._last_detection = result
         return self._confirmer.update(result.state, timestamp_ms)

@@ -1,0 +1,254 @@
+# -*- coding: utf-8 -*-
+"""``wechat_helper.runner`` 的单元测试：主循环装配与全链路日志。
+
+`AutomationRunner` 把此前各自独立的部件串成一次 tick：
+
+    截图 → WorkflowStateTracker（页面状态 + 置信度）
+         → TeamLobbyDetector（组队页才需要的画面快照）
+         → TeamWorkflowEngine（产生动作意图）
+         → ActionExecutor（安全门控 + 实际点击）
+         → engine.notify_result（回填执行结果）
+
+日志是本模块的一等职责，不是附属品：整套设计的核心是「宁可暂停不盲点」，
+如果暂停了却不说明原因，使用者只会看到程序不动，无法区分「正常保护」
+（没票、队友没来）和「识别坏了」（模板没匹配上）。因此这里用
+``assertLogs`` 把关键日志当作行为来断言。
+"""
+from __future__ import annotations
+
+import logging
+import unittest
+
+from PIL import Image
+
+from wechat_helper.actions import ActionExecutor, ActionOutcome
+from wechat_helper.page_signatures import UNKNOWN_STATE, PageDetectionResult
+from wechat_helper.runner import AutomationRunner
+from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.team_workflow import TeamWorkflowEngine
+
+
+class _FakeTracker:
+    """假页面状态跟踪器：直接给定「已确认状态」与「本帧单帧识别结果」。"""
+
+    def __init__(self, confirmed: str, detection: PageDetectionResult | None = None):
+        self.confirmed_state = confirmed
+        self.last_detection = detection or PageDetectionResult(
+            state=confirmed, confidence=0.95, anchor_hits={}
+        )
+        self.observed: list[float] = []
+
+    def observe(self, frame, timestamp_ms: float) -> str:
+        self.observed.append(timestamp_ms)
+        return self.confirmed_state
+
+
+class _FakeDetector:
+    def __init__(self, snapshot=None):
+        self.snapshot = snapshot
+        self.calls = 0
+
+    def detect(self, frame):
+        self.calls += 1
+        return self.snapshot
+
+
+def _frame() -> Image.Image:
+    return Image.new("RGB", (598, 1116), (10, 10, 10))
+
+
+def _running_controller() -> RuntimeController:
+    controller = RuntimeController()
+    controller.start()
+    return controller
+
+
+def _build_runner(
+    *,
+    controller: RuntimeController,
+    tracker: _FakeTracker,
+    detector: _FakeDetector | None = None,
+    clicks: list | None = None,
+) -> AutomationRunner:
+    engine = TeamWorkflowEngine(controller=controller, min_confidence=0.88)
+    executor = ActionExecutor(
+        controller=controller,
+        click_points={"主城合作模式入口": (100, 200), "挑战按钮": (150, 900)},
+        window_title="永远的蔚蓝星球",
+        find_window=lambda title: 100,
+        is_window_foreground=lambda hwnd: True,
+        click=lambda hwnd, x, y: (clicks if clicks is not None else []).append((x, y)),
+        dry_run=False,
+        min_confidence=0.88,
+        cooldown_seconds=0.0,
+    )
+    return AutomationRunner(
+        controller=controller,
+        tracker=tracker,
+        detector=detector or _FakeDetector(),
+        engine=engine,
+        executor=executor,
+    )
+
+
+class TickWiringTests(unittest.TestCase):
+    def test_confirmed_state_drives_click_through_the_whole_chain(self):
+        controller = _running_controller()
+        clicks: list = []
+        runner = _build_runner(
+            controller=controller, tracker=_FakeTracker("MAIN_CITY"), clicks=clicks
+        )
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(report.state, "MAIN_CITY")
+        self.assertEqual(report.intent.action, "主城合作模式入口")
+        self.assertEqual(report.outcome, ActionOutcome.EXECUTED)
+        self.assertEqual(clicks, [(100, 200)])
+
+    def test_does_nothing_while_state_is_not_yet_confirmed(self):
+        """已确认状态与本帧识别结果不一致时正处于切换中，本帧不产生任何动作。"""
+        controller = _running_controller()
+        clicks: list = []
+        tracker = _FakeTracker(
+            "MAIN_CITY",
+            detection=PageDetectionResult(state="COOP_IDLE", confidence=0.95, anchor_hits={}),
+        )
+        runner = _build_runner(controller=controller, tracker=tracker, clicks=clicks)
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertIsNone(report.intent)
+        self.assertEqual(clicks, [])
+        self.assertEqual(controller.state, RuntimeState.RUNNING, msg="切换过程不应暂停")
+
+    def test_detector_is_only_used_on_lobby_states(self):
+        """非组队页不必做大厅检测，省一次模板匹配。"""
+        controller = _running_controller()
+        detector = _FakeDetector()
+        runner = _build_runner(
+            controller=controller, tracker=_FakeTracker("MAIN_CITY"), detector=detector
+        )
+
+        runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(detector.calls, 0)
+
+    def test_detector_is_used_on_team_ready(self):
+        controller = _running_controller()
+        detector = _FakeDetector()
+        runner = _build_runner(
+            controller=controller, tracker=_FakeTracker("TEAM_READY"), detector=detector
+        )
+
+        runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(detector.calls, 1)
+
+    def test_paused_controller_skips_the_tick_entirely(self):
+        controller = RuntimeController()
+        controller.start()
+        controller.pause("pause_manual")
+        tracker = _FakeTracker("MAIN_CITY")
+        runner = _build_runner(controller=controller, tracker=tracker)
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertIsNone(report.intent)
+        self.assertEqual(tracker.observed, [], msg="暂停时不应继续做识别")
+
+
+class LoggingTests(unittest.TestCase):
+    """关键环节必须留下日志——否则实机运行时无法判断程序为什么停。"""
+
+    def test_pause_reason_is_logged(self):
+        controller = _running_controller()
+        runner = _build_runner(controller=controller, tracker=_FakeTracker(UNKNOWN_STATE))
+
+        with self.assertLogs("wechat_helper", level=logging.WARNING) as captured:
+            runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertTrue(
+            any("pause_unknown_state" in line for line in captured.output),
+            msg=f"暂停原因未出现在日志中：{captured.output}",
+        )
+
+    def test_state_and_action_are_logged(self):
+        controller = _running_controller()
+        runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
+
+        with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
+            runner.tick(_frame(), timestamp_ms=1000.0)
+
+        joined = "\n".join(captured.output)
+        self.assertIn("MAIN_CITY", joined)
+        self.assertIn("主城合作模式入口", joined)
+
+    def test_rejected_action_is_logged_with_reason(self):
+        """被安全门控拒绝的动作必须留痕，且能看出拒绝原因。"""
+        controller = _running_controller()
+        tracker = _FakeTracker("COOP_IDLE")  # 该动作未登记坐标，会被门控拒绝
+        runner = _build_runner(controller=controller, tracker=tracker)
+
+        with self.assertLogs("wechat_helper", level=logging.WARNING) as captured:
+            runner.tick(_frame(), timestamp_ms=1000.0)
+
+        joined = "\n".join(captured.output)
+        self.assertIn("合作模式开始挑战", joined)
+        self.assertIn("未登记坐标", joined)
+
+
+class ProductionWiringTests(unittest.TestCase):
+    """`build()` 是常驻程序真正走的装配路径，必须有测试执行到。
+
+    它会加载真实的 `config/runtime.json`、`config/regions.json`、页面签名与
+    参考截图；缺任何一项都应在这里暴露，而不是等到实机启动才发现。
+    """
+
+    def test_build_assembles_runner_from_real_config(self):
+        controller = RuntimeController()
+
+        runner = AutomationRunner.build(controller)
+
+        self.assertIsInstance(runner, AutomationRunner)
+
+    def test_build_registers_click_points_for_every_captain_recruit_action(self):
+        from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
+        from wechat_helper.team_workflow import ACTION_ENTER_COOP_MODE, ACTION_START_BATTLE
+
+        runner = AutomationRunner.build(RuntimeController())
+
+        registered = runner._executor._click_points  # noqa: SLF001 - 断言装配结果
+        self.assertIn(ACTION_ENTER_COOP_MODE, registered)
+        self.assertIn(ACTION_START_BATTLE, registered)
+        self.assertEqual(
+            FORBIDDEN_CLICK_ACTIONS & registered.keys(),
+            set(),
+            msg="禁止点击的动作不得出现在点击点表中",
+        )
+
+
+class ClientSizeCheckTests(unittest.TestCase):
+    """首次运行必须自检客户区尺寸，把「截图基准对不对」这个悬案暴露出来。"""
+
+    def test_mismatch_is_reported_with_both_sizes(self):
+        controller = _running_controller()
+        runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
+
+        with self.assertLogs("wechat_helper", level=logging.WARNING) as captured:
+            matched = runner.check_client_size((598, 1116), expected=(598, 1062))
+
+        self.assertFalse(matched)
+        joined = "\n".join(captured.output)
+        self.assertIn("1116", joined)
+        self.assertIn("1062", joined)
+
+    def test_matching_size_passes_without_warning(self):
+        controller = _running_controller()
+        runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
+
+        self.assertTrue(runner.check_client_size((598, 1062), expected=(598, 1062)))
+
+
+if __name__ == "__main__":
+    unittest.main()
