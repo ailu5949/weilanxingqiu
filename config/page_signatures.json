@@ -1,0 +1,173 @@
+{
+  "_说明": "页面锚点配置：每个页面状态由多个独立锚点组成，锚点模板在运行时从对应的参考截图（用户游戏截图/ 目录）按 region 裁剪得到，不在代码中硬编码坐标或图片。region 为相对坐标 [x, y, width, height]（取值 0.0~1.0）。红点、玩家昵称、动态伤害数字、怪物位置均不作为锚点。",
+  "states": {
+    "MAIN_CITY": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 4000,
+      "anchors": [
+        {
+          "name": "合作模式入口",
+          "source_image": "Windows图1_主城合作模式入口.png",
+          "region": [0.46, 0.195, 0.24, 0.045]
+        },
+        {
+          "name": "底部导航_英雄",
+          "source_image": "Windows图1_主城合作模式入口.png",
+          "region": [0.19, 0.940860, 0.20, 0.049283]
+        },
+        {
+          "name": "底部导航_国王",
+          "source_image": "Windows图1_主城合作模式入口.png",
+          "region": [0.40, 0.940860, 0.20, 0.049283]
+        }
+      ]
+    },
+    "COOP_IDLE": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 4000,
+      "anchors": [
+        {
+          "name": "友情商店",
+          "source_image": "Windows图2_合作模式待机.png",
+          "region": [0.02, 0.14, 0.20, 0.06]
+        },
+        {
+          "name": "开始挑战按钮",
+          "source_image": "Windows图2_合作模式待机.png",
+          "region": [0.26, 0.945, 0.50, 0.045]
+        }
+      ]
+    },
+    "TEAM_LOBBY_EMPTY": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 4000,
+      "anchors": [
+        {
+          "name": "邀请卡片",
+          "source_image": "Windows图3_组队大厅.png",
+          "region": [0.50, 0.635, 0.42, 0.10]
+        },
+        {
+          "name": "挑战按钮",
+          "source_image": "Windows图3_组队大厅.png",
+          "region": [0.283, 0.828, 0.426, 0.099]
+        }
+      ]
+    },
+    "INVITE_DIALOG": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 4000,
+      "anchors": [
+        {
+          "name": "组队邀请标题",
+          "source_image": "Windows图4_邀请列表.png",
+          "region": [0.07, 0.125, 0.70, 0.05]
+        },
+        {
+          "name": "发布招募按钮",
+          "source_image": "Windows图4_邀请列表.png",
+          "region": [0.09, 0.85, 0.42, 0.06]
+        },
+        {
+          "name": "一键邀请按钮",
+          "source_image": "Windows图4_邀请列表.png",
+          "region": [0.53, 0.85, 0.38, 0.06]
+        }
+      ]
+    },
+    "TEAM_READY": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 4000,
+      "anchors": [
+        {
+          "name": "请离按钮",
+          "source_image": "Windows图5_匹配成功.png",
+          "region": [0.569, 0.774, 0.20, 0.041]
+        },
+        {
+          "name": "方案图标",
+          "source_image": "Windows图5_匹配成功.png",
+          "region": [0.75, 0.87, 0.25, 0.10]
+        }
+      ]
+    },
+    "BATTLE": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 3000,
+      "anchors": [
+        {
+          "name": "波次标签",
+          "source_image": "Windows图6_战斗页面.png",
+          "region": [0.36, 0.10, 0.28, 0.045]
+        },
+        {
+          "name": "资源栏",
+          "source_image": "Windows图6_战斗页面.png",
+          "region": [0.68, 0.835, 0.28, 0.035]
+        },
+        {
+          "name": "左侧格子",
+          "source_image": "Windows图6_战斗页面.png",
+          "region": [0.10, 0.60, 0.35, 0.14]
+        }
+      ]
+    },
+    "UPGRADE_SELECTION": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 3000,
+      "anchors": [
+        {
+          "name": "请选择标题",
+          "source_image": "Windows图7_强化选择.png",
+          "region": [0.28, 0.225, 0.44, 0.042]
+        },
+        {
+          "name": "刷新按钮",
+          "source_image": "Windows图7_强化选择.png",
+          "region": [0.32, 0.68, 0.36, 0.06]
+        }
+      ]
+    },
+    "BOSS_CHEST": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 3000,
+      "anchors": [
+        {
+          "name": "幸运文本",
+          "source_image": "Windows图8_宝箱奖励.png",
+          "region": [0.30, 0.46, 0.40, 0.06]
+        },
+        {
+          "name": "关闭提示",
+          "source_image": "Windows图8_宝箱奖励.png",
+          "region": [0.22, 0.815, 0.56, 0.04]
+        }
+      ]
+    },
+    "VICTORY_RESULT": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 3,
+      "timeout_ms": 5000,
+      "anchors": [
+        {
+          "name": "战斗胜利横幅",
+          "source_image": "Windows图9_胜利结算.png",
+          "region": [0.15, 0.195, 0.70, 0.065]
+        },
+        {
+          "name": "双倍奖励按钮",
+          "source_image": "Windows图9_胜利结算.png",
+          "region": [0.04, 0.915, 0.46, 0.05]
+        }
+      ]
+    }
+  }
+}
