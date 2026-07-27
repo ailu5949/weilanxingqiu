@@ -122,7 +122,7 @@ OCR                        未开始
 
 ### Task 5：主城到组队大厅
 
-状态：`未开始`
+状态：`已完成（含执行结果确认修复）`
 
 计划目标：
 
@@ -135,9 +135,16 @@ OCR                        未开始
 
 当前情况：
 
-- 已保存对应 Windows 截图；
-- 已有页面签名名称；
-- 尚无可靠按钮模板和实际动作调度。
+- `wechat_helper/team_workflow.py` 的 `TeamWorkflowEngine` 已实现主城 →
+  合作模式 → 组队大厅 → 发出邀请全流程状态机，只产生动作意图，
+  实际点击仍由 `ActionExecutor` 门控；
+- 已修复“幂等标志在动作执行前置位”的正确性缺陷：`recruit_published`/
+  `bulk_invited` 改为调用方通过 `notify_result` 回填 `EXECUTED`/`DRY_RUN`
+  结果后才置位，动作被拒绝（如窗口失焦）时下一 tick 重试同一动作；
+- 主城/合作模式按钮区域坐标已标定并写入 `config/regions.json`；
+- 邀请等待超时（默认 30 秒）暂停并记录 `pause_invite_timeout`；
+- `tests/test_team_workflow.py` 共 18 个用例覆盖上述行为（含 5 个
+  执行结果确认/重试用例）。
 
 ### Task 6：队友加入和发起挑战
 

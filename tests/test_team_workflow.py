@@ -13,7 +13,8 @@
 - 主城状态产生点击「合作模式」意图；
 - 待机页产生点击「开始挑战」意图；
 - 空队伍产生打开邀请列表意图；
-- 邀请列表页发布招募、一键邀请各只产生一次意图（幂等，第二次 tick 不重复产生）；
+- 邀请列表页发布招募、一键邀请各只**成功执行**一次（幂等标志经
+  ``notify_result`` 回填成功结果后才置位；被拒绝或未回填则下一 tick 重试）；
 - 两个邀请动作都完成后进入等待，等待超过超时时间后暂停并记录原因；
 - 未知页面 / 低置信度一律暂停，不产生点击意图；
 - 每局（重新回到主城，或显式调用 ``reset_session``）重置
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import unittest
 
-from wechat_helper.actions import ActionIntent, ActionKind
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import TeamWorkflowEngine
@@ -47,6 +48,13 @@ def _running_controller() -> RuntimeController:
     controller = RuntimeController()
     controller.start()
     return controller
+
+
+def _publish_and_bulk_invite(engine: TeamWorkflowEngine) -> None:
+    """在邀请列表页依次完成「发布招募」「一键邀请」并回填成功结果。"""
+    for _ in range(2):
+        intent = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
 
 
 def _build_engine(
@@ -106,7 +114,9 @@ class InviteDialogIdempotencyTests(unittest.TestCase):
         engine, _controller, _clock = _build_engine()
 
         first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
         second = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(second, ActionOutcome.EXECUTED)
         third = engine.step("INVITE_DIALOG", confidence=0.95)  # 两个动作都已完成，进入等待
 
         self.assertEqual(first.action, "发布招募")
@@ -117,19 +127,84 @@ class InviteDialogIdempotencyTests(unittest.TestCase):
 
     def test_repeated_ticks_after_both_done_never_reproduce_recruit_or_bulk_invite(self):
         engine, _controller, _clock = _build_engine()
-        engine.step("INVITE_DIALOG", confidence=0.95)
-        engine.step("INVITE_DIALOG", confidence=0.95)
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+        second = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(second, ActionOutcome.EXECUTED)
 
         for _ in range(5):
             intent = engine.step("INVITE_DIALOG", confidence=0.95)
             self.assertIsNone(intent)
 
 
+class ActionResultConfirmationTests(unittest.TestCase):
+    """幂等标志必须等动作执行成功（notify_result）后才置位。
+
+    对应已确认的 bug：旧实现在产生意图的同一时刻就置位
+    ``recruit_published``/``bulk_invited``，一旦 ``ActionExecutor`` 拒绝
+    该动作（如窗口失焦），标志已永久置位，「发布招募」永远不会重试，
+    流程静默漂向邀请超时。
+    """
+
+    def test_rejected_recruit_is_retried_on_next_tick(self):
+        engine, _controller, _clock = _build_engine()
+
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        self.assertEqual(first.action, "发布招募")
+        engine.notify_result(first, ActionOutcome.REJECTED_WINDOW_LOST_FOCUS)
+
+        retry = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertEqual(retry.action, "发布招募")
+        self.assertFalse(engine.session.recruit_published)
+
+    def test_unnotified_intent_is_retried_on_next_tick(self):
+        engine, _controller, _clock = _build_engine()
+
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        retry = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertEqual(first.action, "发布招募")
+        self.assertEqual(retry.action, "发布招募")
+        self.assertFalse(engine.session.recruit_published)
+
+    def test_executed_recruit_sets_flag_and_advances_to_bulk_invite(self):
+        engine, _controller, _clock = _build_engine()
+
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        self.assertTrue(engine.session.recruit_published)
+        second = engine.step("INVITE_DIALOG", confidence=0.95)
+        self.assertEqual(second.action, "一键邀请")
+
+    def test_dry_run_counts_as_success_for_idempotency(self):
+        engine, _controller, _clock = _build_engine()
+
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.DRY_RUN)
+
+        self.assertTrue(engine.session.recruit_published)
+
+    def test_rejected_bulk_invite_is_retried_on_next_tick(self):
+        engine, _controller, _clock = _build_engine()
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        second = engine.step("INVITE_DIALOG", confidence=0.95)
+        self.assertEqual(second.action, "一键邀请")
+        engine.notify_result(second, ActionOutcome.REJECTED_COOLDOWN)
+
+        retry = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertEqual(retry.action, "一键邀请")
+        self.assertFalse(engine.session.bulk_invited)
+
+
 class InviteTimeoutTests(unittest.TestCase):
     def test_invite_timeout_pauses_controller_and_records_reason(self):
         engine, controller, clock = _build_engine(invite_timeout_seconds=10.0)
-        engine.step("INVITE_DIALOG", confidence=0.95)  # 发布招募
-        engine.step("INVITE_DIALOG", confidence=0.95)  # 一键邀请
+        _publish_and_bulk_invite(engine)
         engine.step("INVITE_DIALOG", confidence=0.95)  # 开始等待
 
         clock.advance(10.5)
@@ -141,9 +216,8 @@ class InviteTimeoutTests(unittest.TestCase):
 
     def test_waiting_within_timeout_does_not_pause(self):
         engine, controller, clock = _build_engine(invite_timeout_seconds=10.0)
-        engine.step("INVITE_DIALOG", confidence=0.95)
-        engine.step("INVITE_DIALOG", confidence=0.95)
-        engine.step("INVITE_DIALOG", confidence=0.95)
+        _publish_and_bulk_invite(engine)
+        engine.step("INVITE_DIALOG", confidence=0.95)  # 开始等待
 
         clock.advance(5.0)
         engine.step("INVITE_DIALOG", confidence=0.95)
@@ -174,8 +248,7 @@ class UnknownStateAndLowConfidenceTests(unittest.TestCase):
 class SessionResetTests(unittest.TestCase):
     def test_explicit_reset_clears_all_per_round_variables(self):
         engine, _controller, _clock = _build_engine()
-        engine.step("INVITE_DIALOG", confidence=0.95)
-        engine.step("INVITE_DIALOG", confidence=0.95)
+        _publish_and_bulk_invite(engine)
         engine.session.summon_count = 3
         engine.session.slot_unlocked = True
         engine.session.upgrade_refresh_used = True
@@ -195,8 +268,7 @@ class SessionResetTests(unittest.TestCase):
         engine.step("MAIN_CITY", confidence=0.95)
         engine.step("COOP_IDLE", confidence=0.95)
         engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
-        engine.step("INVITE_DIALOG", confidence=0.95)  # 发布招募
-        engine.step("INVITE_DIALOG", confidence=0.95)  # 一键邀请
+        _publish_and_bulk_invite(engine)
         self.assertTrue(engine.session.recruit_published)
         self.assertTrue(engine.session.bulk_invited)
 

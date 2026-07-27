@@ -17,16 +17,21 @@
   `wechat_helper.actions.ActionExecutor` 的安全门控决定——调用方应在每次
   `step` 返回后，先用 `engine.current_state`/`engine.state_version` 调用
   `ActionExecutor.confirm_state`，再把返回的意图（若非 ``None``）交给
-  `ActionExecutor.execute`；
+  `ActionExecutor.execute`，最后把执行结果通过
+  :meth:`TeamWorkflowEngine.notify_result` 回填给引擎——幂等标志只在
+  确认成功后置位，动作被门控拒绝时下一次 `step` 会重新产生同一意图；
 - 未知页面（`UNKNOWN_STATE`）或置信度低于 `min_confidence` 时，一律调用
   注入的 `RuntimeController.pause` 暂停并返回 ``None``，绝不产生点击意图
   （"宁可暂停不可盲点"，与 `ActionExecutor` 的既有原则保持一致）。
 
 组队规则（对应计划正文"组队规则"一节，全部由本模块负责）：
 
-1. 同一局最多点击一次「发布招募」和一次「一键邀请」——由
+1. 同一局最多**成功执行**一次「发布招募」和一次「一键邀请」——由
    :class:`TeamSessionVariables` 的 `recruit_published`/`bulk_invited`
-   幂等标记保证，一旦本引擎产生过对应意图即置位，不再重复产生；
+   幂等标记保证；标记只在调用方通过 :meth:`TeamWorkflowEngine.notify_result`
+   回填 `EXECUTED`/`DRY_RUN` 结果后置位，动作被拒绝或结果未回填时
+   下一次 `step` 会重新产生同一意图（重试），重试期间的重复点击风险由
+   `ActionExecutor` 的冷却门控兜底；
 2. 两个邀请动作都完成后进入等待阶段，若等待时长超过 `invite_timeout_seconds`
    （可配置，默认 30 秒）仍未离开 `INVITE_DIALOG` 状态，调用
    `RuntimeController.pause("pause_invite_timeout")` 暂停并记录；
@@ -46,7 +51,7 @@ from dataclasses import dataclass
 from typing import Callable
 import time
 
-from wechat_helper.actions import ActionIntent, ActionKind
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController
 
@@ -196,13 +201,26 @@ class TeamWorkflowEngine:
         # 其余状态（TEAM_READY/BATTLE/...）超出 Task 5 范围，交由后续任务处理。
         return None
 
+    def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
+        """回填 `ActionExecutor.execute` 的执行结果，确认成功后才置位幂等标志。
+
+        只有 `EXECUTED`（真实点击已发送）与 `DRY_RUN`（通过全部安全门控、
+        仅因演练模式未发真实输入）视为成功；其余拒绝/异常结果不置位，
+        下一次 `step` 会重新产生同一动作意图（重试）。重试期间的重复点击
+        风险由 `ActionExecutor` 的冷却门控兜底。
+        """
+        if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+            return
+        if intent.action == ACTION_PUBLISH_RECRUIT:
+            self.session.recruit_published = True
+        elif intent.action == ACTION_BULK_INVITE:
+            self.session.bulk_invited = True
+
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
         if not self.session.recruit_published:
-            self.session.recruit_published = True
             return self._make_intent(ACTION_PUBLISH_RECRUIT, state, confidence)
 
         if not self.session.bulk_invited:
-            self.session.bulk_invited = True
             return self._make_intent(ACTION_BULK_INVITE, state, confidence)
 
         # 两个邀请动作均已完成：进入等待队友阶段，超时则暂停并记录。
