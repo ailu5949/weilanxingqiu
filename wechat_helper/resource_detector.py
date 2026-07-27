@@ -19,16 +19,14 @@
 
 阈值取 0.03，两类之间没有任何交叠。
 
-**仍未实现：数值本身。** 银币与费用的具体数字需要数字识别
-（`TextRecognizer`，见计划 Task 7），在此之前一律返回 ``None``，绝不猜测。
-受影响的规则只有「召唤费用高于强化费用且强化可支付时必须先强化」——它需要
-比较两个数值；其余基于可支付性的判断均可正常工作。
+**数值**由 :class:`~wechat_helper.text_recognizer.TextRecognizer` 读出；
+读不出时如实返回 ``None``，绝不猜测。两个会影响使用方式的画面事实：
 
-顺带记录两个会影响数字识别设计的画面事实：
-
-- 数值超过千位会缩写为 ``1.0K``/``1.1K``/``2.1K``，无法得到精确值。好在
-  缩写只出现在数值很大时，而那时必然买得起，精度不影响决策；
-- 费用本身会随局内进度上涨（实测强化 100 → 200 → 1K，召唤 90 → 110）。
+- 数值超过千位会缩写为 ``1.0K``/``1.1K``/``2.1K``，精确值不可得，此时
+  数值为 ``None``。好在缩写只出现在数值很大时，那时必然买得起，可支付性
+  仍由颜色给出，不影响决策；
+- 费用会随局内进度上涨（实测强化 100 → 200 → 1K，召唤 90 → 110 → 380），
+  不能当常量缓存。
 """
 from __future__ import annotations
 
@@ -38,6 +36,7 @@ import numpy as np
 from PIL import Image
 
 from wechat_helper.config import load_regions_config
+from wechat_helper.text_recognizer import TextRecognizer
 from wechat_helper.vision import Region
 
 #: 判定「费用数字为红色」的红色像素占比阈值（实测买得起 0.000、买不起 ≥0.062）。
@@ -75,27 +74,41 @@ class ResourceDetector:
         self,
         *,
         regions: dict[str, Region],
+        recognizer: TextRecognizer,
         red_threshold: float = DEFAULT_RED_THRESHOLD,
     ) -> None:
-        for name in ("召唤费用", "强化费用"):
+        for name in ("银币", "召唤费用", "强化费用"):
             if name not in regions:
-                raise ValueError(f"区域配置缺少「{name}」，无法判定可支付性")
+                raise ValueError(f"区域配置缺少「{name}」，无法识别战斗资源")
         self._regions = dict(regions)
+        self._recognizer = recognizer
         self._red_threshold = red_threshold
 
     @classmethod
-    def build(cls, *, regions: dict[str, Region] | None = None, **options) -> "ResourceDetector":
-        return cls(regions=regions if regions is not None else load_regions_config(), **options)
+    def build(
+        cls,
+        *,
+        regions: dict[str, Region] | None = None,
+        recognizer: TextRecognizer | None = None,
+        **options,
+    ) -> "ResourceDetector":
+        return cls(
+            regions=regions if regions is not None else load_regions_config(),
+            recognizer=recognizer if recognizer is not None else TextRecognizer.build(),
+            **options,
+        )
 
     def detect(self, frame: Image.Image) -> ResourceSnapshot:
         return ResourceSnapshot(
             can_afford_summon=not self._is_red(frame, "召唤费用"),
             can_afford_upgrade=not self._is_red(frame, "强化费用"),
-            # 数值待 TextRecognizer 接入，未识别一律 None，绝不猜测。
-            coins=None,
-            summon_cost=None,
-            upgrade_cost=None,
+            coins=self._read(frame, "银币"),
+            summon_cost=self._read(frame, "召唤费用"),
+            upgrade_cost=self._read(frame, "强化费用"),
         )
+
+    def _read(self, frame: Image.Image, region_name: str) -> int | None:
+        return self._recognizer.read_int(frame, self._regions[region_name])
 
     def _is_red(self, frame: Image.Image, region_name: str) -> bool:
         return _red_ratio(frame, self._regions[region_name]) >= self._red_threshold

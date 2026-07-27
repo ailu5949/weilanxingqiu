@@ -56,19 +56,34 @@ class AffordabilityTests(unittest.TestCase):
         self.assertTrue(snapshot.can_afford_summon)
 
 
-class NumericValuesNotImplementedTests(unittest.TestCase):
-    """数值本身仍待数字识别接入，未识别时如实返回 None，不猜。
+class NumericValueTests(unittest.TestCase):
+    """数值经 `TextRecognizer` 读出；读不出时如实返回 None，绝不猜。"""
 
-    「召唤费用高于强化费用时必须先强化」这条规则需要比较两个数值，
-    因此在数字识别接入前该规则无法执行——但可支付性判断不受影响。
-    """
-
-    def test_costs_are_reported_as_unknown(self):
+    def test_reads_coins_and_costs_from_battle_frame(self):
         snapshot = _detect(IN_BATTLE)
 
+        self.assertEqual(snapshot.coins, 201)
+        self.assertEqual(snapshot.upgrade_cost, 100)
+        self.assertEqual(snapshot.summon_cost, 90)
+
+    def test_abbreviated_coin_value_is_reported_as_unknown(self):
+        """银币超过千位显示为 1.1K，精确值不可得——返回 None，而非猜一个数。
+
+        此时可支付性仍然可判（靠颜色），因此「数值未知」不影响主要决策。
+        """
+        snapshot = _detect(BOTH_AFFORDABLE)
+
         self.assertIsNone(snapshot.coins)
-        self.assertIsNone(snapshot.summon_cost)
-        self.assertIsNone(snapshot.upgrade_cost)
+        self.assertTrue(snapshot.can_afford_summon)
+        self.assertTrue(snapshot.can_afford_upgrade)
+
+    def test_reads_red_cost_when_unaffordable(self):
+        """买不起时数字变红，数值仍要读得出来。"""
+        snapshot = _detect(NEITHER_AFFORDABLE)
+
+        self.assertEqual(snapshot.coins, 87)
+        self.assertEqual(snapshot.summon_cost, 110)
+        self.assertFalse(snapshot.can_afford_summon)
 
 
 if __name__ == "__main__":
