@@ -1,0 +1,230 @@
+# -*- coding: utf-8 -*-
+"""组队工作流引擎：主城 → 组队大厅 → 发出邀请。
+
+本模块实现 Task 5 的范围：从主城点击「合作模式」开始，经过合作模式待机、
+空组队大厅、邀请列表，直到「发布招募」「一键邀请」各执行一次为止。更靠后
+的战斗、强化选择、宝箱结算等阶段留给后续任务（Task 6/7/8/9）在此基础上
+扩展 :meth:`TeamWorkflowEngine._decide`（或新增专门的引擎类）。
+
+与 `wechat_helper.actions` 的分工延续 Task 4 定下的原则——:class:`TeamWorkflowEngine`
+**只产生动作意图，绝不直接点击**：
+
+- :meth:`TeamWorkflowEngine.step` 输入"当前已确认的页面状态"（通常来自
+  `wechat_helper.workflow.WorkflowStateTracker.observe` 的返回值）及其置信度，
+  输出下一步应执行的 :class:`~wechat_helper.actions.ActionIntent`（或 ``None``
+  表示本帧无需任何动作）；
+- 真正是否点击、何时点击，仍然完全由
+  `wechat_helper.actions.ActionExecutor` 的安全门控决定——调用方应在每次
+  `step` 返回后，先用 `engine.current_state`/`engine.state_version` 调用
+  `ActionExecutor.confirm_state`，再把返回的意图（若非 ``None``）交给
+  `ActionExecutor.execute`；
+- 未知页面（`UNKNOWN_STATE`）或置信度低于 `min_confidence` 时，一律调用
+  注入的 `RuntimeController.pause` 暂停并返回 ``None``，绝不产生点击意图
+  （"宁可暂停不可盲点"，与 `ActionExecutor` 的既有原则保持一致）。
+
+组队规则（对应计划正文"组队规则"一节，全部由本模块负责）：
+
+1. 同一局最多点击一次「发布招募」和一次「一键邀请」——由
+   :class:`TeamSessionVariables` 的 `recruit_published`/`bulk_invited`
+   幂等标记保证，一旦本引擎产生过对应意图即置位，不再重复产生；
+2. 两个邀请动作都完成后进入等待阶段，若等待时长超过 `invite_timeout_seconds`
+   （可配置，默认 30 秒）仍未离开 `INVITE_DIALOG` 状态，调用
+   `RuntimeController.pause("pause_invite_timeout")` 暂停并记录；
+3. 每局（引擎观测到状态重新回到 `MAIN_CITY`，或调用方显式调用
+   :meth:`TeamWorkflowEngine.reset_session`）必须重置
+   `recruit_published`/`bulk_invited`/`summon_count`/`slot_unlocked`/
+   `upgrade_refresh_used` 与英雄棋盘快照占位 `board_snapshot`。
+
+`state_version`：本引擎自行维护一个随"已确认状态发生变化"单调递增的版本号
+（而不是依赖上游截图帧号），每次产生的 `ActionIntent` 都携带该版本号；
+调用方把同一版本号传给 `ActionExecutor.confirm_state`，即可复用 Task 4
+"状态切换后旧动作立即失效"的过期意图丢弃机制。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+import time
+
+from wechat_helper.actions import ActionIntent, ActionKind
+from wechat_helper.page_signatures import UNKNOWN_STATE
+from wechat_helper.runtime import RuntimeController
+
+#: 主城状态下点击"合作模式"入口，对应 config/regions.json 中的同名区域。
+ACTION_ENTER_COOP_MODE = "主城合作模式入口"
+#: 合作模式待机页点击"开始挑战"，对应 config/regions.json 中的
+#: "合作模式开始挑战" 区域。
+ACTION_START_CHALLENGE = "合作模式开始挑战"
+#: 空组队大厅点击"邀请"卡片以打开邀请列表弹窗。
+ACTION_OPEN_INVITE_LIST = "组队邀请入口"
+#: 邀请列表弹窗中点击"发布招募"按钮。
+ACTION_PUBLISH_RECRUIT = "发布招募"
+#: 邀请列表弹窗中点击"一键邀请"按钮。
+ACTION_BULK_INVITE = "一键邀请"
+
+#: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
+#: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
+DEFAULT_INVITE_TIMEOUT_SECONDS = 30.0
+
+
+@dataclass
+class TeamSessionVariables:
+    """每局（一次组队 → 挑战）会话内需要重置的可变状态。
+
+    `summon_count`/`slot_unlocked`/`upgrade_refresh_used`/`board_snapshot`
+    是为 Task 6～9（战斗内召唤、格子解锁、强化刷新、英雄棋盘快照）预留的
+    占位字段——本任务（Task 5）范围止于发出邀请，尚不会写入除默认值以外的
+    数据，但必须保证它们跟随 `recruit_published`/`bulk_invited` 一起被
+    :meth:`reset` 清零，供后续任务的引擎逻辑直接复用同一份会话变量容器。
+    """
+
+    recruit_published: bool = False
+    bulk_invited: bool = False
+    summon_count: int = 0
+    slot_unlocked: bool = False
+    upgrade_refresh_used: bool = False
+    board_snapshot: object | None = None
+
+    def reset(self) -> None:
+        """把全部字段恢复为每局开始时的默认值。"""
+        self.recruit_published = False
+        self.bulk_invited = False
+        self.summon_count = 0
+        self.slot_unlocked = False
+        self.upgrade_refresh_used = False
+        self.board_snapshot = None
+
+
+class TeamWorkflowEngine:
+    """主城 → 组队大厅 → 发出邀请的状态机，只产生 `ActionIntent`，不点击。
+
+    状态转移（本引擎负责的范围）::
+
+        MAIN_CITY        --点击「合作模式」-->     COOP_IDLE
+        COOP_IDLE         --点击「开始挑战」-->      TEAM_LOBBY_EMPTY
+        TEAM_LOBBY_EMPTY  --点击「邀请」-->          INVITE_DIALOG
+        INVITE_DIALOG     --点击「发布招募」(一次)-->  INVITE_DIALOG
+        INVITE_DIALOG     --点击「一键邀请」(一次)-->  INVITE_DIALOG（等待队友）
+        INVITE_DIALOG     --等待超时-->              （暂停，交由人工处理）
+
+    其余页面状态（`TEAM_READY`/`BATTLE`/`UPGRADE_SELECTION`/`BOSS_CHEST`/
+    `VICTORY_RESULT` 等）超出本任务范围，`step` 对它们一律返回 ``None``
+    （不产生任何点击意图），留给后续任务扩展。
+    """
+
+    def __init__(
+        self,
+        *,
+        controller: RuntimeController,
+        clock: Callable[[], float] = time.monotonic,
+        invite_timeout_seconds: float = DEFAULT_INVITE_TIMEOUT_SECONDS,
+        min_confidence: float = 0.88,
+    ) -> None:
+        self._controller = controller
+        self._clock = clock
+        self._invite_timeout_seconds = invite_timeout_seconds
+        self._min_confidence = min_confidence
+
+        self.session = TeamSessionVariables()
+
+        self._current_state = UNKNOWN_STATE
+        self._state_version = 0
+        self._waiting_since: float | None = None
+        self._invite_timed_out = False
+
+    @property
+    def current_state(self) -> str:
+        """当前引擎已观测到的最近一次页面状态。"""
+        return self._current_state
+
+    @property
+    def state_version(self) -> int:
+        """当前状态对应的版本号，随"状态发生变化"单调递增。
+
+        调用方应在处理 `step` 返回值前后，用该值调用
+        `ActionExecutor.confirm_state(engine.current_state, engine.state_version)`。
+        """
+        return self._state_version
+
+    def reset_session(self) -> None:
+        """重置每局会话变量（幂等标记、召唤次数等）以及邀请等待计时。
+
+        应在每局组队开始前调用——本引擎在 `step` 观测到状态重新回到
+        `MAIN_CITY` 时会自动调用一次，调用方也可以在其他时机（例如流程被
+        人工重置）显式调用。
+        """
+        self.session.reset()
+        self._waiting_since = None
+        self._invite_timed_out = False
+
+    def step(self, state: str, confidence: float) -> ActionIntent | None:
+        """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
+
+        `state`/`confidence` 通常直接取自
+        `wechat_helper.workflow.WorkflowStateTracker.observe` 的返回值与
+        对应 `PageStateSignature.min_confidence` 校验后的置信度；本方法
+        绝不触发任何鼠标点击，产生的 `ActionIntent` 必须再交给
+        `ActionExecutor.execute` 才可能真正被点击。
+        """
+        if state != self._current_state:
+            if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
+                # 流程重新回到主城，视为开启新的一局，清空上一局的幂等标记
+                # 与会话变量（发布招募/一键邀请等不应带入新的一局）。
+                self.reset_session()
+            self._current_state = state
+            self._state_version += 1
+
+        if state == UNKNOWN_STATE:
+            self._controller.pause("pause_unknown_state")
+            return None
+
+        if confidence < self._min_confidence:
+            self._controller.pause("pause_low_confidence")
+            return None
+
+        return self._decide(state, confidence)
+
+    def _decide(self, state: str, confidence: float) -> ActionIntent | None:
+        if state == "MAIN_CITY":
+            return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
+        if state == "COOP_IDLE":
+            return self._make_intent(ACTION_START_CHALLENGE, state, confidence)
+        if state == "TEAM_LOBBY_EMPTY":
+            return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
+        if state == "INVITE_DIALOG":
+            return self._decide_invite_dialog(state, confidence)
+        # 其余状态（TEAM_READY/BATTLE/...）超出 Task 5 范围，交由后续任务处理。
+        return None
+
+    def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
+        if not self.session.recruit_published:
+            self.session.recruit_published = True
+            return self._make_intent(ACTION_PUBLISH_RECRUIT, state, confidence)
+
+        if not self.session.bulk_invited:
+            self.session.bulk_invited = True
+            return self._make_intent(ACTION_BULK_INVITE, state, confidence)
+
+        # 两个邀请动作均已完成：进入等待队友阶段，超时则暂停并记录。
+        now = self._clock()
+        if self._waiting_since is None:
+            self._waiting_since = now
+            return None
+
+        if self._invite_timed_out:
+            return None
+
+        elapsed = now - self._waiting_since
+        if elapsed >= self._invite_timeout_seconds:
+            self._invite_timed_out = True
+            self._controller.pause("pause_invite_timeout")
+        return None
+
+    def _make_intent(self, action: str, state: str, confidence: float) -> ActionIntent:
+        return ActionIntent(
+            action=action,
+            kind=ActionKind.CLICK,
+            state=state,
+            state_version=self._state_version,
+            confidence=confidence,
+        )
