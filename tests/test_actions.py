@@ -432,6 +432,31 @@ class ExceptionHandlingTests(unittest.TestCase):
         self.assertEqual(error_calls, [])
 
 
+class MinConfidenceRequiredTests(unittest.TestCase):
+    """`min_confidence` 是全局强制的安全约束，不允许"不传参 = 不校验置信度"。
+
+    直接构造 `ActionExecutor`（不经过 `ActionExecutor.build`）时必须显式
+    传入 `min_confidence`；省略它应当立刻报错，而不是静默退化为 0.0
+    （即"任意低置信度都放行"）。
+    """
+
+    def test_constructing_without_min_confidence_raises_instead_of_silently_permissive(self):
+        controller = _running_controller()
+        window = _FakeWindow()
+        clicker = _FakeClicker()
+
+        with self.assertRaises(TypeError):
+            ActionExecutor(
+                controller=controller,
+                click_points={"confirm_button": (10, 20)},
+                window_title="永远的蔚蓝星球",
+                find_window=window.find_window,
+                is_window_foreground=window.is_foreground,
+                click=clicker,
+                # 故意不传 min_confidence。
+            )
+
+
 class ActionLogTests(unittest.TestCase):
     def test_log_records_every_attempt_including_rejections(self):
         controller = _running_controller()

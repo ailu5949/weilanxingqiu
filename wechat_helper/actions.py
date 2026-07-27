@@ -125,8 +125,13 @@ class ActionLogEntry:
 def _default_is_window_foreground(hwnd: int) -> bool:
     """默认的前台窗口判断：比较 Win32 `GetForegroundWindow()` 与目标句柄。
 
-    延迟到函数体内部才访问 `ctypes.windll`，避免仅仅因为导入本模块就要求
-    运行环境是 Windows——单元测试里永远会注入假实现，不会真正调用到这里。
+    本模块顶部已 `from wechat_helper.window import ...`，而 `window.py`
+    在模块级就会访问 `ctypes.windll`，所以导入 `actions` 模块本身早已
+    要求运行环境是 Windows——这里把 `import ctypes` 放在函数体内部，
+    单纯是因为这是本模块唯一用到 `ctypes` 的地方，没有必要在模块顶部
+    额外引入一个只给这一个函数用的导入；不是为了延迟到"真正调用时"才
+    满足 Windows 前提（单元测试始终注入假的 `is_window_foreground`，
+    根本不会执行到这里）。
     """
     import ctypes
 
@@ -188,7 +193,7 @@ class ActionExecutor:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         dry_run: bool = True,
-        min_confidence: float = 0.0,
+        min_confidence: float,
         cooldown_seconds: float = 0.5,
         save_error_screenshots: bool = False,
         on_error: Callable[[ActionIntent, BaseException, int | None], None] | None = None,
