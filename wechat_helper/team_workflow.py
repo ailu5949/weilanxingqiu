@@ -79,6 +79,10 @@ from wechat_helper.policy.team_policy import (
 )
 from wechat_helper.runtime import RuntimeController
 
+#: 首页状态下点击底部导航「领地」回到主城——误操作后的兜底恢复动作。
+#: 注意：领地页（MAIN_CITY）的同一格显示的是「返回」，点下去会退回首页，
+#: 因此该动作只在确认处于 HOME 时才产生。
+ACTION_RETURN_TO_TERRITORY = "领地按钮"
 #: 主城状态下点击"合作模式"入口，对应 config/regions.json 中的同名区域。
 ACTION_ENTER_COOP_MODE = "主城合作模式入口"
 #: 合作模式待机页点击"开始挑战"，对应 config/regions.json 中的
@@ -245,6 +249,10 @@ class TeamWorkflowEngine:
         self, state: str, confidence: float, lobby: TeamLobbySnapshot | None
     ) -> ActionIntent | None:
         """`TeamMode.CAPTAIN_RECRUIT`：自己当队长，招募野区队友。"""
+        if state == "HOME":
+            # 误操作/关闭子页面会回到首页；点「领地」自愈回主城，
+            # 而不是停在这里等人工干预。本局会话变量留到真正回到主城再重置。
+            return self._make_intent(ACTION_RETURN_TO_TERRITORY, state, confidence)
         if state == "MAIN_CITY":
             return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
         if state == "COOP_IDLE":

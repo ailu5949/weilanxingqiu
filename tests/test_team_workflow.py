@@ -94,6 +94,44 @@ class TeamModeTests(unittest.TestCase):
         self.assertEqual(intent.action, "发布招募")
 
 
+class HomeRecoveryTests(unittest.TestCase):
+    """首页是误操作后的兜底：关掉任何子页面都会回到这里。
+
+    识别到首页时点底部导航的「领地」回到主城，让流程自愈，而不是停在
+    未知页面等人工干预。
+    """
+
+    def test_home_produces_click_territory_intent(self):
+        engine, _controller, _clock = _build_engine()
+
+        intent = engine.step("HOME", confidence=0.95)
+
+        self.assertEqual(intent.action, "领地按钮")
+        self.assertEqual(intent.kind, ActionKind.CLICK)
+        self.assertEqual(intent.state, "HOME")
+
+    def test_home_does_not_reset_session_before_reaching_main_city(self):
+        """首页只是中转，本局的幂等标记要等真正回到主城才重置。"""
+        engine, _controller, _clock = _build_engine()
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.session.recruit_published)
+
+        engine.step("HOME", confidence=0.95)
+
+        self.assertTrue(engine.session.recruit_published)
+
+    def test_returning_from_home_to_main_city_resets_session(self):
+        engine, _controller, _clock = _build_engine()
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        engine.step("HOME", confidence=0.95)
+        engine.step("MAIN_CITY", confidence=0.95)
+
+        self.assertFalse(engine.session.recruit_published)
+
+
 class MainCityTests(unittest.TestCase):
     def test_main_city_produces_click_coop_mode_intent(self):
         engine, _controller, _clock = _build_engine()

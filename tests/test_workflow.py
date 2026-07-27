@@ -20,8 +20,8 @@ class BuildPageRecognizerTests(unittest.TestCase):
     def test_builds_signatures_for_available_windows_screens(self):
         _classifier, signatures = build_page_recognizer(screenshot_root=Path("用户游戏截图"))
 
-        self.assertEqual(len(signatures), 9)
         states = list(signatures.keys())
+        self.assertIn("HOME", states)
         self.assertIn("MAIN_CITY", states)
         self.assertIn("VICTORY_RESULT", states)
 

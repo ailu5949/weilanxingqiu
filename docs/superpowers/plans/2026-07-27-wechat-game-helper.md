@@ -53,6 +53,8 @@
 ### 2. 完整业务流程
 
 ```text
+HOME（首页，误操作兜底）
+  → 点击底部导航“领地”
 MAIN_CITY
   → 点击“合作模式”
 COOP_IDLE
@@ -74,6 +76,12 @@ TEAM_LOBBY_EMPTY
 ```
 
 每局必须重置 `recruit_published`、`bulk_invited`、`summon_count`、`slot_unlocked`、`upgrade_refresh_used` 和英雄棋盘快照。
+
+**首页兜底恢复**：关闭任何子页面都会回到首页（`HOME`），因此误操作后流程不会
+卡死——识别到首页即点击底部导航「领地」回到 `MAIN_CITY` 继续。注意底部导航
+第 4 格在首页显示「领地」、在领地页显示「返回」（点它会退回首页），因此
+`领地按钮` 只在确认处于 `HOME` 时才点。首页只是中转，本局会话变量要等真正
+回到 `MAIN_CITY` 才重置。
 
 ### 3. 组队规则
 

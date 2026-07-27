@@ -97,6 +97,7 @@ class AutomationRunner:
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_PUBLISH_RECRUIT,
+            ACTION_RETURN_TO_TERRITORY,
             ACTION_START_BATTLE,
             ACTION_START_CHALLENGE,
         )
@@ -106,6 +107,7 @@ class AutomationRunner:
         width, height = config.client_size
 
         clickable = (
+            ACTION_RETURN_TO_TERRITORY,
             ACTION_ENTER_COOP_MODE,
             ACTION_START_CHALLENGE,
             ACTION_OPEN_INVITE_LIST,

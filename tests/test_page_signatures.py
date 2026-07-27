@@ -41,6 +41,8 @@ _EXPECTED_STATE_FILES = (
     ("UPGRADE_SELECTION", "Windows图7_强化选择.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
+    # 首页：关掉任何子页面都会回到这里，是误操作后的兜底恢复起点。
+    ("HOME", "windows图10_游戏主页面.png"),
 )
 
 
@@ -83,12 +85,13 @@ def _perturb_region(
 class LoadPageSignaturesTests(unittest.TestCase):
     """配置文件加载与校验。"""
 
-    def test_loads_all_nine_states_from_default_config(self):
+    def test_loads_every_expected_state_from_default_config(self):
+        """断言状态集合而不是数量：新增页面不应仅因计数变化就弄坏测试。"""
         signatures = load_page_signatures()
 
-        self.assertEqual(len(signatures), 9)
-        for state, _filename in _EXPECTED_STATE_FILES:
-            self.assertIn(state, signatures)
+        self.assertEqual(
+            sorted(signatures), sorted(state for state, _file in _EXPECTED_STATE_FILES)
+        )
 
     def test_every_state_has_at_least_two_anchors(self):
         signatures = load_page_signatures()
