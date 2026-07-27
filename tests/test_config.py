@@ -228,6 +228,39 @@ class LoadRegionsConfigTests(unittest.TestCase):
 
         self.assertEqual(fixed_slot_keys, [f"英雄格子_{i:02d}" for i in range(1, 8)])
 
+    def test_cost_labels_sit_inside_their_buttons(self):
+        """费用数字是按钮自身的一部分（按钮底部的小胶囊），必须落在按钮区域内。
+
+        这条结构不变量能挡住一类实际发生过的错误：费用区域被标到按钮上方的
+        空白处，识别出来永远是背景。
+        """
+        regions = load_regions_config()
+
+        for cost_name, button_name in (("强化费用", "强化按钮"), ("召唤费用", "召唤按钮")):
+            with self.subTest(cost=cost_name):
+                cost, button = regions[cost_name], regions[button_name]
+                self.assertGreaterEqual(cost.x, button.x)
+                self.assertGreaterEqual(cost.y, button.y)
+                self.assertLessEqual(cost.x + cost.width, button.x + button.width)
+                self.assertLessEqual(cost.y + cost.height, button.y + button.height)
+
+    def test_summon_and_upgrade_buttons_do_not_overlap(self):
+        regions = load_regions_config()
+        upgrade, summon = regions["强化按钮"], regions["召唤按钮"]
+
+        self.assertLess(
+            upgrade.x + upgrade.width, summon.x, msg="强化与召唤按钮区域重叠，必有一个标错"
+        )
+
+    def test_coin_region_sits_above_the_action_buttons(self):
+        """银币显示在战斗画面中上部的胶囊里，不在底部按钮行，也不在屏幕顶端。"""
+        regions = load_regions_config()
+
+        coin, summon = regions["银币"], regions["召唤按钮"]
+
+        self.assertGreater(coin.y, 0.5, msg="银币不在屏幕顶部")
+        self.assertLess(coin.y + coin.height, summon.y, msg="银币应在操作按钮上方")
+
     def test_forbidden_buttons_are_never_registered_as_click_points(self):
         """禁止点击的按钮可以有区域坐标（用于识别），但不能进点击点表。
 
