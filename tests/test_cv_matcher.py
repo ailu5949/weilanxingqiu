@@ -29,6 +29,20 @@ def _pattern_image(width: int, height: int, seed: int) -> Image.Image:
     return small_image.resize((width, height), Image.Resampling.BICUBIC)
 
 
+def _noise_patch(width: int, height: int, seed: int) -> Image.Image:
+    """生成逐像素独立随机噪声图像。
+
+    与 :func:`_pattern_image` 的平滑纹理相反，这里刻意使用高频、逐像素
+    独立的噪声：把这种噪声块贴到一张低频平滑背景图上，`cv2.matchTemplate`
+    的滑动窗口匹配在贴图位置会形成极其尖锐、唯一的相关性峰值（背景本身
+    的低频结构与噪声几乎不相关），非常适合验证“滑动窗口精确定位”功能——
+    如果定位到了错误的位置，分数会明显偏低，测试能可靠地区分对错。
+    """
+    rng = np.random.default_rng(seed)
+    array = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+    return Image.fromarray(array, mode="RGB")
+
+
 class TemplateMatcherTests(unittest.TestCase):
     def test_same_template_matches_itself_with_score_near_one(self):
         matcher = TemplateMatcher()
@@ -161,6 +175,81 @@ class CvImageMatcherTests(unittest.TestCase):
 
         self.assertEqual(state, "MAIN_CITY")
         self.assertGreaterEqual(score, 0.95)
+
+
+class TemplateMatcherLocateTests(unittest.TestCase):
+    """`TemplateMatcher.locate` 的滑动窗口精确定位测试。
+
+    覆盖“大区域中定位小图标/按钮”场景（宝箱识别、强化卡片分割等）：
+    `Detection.box` 必须是模板在区域内的精确匹配子位置，而不是整个
+    搜索区域的外框。
+    """
+
+    def test_locate_returns_precise_sub_position_in_large_region(self):
+        matcher = TemplateMatcher()
+        background = _pattern_image(200, 150, seed=40)
+        template = _noise_patch(30, 20, seed=41)
+        frame = background.copy()
+        paste_x, paste_y = 70, 55
+        frame.paste(template, (paste_x, paste_y))
+        matcher.register("弹窗_宝箱", template)
+
+        detection = matcher.locate(frame, "弹窗_宝箱", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
+
+        self.assertIsInstance(detection, Detection)
+        left, top, right, bottom = detection.box
+        self.assertAlmostEqual(left, paste_x, delta=2)
+        self.assertAlmostEqual(top, paste_y, delta=2)
+        self.assertAlmostEqual(right, paste_x + 30, delta=2)
+        self.assertAlmostEqual(bottom, paste_y + 20, delta=2)
+        self.assertGreaterEqual(detection.score, 0.9)
+
+    def test_locate_returns_none_when_template_larger_than_search_region(self):
+        matcher = TemplateMatcher()
+        big_template = _noise_patch(300, 300, seed=42)
+        frame = _pattern_image(100, 100, seed=43)
+        matcher.register("弹窗_宝箱", big_template)
+
+        detection = matcher.locate(frame, "弹窗_宝箱", Region(0.0, 0.0, 1.0, 1.0), threshold=0.5)
+
+        self.assertIsNone(detection)
+
+    def test_locate_returns_none_when_template_absent_from_frame(self):
+        matcher = TemplateMatcher()
+        template = _noise_patch(20, 20, seed=44)
+        # 画面中并未真正出现该模板，最高相关性应远低于阈值。
+        frame = _pattern_image(120, 80, seed=45)
+        matcher.register("按钮_确认", template)
+
+        detection = matcher.locate(frame, "按钮_确认", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
+
+        self.assertIsNone(detection)
+
+    def test_locate_multiple_templates_returns_highest_scoring_position(self):
+        matcher = TemplateMatcher()
+        background = _pattern_image(150, 120, seed=46)
+        decoy_template = _noise_patch(20, 20, seed=47)
+        matching_template = _noise_patch(20, 20, seed=48)
+        frame = background.copy()
+        paste_x, paste_y = 90, 60
+        frame.paste(matching_template, (paste_x, paste_y))
+        matcher.register_many("英雄图标_冰姬", [decoy_template, matching_template])
+
+        detection = matcher.locate(frame, "英雄图标_冰姬", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
+
+        self.assertIsInstance(detection, Detection)
+        left, top, right, bottom = detection.box
+        self.assertAlmostEqual(left, paste_x, delta=2)
+        self.assertAlmostEqual(top, paste_y, delta=2)
+        self.assertGreaterEqual(detection.score, 0.9)
+
+    def test_locate_returns_none_for_unregistered_name(self):
+        matcher = TemplateMatcher()
+        frame = _pattern_image(60, 60, seed=49)
+
+        detection = matcher.locate(frame, "未注册的名字", Region(0.0, 0.0, 1.0, 1.0), threshold=0.5)
+
+        self.assertIsNone(detection)
 
 
 if __name__ == "__main__":
