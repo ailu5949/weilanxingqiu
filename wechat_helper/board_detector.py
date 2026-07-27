@@ -39,11 +39,27 @@ from PIL import Image
 
 from wechat_helper.vision import Region
 
-#: 12 个候选格位的网格（相对坐标）：3 列 x 4 行。
+#: 棋盘的列与行（相对坐标），共 5 行。
+#: 第 1~4 行沿用 `config/regions.json` 中逐格画框标定的坐标（`英雄格子_01~07`
+#: 与第 8 格），第 0 行按行距 0.043 向上外推——三星/四星棋盘截图证实该行存在。
 BOARD_COLUMNS = (0.142, 0.222, 0.302)
-BOARD_ROWS = (0.599, 0.644, 0.686, 0.728)
+BOARD_ROWS = (0.556, 0.599, 0.644, 0.686, 0.728)
 #: 单个格子的相对宽高。
 SLOT_WIDTH, SLOT_HEIGHT = 0.078, 0.042
+
+#: 12 个候选格位 `(行下标, 列下标)`，按行优先排列。
+#:
+#: **不是满格矩形**：这份清单是在全部 8 张棋盘截图上用台座检测统计出来的——
+#: 第 1 行（下标 1）只有左、中两列，右侧那个位置永远是岩石布景（早期把它当成
+#: 候选位，正是「灰度占比」方案被岩石骗过的原因）；最后一行只有中列。
+#: 3 + 2 + 3 + 3 + 1 = 12，与「最多解锁 12 格」的规则正好吻合。
+CANDIDATE_SLOTS = (
+    (0, 0), (0, 1), (0, 2),
+    (1, 0), (1, 1),
+    (2, 0), (2, 1), (2, 2),
+    (3, 0), (3, 1), (3, 2),
+    (4, 1),
+)
 
 #: 判定「已解锁」的匹配阈值（四张真实棋盘实测：已解锁 ≥0.663、未解锁 ≤0.211）。
 DEFAULT_UNLOCK_THRESHOLD = 0.40
@@ -60,7 +76,7 @@ _BODY_Y0, _BODY_Y1 = 0.05, 0.70
 
 #: 空台座模板的取材截图与格位（该格在此截图中确定为空）。
 DEFAULT_TEMPLATE_IMAGE = Path(__file__).resolve().parent.parent / "状态" / "召唤前_未召唤英雄.png"
-_TEMPLATE_SLOT_INDEX = 4  # 行2列2
+_TEMPLATE_SLOT_INDEX = 8  # 第 3 行中列，在参考截图中确定为空台座
 
 
 class SlotState(Enum):
@@ -96,7 +112,7 @@ class BoardSnapshot:
 
 
 def _slot_region(index: int) -> Region:
-    row, column = divmod(index, len(BOARD_COLUMNS))
+    row, column = CANDIDATE_SLOTS[index]
     return Region(
         x=BOARD_COLUMNS[column],
         y=BOARD_ROWS[row],
@@ -121,9 +137,10 @@ def _sub_patch(gray, region: Region, x0: float, x1: float, y0: float, y1: float,
 class BoardDetector:
     """在战斗画面上判定己方 12 个候选格位的状态。"""
 
-    #: 开局固定解锁的 7 格在 12 格网格中的下标（顶部中列 + 中间两行）。
-    #: 顺序与 `config/regions.json` 的 `英雄格子_01~07` 一一对应。
-    INITIAL_SLOT_INDEXES = (1, 3, 4, 5, 6, 7, 8)
+    #: 开局固定解锁的 7 格在 `CANDIDATE_SLOTS` 中的下标：
+    #: 第 1 行中列 + 第 2、3 行各三列。顺序与 `config/regions.json` 的
+    #: `英雄格子_01~07` 一一对应。
+    INITIAL_SLOT_INDEXES = (4, 5, 6, 7, 8, 9, 10)
 
     def __init__(
         self,
@@ -163,8 +180,7 @@ class BoardDetector:
         """判定 12 个候选格位的状态。"""
         gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
         states = tuple(
-            self._classify(gray, _slot_region(index))
-            for index in range(len(BOARD_COLUMNS) * len(BOARD_ROWS))
+            self._classify(gray, _slot_region(index)) for index in range(len(CANDIDATE_SLOTS))
         )
         return BoardSnapshot(slots=states)
 
