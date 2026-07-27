@@ -1,0 +1,518 @@
+# Windows 微信小游戏合作副本辅助工具实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 在 Windows 版微信固定尺寸小游戏窗口中，通过屏幕截图识别和外部鼠标输入，安全地完成合作副本匹配、组队、战斗操作、奖励处理和胜利后回到组队大厅的循环。
+
+**Architecture:** 程序采用分层结构：Windows 窗口层负责定位、截图、热键和鼠标输入；视觉层负责 OpenCV 模板/区域/OCR 识别；状态机负责识别当前流程阶段；策略层负责组队、召唤、合成、强化和结算决策；配置与素材层负责可维护的技能优先级、按钮区域和英雄模板。所有动作必须经过状态确认和安全门控，未知画面默认暂停。
+
+**Tech Stack:** Python 3.13；Windows 11；Win32 `ctypes`；Pillow 用于截图读取、裁剪和内存图像处理；OpenCV 用于模板匹配、局部差分和英雄/卡片识别；Tesseract 或 Windows OCR 用于中文技能名称、银币和费用数字识别；`unittest` 或 `pytest` 用于自动化测试。
+
+## Global Constraints
+
+- 所有代码、配置、日志和文档使用中文 UTF-8。
+- 当前操作系统是 Windows 11，命令行使用 PowerShell；Git Bash 运行 Python 也必须兼容。
+- 游戏窗口标题包含“永远的蔚蓝星球”，客户区固定约 `598×1062`，窗口位置可能改变。
+- 手机比例图只用于理解流程；最终坐标和模板必须使用 Windows 固定窗口截图。
+- 红点代表待领取合作券，第一版不识别、不点击、不作为状态条件。
+- 不注入微信进程、不修改游戏文件、不读取游戏内存、不操作网络协议。
+- 截图默认只保存在内存中；仅在异常或调试开关开启时写入可配置缓存目录。
+- F12 不作为默认热键，因为 Windows 通常保留 F12 给调试器；默认使用 F8 启动/暂停、F9 停止并退出。
+- 任何未知页面、低置信度识别、窗口失焦、资源数字无法确认或状态超时都必须暂停。
+- 失败结算默认暂停，不自动消耗下一张挑战票；胜利结算只点击“返回”，不点击“双倍奖励”。
+
+---
+
+## 需求与验收标准
+
+### 1. 常驻与控制
+
+- 启动命令 `python -m wechat_helper` 后进程常驻，不自动点击。
+- `F8` 在停止/暂停与运行之间切换。
+- `F9` 立即停止并退出，清空待执行动作。
+- 找不到“永远的蔚蓝星球”窗口时记录日志并暂停。
+- 窗口移动后重新获取客户区左上角，点击仍使用客户区相对坐标。
+- 运行状态至少包含 `STOPPED`、`RUNNING`、`PAUSED`、`UNKNOWN`。
+
+### 2. 完整业务流程
+
+```text
+MAIN_CITY
+  → 点击“合作模式”
+COOP_IDLE
+  → 点击“开始挑战”
+TEAM_LOBBY_EMPTY
+  → 点击“邀请”
+INVITE_DIALOG
+  → 点击“发布招募”一次
+  → 点击“一键邀请”一次
+TEAM_LOBBY_WAITING
+  → 检测右侧队友卡片和“请离”按钮
+TEAM_READY
+  → 点击“挑战”
+BATTLE
+  → 召唤/合成/强化/处理宝箱
+VICTORY_RESULT
+  → 点击“返回”
+TEAM_LOBBY_EMPTY
+```
+
+每局必须重置 `recruit_published`、`bulk_invited`、`summon_count`、`slot_unlocked`、`upgrade_refresh_used` 和英雄棋盘快照。
+
+### 3. 组队规则
+
+- 不按昵称筛选队友，任何加入的玩家都接受。
+- 进入邀请列表后，同一局最多点击一次“发布招募”和一次“一键邀请”。
+- “＋邀请”消失、右侧出现玩家卡片且“请离”按钮出现时，认定队友加入。
+- 只有确认队友加入、挑战按钮可用、挑战票券数量大于零时才能点击挑战。
+
+### 4. 战斗规则
+
+- 只扫描左侧自己的 12 个英雄格子，不扫描右侧队友和中上方战斗区域。
+- 初始解锁 7 格；每成功召唤 5 次随机解锁一个新格子；最多 12 格。
+- 解锁位置随机，不能按“第 8 格/第 9 格”的固定位置判断。
+- 每个格子状态是 `locked`、`empty` 或 `occupied`。
+- 同英雄同星级可合成；1、2、3 星可合成；4 星不可继续合成。
+- 合成后占用格子减少一个，但已解锁格子总数不减少。
+- 有可合成组合时优先合成。
+- 召唤费用大于强化费用且强化可支付时，必须优先强化。
+- 英雄少于 5 个、有空闲已解锁格且召唤可支付时，优先召唤。
+- 已占满已解锁格子时禁止召唤，只允许合成或强化。
+- 资源不足时等待击杀怪物获得银币，不重复点击按钮。
+
+### 5. 强化技能选择
+
+技能配置文件是 [技能/技能选择优先级.txt](../../技能/技能选择优先级.txt)，每行格式为：
+
+```text
+01 千刃横飞_暴风
+```
+
+当前优先级从高到低：
+
+```text
+01 千刃横飞_暴风
+02 风如刀刃_暴风
+03 风刃摧城_暴风
+04 风刃啸空_暴风
+05 飞沙拽石_暴风
+06 剧毒旋风_暴风
+07 风起云涌_暴风
+08 呼啸而至_暴风
+09 风驰电掣_暴风
+10 冰雪凤鸣_冰姬
+11 装甲巨熊_安妮
+12 冰核巨化_冰姬
+13 冰球爆炸_冰姬
+14 冰川延滞_冰姬
+15 乾坤分化_哪吒
+16 二度分化_哪吒
+17 乾坤万身_哪吒
+18 万化分身_哪吒
+19 冰火交锋_哪吒
+20 混天绫_哪吒
+21 三昧真火_哪吒
+22 真火焚烬_哪吒
+23 大力熊掌_安妮
+24 熊熊烈火_安妮
+25 巨躯增幅_安妮
+```
+
+选择规则：
+
+1. 对左、中、右三张卡片识别技能名称和英雄名称。
+2. 选择配置中优先级数字最小的卡片，与卡片所在位置无关。
+3. 三张卡片都不在配置时，如果本局未刷新则点击一次刷新。
+4. 刷新后重新识别；仍没有配置技能时选择左侧第一张。
+5. 每局 `upgrade_refresh_used` 只能从 `false` 变为 `true` 一次。
+
+### 6. 宝箱与结算
+
+- Boss 击败后先识别宝箱，再点击宝箱。
+- 奖励滚动过程中不点击；使用局部区域多帧差分确认滚动停止。
+- 滚动停止后点击安全空白区域关闭弹窗。
+- 胜利页识别“战斗胜利”和“返回”，只点击“返回”。
+- 失败页默认暂停并保存异常截图。
+
+---
+
+## 技术决策
+
+### Pillow 与 OpenCV 的职责
+
+之前先做 Pillow 版本，是因为当前环境已有 Pillow，而没有 OpenCV；这样可以先验证窗口截图、区域坐标、内存处理和状态框架，不需要等待依赖安装。它适合：
+
+- `ImageGrab` 截取窗口客户区；
+- 图片裁剪、尺寸归一化和缓存；
+- 简单的同尺寸区域差异评分；
+- 调试截图保存。
+
+正式识别不应只依赖 Pillow 的逐像素差异，因为游戏动画、数字变化、特效、轻微压缩和位置偏差会导致误判。正式方案使用 OpenCV：
+
+- `cv2.matchTemplate` 做按钮、标题和卡片模板匹配；
+- 灰度、边缘和颜色掩码降低背景变化影响；
+- 多模板和置信度阈值处理左/中/右卡片差异；
+- ROI 多帧差分判断宝箱滚动是否结束；
+- 英雄格子内使用模板匹配识别类型、星级和朝向；
+- OCR 只应用于技能标题、银币、费用和票券数字。
+
+因此最终依赖文件应包含：
+
+```text
+Pillow
+opencv-python
+numpy
+```
+
+OCR 方案先抽象为 `TextRecognizer` 接口；运行环境确定后接入 Windows OCR 或 Tesseract，不能把 OCR 实现散落在状态机中。
+
+### 截图和缓存
+
+默认每帧只保存在内存中：
+
+```text
+窗口客户区截图
+→ ROI 裁剪
+→ OpenCV/Pillow 分析
+→ 释放当前帧
+```
+
+只有以下情况写入缓存：
+
+- 识别失败；
+- 状态超时；
+- 未知弹窗；
+- 用户开启调试模式；
+- 用户按调试截图热键。
+
+配置接口：
+
+```python
+@dataclass(frozen=True)
+class CaptureConfig:
+    interval_ms: int = 150
+    save_frames: bool = False
+    save_error_frames: bool = True
+    cache_dir: Path = Path("cache")
+    max_error_frames: int = 100
+```
+
+缓存目录可配置为相对路径或绝对路径，例如 `D:/game-helper/cache`；超过数量后按时间删除最旧异常截图，不删除用户素材。
+
+---
+
+## 代码结构与接口
+
+### Windows 层
+
+**文件：** `wechat_helper/window.py`
+
+```python
+def find_window_by_title(title: str) -> int | None: ...
+def get_client_bounds(hwnd: int) -> ClientBounds: ...
+def capture_client(hwnd: int) -> Image.Image: ...
+def click_client_point(hwnd: int, x: int, y: int) -> None: ...
+```
+
+使用 `ctypes.windll.user32.EnumWindows`、`GetClientRect`、`ClientToScreen`、`SetCursorPos` 和鼠标按下/释放事件。点击函数只能接受已经通过 `ActionGate` 校验的客户区坐标。
+
+### 视觉层
+
+**文件：** `wechat_helper/recognizer.py`、`wechat_helper/vision.py`
+
+```python
+@dataclass(frozen=True)
+class Region:
+    x: float
+    y: float
+    width: float
+    height: float
+
+    def to_pixels(self, image_width: int, image_height: int) -> tuple[int, int, int, int]: ...
+
+@dataclass(frozen=True)
+class Detection:
+    name: str
+    score: float
+    box: tuple[int, int, int, int]
+
+class PageRecognizer:
+    def detect(self, frame: Image.Image) -> tuple[str, float]: ...
+```
+
+正式 `PageRecognizer` 通过 JSON/YAML 配置加载每个页面的多个锚点。页面必须至少命中两个独立锚点才可进入动作状态。
+
+### 状态层
+
+**文件：** `wechat_helper/runtime.py`、`wechat_helper/workflow.py`
+
+```python
+class RuntimeState(Enum):
+    STOPPED = "stopped"
+    RUNNING = "running"
+    PAUSED = "paused"
+    UNKNOWN = "unknown"
+
+class WorkflowEngine:
+    def tick(self, frame: Image.Image) -> WorkflowResult: ...
+
+@dataclass(frozen=True)
+class WorkflowResult:
+    state: str
+    action: str | None
+    confidence: float
+    reason: str
+```
+
+`WorkflowEngine.tick` 只产生动作意图，不直接移动鼠标；`ActionExecutor` 再检查状态、冷却、窗口焦点和置信度后执行动作。
+
+### 策略层
+
+**文件：** `wechat_helper/policy/skill_policy.py`、`wechat_helper/policy/battle_policy.py`
+
+保留现有纯逻辑接口：
+
+```python
+def choose_skill(
+    cards: Iterable[SkillChoice],
+    priorities: Iterable[SkillPriority],
+    refresh_used: bool,
+) -> SkillDecision: ...
+
+def choose_battle_action(snapshot: BattleSnapshot) -> str: ...
+```
+
+视觉识别只负责提供 `SkillChoice` 和 `BattleSnapshot`，不在 OCR 代码里决定策略。
+
+### 素材层
+
+**文件：** `wechat_helper/assets/catalog.py`
+
+当前已支持：
+
+- `英雄/英雄名/英雄名_星级_朝向.png` 单格英雄模板；
+- `英雄/棋盘+英雄/` 完整棋盘参考图；
+- 不完整模板集可正常索引。
+
+单格模板最终按以下键索引：
+
+```python
+HeroTemplate(hero_name: str, star_level: int, direction: str)
+```
+
+棋盘识别必须固定扫描左侧 12 个格子，不能全屏搜索英雄。
+
+---
+
+## 配置文件
+
+### `config/runtime.json`
+
+```json
+{
+  "window_title": "永远的蔚蓝星球",
+  "client_size": [598, 1062],
+  "start_hotkey": "F8",
+  "stop_hotkey": "F9",
+  "capture_interval_ms": 150,
+  "min_state_confidence": 0.88,
+  "cache_dir": "cache",
+  "save_error_screenshots": true,
+  "max_error_screenshots": 100,
+  "dry_run": true
+}
+```
+
+`dry_run` 默认必须为 `true`；完成人工监督测试后才能由用户明确改为 `false`。
+
+### `config/regions.json`
+
+所有区域用相对坐标，格式为 `[x, y, width, height]`，其中数值范围是 `0.0～1.0`。必须包含：
+
+- 主城合作模式入口；
+- 合作模式开始挑战；
+- 组队邀请、发布招募、一键邀请、挑战；
+- 队友区域和请离按钮；
+- 左侧 12 个英雄格子；
+- 银币、召唤费用、强化费用；
+- 召唤、强化按钮；
+- 强化弹窗三张卡片；
+- 宝箱和奖励滚动区域；
+- 胜利、失败和返回按钮。
+
+### `技能/技能选择优先级.txt`
+
+继续作为用户可维护配置，不生成 Python 常量。启动时验证重复序号、缺失英雄名和非法格式，并将错误写入日志后暂停启动。
+
+---
+
+## 实施任务与测试门禁
+
+### Task 1: 依赖和配置基础
+
+**Files:**
+- Create: `requirements.txt`
+- Create: `config/runtime.json`
+- Create: `config/regions.json`
+- Modify: `README.md`
+- Test: `tests/test_config.py`
+
+- [ ] 写测试：验证 JSON 配置使用 UTF-8、窗口标题为“永远的蔚蓝星球”、默认热键为 F8/F9、区域坐标均在 `0～1`。
+- [ ] 运行 `python -m unittest discover -s tests -v`，确认测试因配置模块缺失失败。
+- [ ] 实现配置数据类、格式校验和默认路径。
+- [ ] 再次运行测试，确认配置测试通过。
+
+### Task 2: OpenCV 视觉适配器
+
+**Files:**
+- Create: `wechat_helper/cv_matcher.py`
+- Modify: `wechat_helper/recognizer.py`
+- Test: `tests/test_cv_matcher.py`
+
+- [ ] 写测试：同一模板得分为 1；明显不同模板低于阈值；不同尺寸模板先归一化；ROI 越界直接返回失败。
+- [ ] 运行测试确认失败。
+- [ ] 使用 `cv2.cvtColor`、`cv2.matchTemplate` 和 `cv2.TM_CCOEFF_NORMED` 实现模板匹配。
+- [ ] 为按钮、技能标题、英雄图标和弹窗分别支持多个模板。
+- [ ] 再次运行测试确认通过。
+
+### Task 3: 页面锚点识别
+
+**Files:**
+- Create: `wechat_helper/page_signatures.py`
+- Modify: `wechat_helper/workflow.py`
+- Test: `tests/test_page_signatures.py`
+
+- [ ] 写测试：主城命中合作模式入口和底部导航；组队大厅命中邀请/挑战；战斗命中波次/资源/左侧格子；未知页返回 `UNKNOWN`。
+- [ ] 运行测试确认失败。
+- [ ] 使用多个锚点组合判断页面，红点不参与判断。
+- [ ] 对每个状态设置最小置信度、连续确认帧数和超时。
+- [ ] 再次运行测试确认通过。
+
+### Task 4: 动作调度与安全门控
+
+**Files:**
+- Create: `wechat_helper/actions.py`
+- Modify: `wechat_helper/runtime.py`
+- Test: `tests/test_actions.py`
+
+- [ ] 写测试：未知状态不能点击；状态变化后旧动作失效；同一按钮冷却期内不重复点击；窗口失焦时暂停。
+- [ ] 运行测试确认失败。
+- [ ] 实现 `ActionExecutor`，统一处理点击、拖动、等待和动作日志。
+- [ ] 实现 F8/F9 热键和工作线程停止事件。
+- [ ] `dry_run=true` 时只记录动作，不发送鼠标输入。
+- [ ] 再次运行测试确认通过。
+
+### Task 5: 主城到组队大厅
+
+**Files:**
+- Modify: `wechat_helper/workflow.py`
+- Modify: `config/regions.json`
+- Test: `tests/test_team_workflow.py`
+
+- [ ] 写测试：主城点击合作模式；待机点击开始挑战；空队伍打开邀请列表；发布招募和一键邀请各执行一次。
+- [ ] 运行测试确认失败。
+- [ ] 实现组队状态转移、邀请幂等标记和邀请超时暂停。
+- [ ] 再次运行测试确认通过。
+
+### Task 6: 队友加入和发起挑战
+
+**Files:**
+- Modify: `wechat_helper/workflow.py`
+- Modify: `wechat_helper/policy/team_policy.py`
+- Test: `tests/test_team_ready.py`
+
+- [ ] 写测试：右侧从“＋邀请”变成玩家卡片和“请离”后进入 `TEAM_READY`；票券不足禁止挑战；任何昵称都接受。
+- [ ] 运行测试确认失败。
+- [ ] 实现队友区域变化检测和挑战前资源保护。
+- [ ] 再次运行测试确认通过。
+
+### Task 7: 战斗棋盘与资源识别
+
+**Files:**
+- Create: `wechat_helper/board_detector.py`
+- Create: `wechat_helper/text_recognizer.py`
+- Modify: `wechat_helper/policy/battle_policy.py`
+- Test: `tests/test_board_detector.py`
+
+- [ ] 写测试：12 个候选格子随机解锁；分别识别 locked/empty/occupied；银币、召唤费用、强化费用转为整数；资源不足返回等待。
+- [ ] 运行测试确认失败。
+- [ ] 使用固定左侧棋盘区域和 12 个相对格子 ROI，不扫描右侧队友或整张画面。
+- [ ] 从单格模板识别英雄类型、星级和朝向；缺失模板时返回未知并暂停该决策。
+- [ ] 维护 `summon_count` 和 `slot_unlocked = min(7 + floor(summon_count / 5), 12)`，每次召唤后用画面校验。
+- [ ] 再次运行测试确认通过。
+
+### Task 8: 合成、强化和刷新
+
+**Files:**
+- Create: `wechat_helper/merge_executor.py`
+- Create: `wechat_helper/upgrade_detector.py`
+- Modify: `wechat_helper/policy/skill_policy.py`
+- Test: `tests/test_merge_upgrade.py`
+
+- [ ] 写测试：同英雄同星级 1/2/3 星可合成；4 星不可合成；技能按 TXT 优先级选卡；每局最多刷新一次；刷新后无目标选左卡。
+- [ ] 运行测试确认失败。
+- [ ] 实现拖动轨迹、合成后状态校验和强化弹窗三卡片位置无关识别。
+- [ ] 技能 OCR 失败时使用技能模板；英雄类型用于消歧，不把卡片位置作为技能身份。
+- [ ] 再次运行测试确认通过。
+
+### Task 9: 宝箱、胜利和失败
+
+**Files:**
+- Modify: `wechat_helper/workflow.py`
+- Modify: `config/regions.json`
+- Test: `tests/test_end_states.py`
+
+- [ ] 写测试：宝箱滚动中不点击；滚动稳定后点击安全空白；胜利只点击返回；失败暂停并保存截图。
+- [ ] 运行测试确认失败。
+- [ ] 使用多帧差分检测宝箱滚动停止。
+- [ ] 实现胜利返回组队大厅和新局变量重置。
+- [ ] 再次运行测试确认通过。
+
+### Task 10: 人工监督运行与打包
+
+**Files:**
+- Modify: `README.md`
+- Create: `scripts/run_check.ps1`
+- Create: `scripts/run_dry_run.ps1`
+
+- [ ] 运行素材检查：`python -m wechat_helper --check`。
+- [ ] 运行全量测试：`python -m unittest discover -s tests -v`。
+- [ ] `dry_run=true` 下人工观察状态识别、动作日志和异常截图。
+- [ ] 只在每个页面状态连续稳定识别后，逐步开启单个动作。
+- [ ] 最后再考虑 PyInstaller 打包，不在识别模板未稳定前打包发布。
+
+---
+
+## 当前代码与文档状态
+
+已经落地：
+
+- `wechat_helper/runtime.py`：运行状态、F8/F9 基础控制；
+- `wechat_helper/window.py`：窗口查找、客户区坐标、Pillow 截图、鼠标点击接口；
+- `wechat_helper/vision.py`：相对区域和安全动作门控；
+- `wechat_helper/recognizer.py`：当前 Pillow 版基础区域评分；
+- `wechat_helper/policy/skill_policy.py`：技能 TXT 解析、优先级和一次刷新；
+- `wechat_helper/policy/battle_policy.py`：资源和格子基础决策；
+- `wechat_helper/assets/catalog.py`：单格英雄/棋盘参考图索引；
+- `tests/`：当前 23 个测试通过。
+
+尚未完成但已明确接口：
+
+- OpenCV 模板匹配适配器；
+- 页面多锚点状态识别；
+- 中文 OCR；
+- 12 格随机解锁和英雄识别；
+- 拖动合成；
+- 强化卡片识别和运行时动作调度；
+- 宝箱滚动停止识别；
+- 胜利/失败完整回环。
+
+## 交接注意事项
+
+- 以后补充英雄图片时使用 `英雄名_星级_朝向.png`，例如 `暴风_2星_朝左.png`。
+- 单格截图大小和外部边距可以不同，归一化在素材层处理；不能把整块棋盘截图当成最终英雄模板。
+- 完整棋盘图只用于确定固定 12 格布局、随机解锁状态和测试验证。
+- 技能卡片左中右位置不是技能身份；运行时先分割三张卡片，再识别卡片内部技能名称和英雄图像。
+- 不要把红点、玩家昵称、动态伤害数字和怪物位置作为唯一页面状态条件。
+- 任何动作都必须先通过状态确认、置信度阈值、连续帧确认和冷却时间。
+- 未完成页面识别时，程序宁可暂停，也不能通过固定坐标循环点击。
