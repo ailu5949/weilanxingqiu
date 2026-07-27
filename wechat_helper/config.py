@@ -1,0 +1,281 @@
+# -*- coding: utf-8 -*-
+"""配置加载与校验模块。
+
+本模块负责：
+
+- 从 ``config/runtime.json`` 加载运行时配置（窗口标题、热键、截图间隔、
+  置信度阈值、截图缓存策略、`dry_run` 演练开关等），并做严格的格式与
+  取值范围校验；
+- 从 ``config/regions.json`` 加载所有界面区域的相对坐标（取值范围
+  ``0.0～1.0``），并校验其合法性；
+- 提供 ``CaptureConfig`` 数据类描述截图缓存参数，并支持由
+  ``RuntimeConfig`` 派生构建；
+- 复用 ``wechat_helper.policy.skill_policy.load_skill_priorities`` 对
+  ``技能/技能选择优先级.txt`` 做启动前校验（重复序号、缺失英雄名、
+  非法格式），不重复实现解析逻辑。
+
+所有配置文件均要求 UTF-8 编码；读取时显式指定 ``encoding="utf-8"``，
+校验失败时抛出携带中文说明的 :class:`ConfigError` 异常，便于在
+Windows 环境下直接定位问题。
+"""
+from dataclasses import dataclass
+from pathlib import Path
+import json
+import re
+
+from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
+from wechat_helper.vision import Region
+
+
+class ConfigError(Exception):
+    """配置文件校验失败时抛出的异常，异常信息始终为中文说明。"""
+
+
+def _project_root() -> Path:
+    """返回项目根目录（`wechat_helper` 包所在目录的上一级）。"""
+    return Path(__file__).resolve().parents[1]
+
+
+# 默认配置文件路径，均相对于项目根目录，调用方也可传入自定义路径覆盖。
+DEFAULT_RUNTIME_CONFIG_PATH = _project_root() / "config" / "runtime.json"
+DEFAULT_REGIONS_CONFIG_PATH = _project_root() / "config" / "regions.json"
+DEFAULT_SKILL_PRIORITY_PATH = _project_root() / "技能" / "技能选择优先级.txt"
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    """运行时配置：窗口信息、热键、截图与置信度参数。"""
+
+    window_title: str
+    client_size: tuple[int, int]
+    start_hotkey: str
+    stop_hotkey: str
+    capture_interval_ms: int
+    min_state_confidence: float
+    cache_dir: Path
+    save_error_screenshots: bool
+    max_error_screenshots: int
+    dry_run: bool
+
+
+@dataclass(frozen=True)
+class CaptureConfig:
+    """截图缓存配置接口。
+
+    `cache_dir` 既可以是相对路径（相对于程序运行目录），也可以是绝对路径。
+    """
+
+    interval_ms: int = 150
+    save_frames: bool = False
+    save_error_frames: bool = True
+    cache_dir: Path = Path("cache")
+    max_error_frames: int = 100
+
+
+# 合法热键格式：字母 F 加数字（例如 F1～F24），仅校验格式本身，
+# 是否与系统保留键（如 F12）冲突由运行时逻辑另行处理。
+_HOTKEY_PATTERN = re.compile(r"^F([1-9]|1[0-9]|2[0-4])$")
+
+_RUNTIME_CONFIG_REQUIRED_KEYS = (
+    "window_title",
+    "client_size",
+    "start_hotkey",
+    "stop_hotkey",
+    "capture_interval_ms",
+    "min_state_confidence",
+    "cache_dir",
+    "save_error_screenshots",
+    "max_error_screenshots",
+    "dry_run",
+)
+
+
+def _is_number(value: object) -> bool:
+    """判断值是否为 int/float，且排除 bool（Python 中 bool 是 int 子类）。"""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _load_json_utf8(path: Path, description: str) -> object:
+    """以 UTF-8 编码加载 JSON 文件，失败时抛出中文说明的 ConfigError。"""
+    try:
+        with path.open("r", encoding="utf-8") as file:
+            return json.load(file)
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{description}文件不存在：{path}") from exc
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{description}文件不是合法的 JSON：{path}，原因：{exc}") from exc
+
+
+def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> RuntimeConfig:
+    """加载并校验 `config/runtime.json`，返回 :class:`RuntimeConfig`。
+
+    校验失败（缺字段、类型错误、取值越界等）时抛出 :class:`ConfigError`。
+    """
+    config_path = Path(path)
+    data = _load_json_utf8(config_path, "运行时配置")
+
+    if not isinstance(data, dict):
+        raise ConfigError(f"运行时配置文件根节点必须是 JSON 对象：{config_path}")
+
+    missing_keys = [key for key in _RUNTIME_CONFIG_REQUIRED_KEYS if key not in data]
+    if missing_keys:
+        raise ConfigError(f"运行时配置缺少必填字段：{', '.join(missing_keys)}")
+
+    window_title = data["window_title"]
+    if not isinstance(window_title, str) or not window_title.strip():
+        raise ConfigError("运行时配置中的 window_title 必须是非空字符串")
+
+    client_size = data["client_size"]
+    if (
+        not isinstance(client_size, list)
+        or len(client_size) != 2
+        or not all(_is_positive_int(value) for value in client_size)
+    ):
+        raise ConfigError("运行时配置中的 client_size 必须是两个正整数 [宽, 高]")
+
+    start_hotkey = data["start_hotkey"]
+    stop_hotkey = data["stop_hotkey"]
+    for field_name, hotkey_value in (("start_hotkey", start_hotkey), ("stop_hotkey", stop_hotkey)):
+        if not isinstance(hotkey_value, str) or not _HOTKEY_PATTERN.match(hotkey_value):
+            raise ConfigError(
+                f"运行时配置中的 {field_name} 必须是形如 F8 的功能键名称（F1～F24），当前值：{hotkey_value!r}"
+            )
+    if start_hotkey == stop_hotkey:
+        raise ConfigError("运行时配置中的 start_hotkey 与 stop_hotkey 不能相同")
+
+    capture_interval_ms = data["capture_interval_ms"]
+    if not _is_positive_int(capture_interval_ms):
+        raise ConfigError("运行时配置中的 capture_interval_ms 必须是正整数（毫秒）")
+
+    min_state_confidence = data["min_state_confidence"]
+    if not _is_number(min_state_confidence) or not (0.0 <= float(min_state_confidence) <= 1.0):
+        raise ConfigError("运行时配置中的 min_state_confidence 必须在 0.0～1.0 之间")
+
+    cache_dir = data["cache_dir"]
+    if not isinstance(cache_dir, str) or not cache_dir.strip():
+        raise ConfigError("运行时配置中的 cache_dir 必须是非空字符串路径（可为相对或绝对路径）")
+
+    save_error_screenshots = data["save_error_screenshots"]
+    if not isinstance(save_error_screenshots, bool):
+        raise ConfigError("运行时配置中的 save_error_screenshots 必须是布尔值")
+
+    max_error_screenshots = data["max_error_screenshots"]
+    if not _is_positive_int(max_error_screenshots):
+        raise ConfigError("运行时配置中的 max_error_screenshots 必须是正整数")
+
+    dry_run = data["dry_run"]
+    if not isinstance(dry_run, bool):
+        raise ConfigError("运行时配置中的 dry_run 必须是布尔值")
+
+    return RuntimeConfig(
+        window_title=window_title,
+        client_size=(int(client_size[0]), int(client_size[1])),
+        start_hotkey=start_hotkey,
+        stop_hotkey=stop_hotkey,
+        capture_interval_ms=capture_interval_ms,
+        min_state_confidence=float(min_state_confidence),
+        cache_dir=Path(cache_dir),
+        save_error_screenshots=save_error_screenshots,
+        max_error_screenshots=max_error_screenshots,
+        dry_run=dry_run,
+    )
+
+
+def load_regions_config(path: str | Path = DEFAULT_REGIONS_CONFIG_PATH) -> dict[str, Region]:
+    """加载并校验 `config/regions.json`，返回 ``{区域名: Region}``。
+
+    每个区域必须是 ``[x, y, width, height]`` 四元数组，取值范围
+    ``0.0～1.0``，且 ``x + width``、``y + height`` 不能超过 1.0。
+    """
+    config_path = Path(path)
+    data = _load_json_utf8(config_path, "区域配置")
+
+    if not isinstance(data, dict) or not data:
+        raise ConfigError(f"区域配置文件必须是非空的键值对象：{config_path}")
+
+    regions: dict[str, Region] = {}
+    for name, value in data.items():
+        if not isinstance(value, list) or len(value) != 4:
+            raise ConfigError(f"区域「{name}」必须是包含 4 个数值的数组 [x, y, width, height]")
+
+        x, y, width, height = value
+        for field_name, field_value in (("x", x), ("y", y), ("width", width), ("height", height)):
+            if not _is_number(field_value):
+                raise ConfigError(f"区域「{name}」的 {field_name} 必须是数字")
+            if not (0.0 <= float(field_value) <= 1.0):
+                raise ConfigError(f"区域「{name}」的 {field_name}={field_value} 超出 0.0～1.0 范围")
+
+        if x + width > 1.0 + 1e-6:
+            raise ConfigError(f"区域「{name}」的 x + width = {x + width} 超出画面右边界")
+        if y + height > 1.0 + 1e-6:
+            raise ConfigError(f"区域「{name}」的 y + height = {y + height} 超出画面下边界")
+
+        regions[name] = Region(float(x), float(y), float(width), float(height))
+
+    return regions
+
+
+def build_capture_config(runtime_config: RuntimeConfig, *, save_frames: bool = False) -> CaptureConfig:
+    """由 :class:`RuntimeConfig` 派生出 :class:`CaptureConfig`。
+
+    `save_frames`（是否保存每一帧截图）在 `runtime.json` 中未提供对应字段，
+    默认关闭，调用方可按需通过关键字参数开启。
+    """
+    return CaptureConfig(
+        interval_ms=runtime_config.capture_interval_ms,
+        save_frames=save_frames,
+        save_error_frames=runtime_config.save_error_screenshots,
+        cache_dir=runtime_config.cache_dir,
+        max_error_frames=runtime_config.max_error_screenshots,
+    )
+
+
+# 技能优先级文件中，形如「01 千刃横飞_暴风」的合法条目行的严格格式。
+# 与 `skill_policy.load_skill_priorities` 使用的宽松正则保持同源风格，
+# 但此处用于主动发现格式错误（而不是静默跳过）。
+_STRICT_PRIORITY_LINE_PATTERN = re.compile(r"^(\d+)\s+(.+?)_(.+?)\s*$")
+
+
+def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) -> list[SkillPriority]:
+    """启动前校验技能优先级文件，返回解析结果。
+
+    校验规则：
+
+    - 以数字开头的行视为优先级条目，必须满足「序号 技能名称_英雄名称」格式，
+      否则判定为非法格式（含缺失英雄名/技能名称的情形）；
+    - 非数字开头的行视为说明文字（标题、刷新规则等），直接跳过；
+    - 序号不允许重复。
+
+    校验通过后复用 :func:`wechat_helper.policy.skill_policy.load_skill_priorities`
+    完成实际解析，避免重复实现解析逻辑。
+    """
+    priority_path = Path(path)
+    try:
+        raw_text = priority_path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"技能优先级文件不存在：{priority_path}") from exc
+
+    seen_ranks: set[int] = set()
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line or not line[0].isdigit():
+            continue  # 空行或说明文字（标题、刷新规则等），跳过
+
+        match = _STRICT_PRIORITY_LINE_PATTERN.match(line)
+        if not match:
+            raise ConfigError(f"技能优先级文件格式非法，应为“序号 技能名称_英雄名称”：{line!r}")
+
+        rank_text, skill_name, hero_name = match.groups()
+        if not skill_name.strip() or not hero_name.strip():
+            raise ConfigError(f"技能优先级文件缺失技能名称或英雄名称：{line!r}")
+
+        rank = int(rank_text)
+        if rank in seen_ranks:
+            raise ConfigError(f"技能优先级文件存在重复序号：{rank}")
+        seen_ranks.add(rank)
+
+    return load_skill_priorities(priority_path)

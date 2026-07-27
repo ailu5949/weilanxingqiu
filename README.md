@@ -2,6 +2,31 @@
 
 当前阶段先实现纯逻辑核心和素材索引，后续再接入 Windows 窗口截图与鼠标控制。
 
+## 安装依赖
+
+```powershell
+pip install -r requirements.txt
+```
+
+依赖清单（`requirements.txt`）：
+
+- `Pillow`：窗口截图与图像裁剪；
+- `opencv-python`：模板匹配与状态识别；
+- `numpy`：图像数组运算。
+
+## 配置文件
+
+配置统一放在 `config/` 目录，均为 UTF-8 编码 JSON，由 `wechat_helper/config.py`
+加载与校验，格式或取值错误时会抛出中文说明的异常。
+
+- `config/runtime.json`：窗口标题、客户区尺寸、启动/停止热键（默认
+  `F8`/`F9`）、截图间隔、状态识别最低置信度、截图缓存策略、
+  `dry_run` 演练开关（默认 `true`，避免误触真实点击）。
+- `config/regions.json`：界面各功能区域的相对坐标，格式为
+  `[x, y, width, height]`，取值范围 `0.0～1.0`，覆盖主城入口、组队邀请、
+  英雄格子、资源与召唤/强化按钮、强化弹窗卡片、宝箱奖励、结算按钮等区域。
+  当前坐标为基于截图目测的估计值，后续任务会校准。
+
 ## 检查素材
 
 在项目目录执行：

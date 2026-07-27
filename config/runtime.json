@@ -1,0 +1,12 @@
+{
+  "window_title": "永远的蔚蓝星球",
+  "client_size": [598, 1062],
+  "start_hotkey": "F8",
+  "stop_hotkey": "F9",
+  "capture_interval_ms": 150,
+  "min_state_confidence": 0.88,
+  "cache_dir": "cache",
+  "save_error_screenshots": true,
+  "max_error_screenshots": 100,
+  "dry_run": true
+}
