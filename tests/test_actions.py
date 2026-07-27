@@ -25,6 +25,7 @@ import unittest
 from PIL import Image
 
 from wechat_helper.actions import (
+    FORBIDDEN_CLICK_ACTIONS,
     ActionExecutor,
     ActionIntent,
     ActionKind,
@@ -301,6 +302,62 @@ class UnregisteredActionTests(unittest.TestCase):
 
         self.assertEqual(outcome, ActionOutcome.REJECTED_UNREGISTERED_ACTION)
         self.assertEqual(env["clicker"].calls, [])
+
+
+class ForbiddenActionTests(unittest.TestCase):
+    """绝对禁止点击的按钮：即便所有门控都放行，也必须被拦下。
+
+    「请离」会把队友踢出队伍，「双倍奖励」会额外消耗次数——两者都不属于
+    自动流程，且都曾因区域配置命名误导而险些成为可点击目标（`胜利按钮`
+    实际指向双倍奖励），因此在执行器层面做成硬性禁令，而不是依赖调用方
+    自觉不产生这些意图。
+    """
+
+    def test_forbidden_action_is_rejected_before_any_other_gate(self):
+        """禁令必须排在最前：拒绝原因是「禁止动作」而非「未登记坐标」。"""
+        for action in sorted(FORBIDDEN_CLICK_ACTIONS):
+            with self.subTest(action=action):
+                controller = _running_controller()
+                executor, env = _build_executor(controller)
+                executor.confirm_state("VICTORY_RESULT", version=1)
+
+                outcome = executor.execute(
+                    _click_intent(action=action, state="VICTORY_RESULT", version=1)
+                )
+
+                self.assertEqual(outcome, ActionOutcome.REJECTED_FORBIDDEN_ACTION)
+                self.assertEqual(env["clicker"].calls, [])
+
+    def test_forbidden_action_rejection_is_recorded_in_log(self):
+        controller = _running_controller()
+        executor, _env = _build_executor(controller)
+        executor.confirm_state("TEAM_READY", version=1)
+
+        executor.execute(_click_intent(action="请离按钮", state="TEAM_READY", version=1))
+
+        entry = executor.log[-1]
+        self.assertEqual(entry.outcome, ActionOutcome.REJECTED_FORBIDDEN_ACTION)
+        self.assertIn("请离按钮", entry.detail)
+
+    def test_registering_forbidden_action_as_click_point_raises(self):
+        controller = _running_controller()
+
+        with self.assertRaises(ValueError) as ctx:
+            _build_executor(controller, click_points={"双倍奖励按钮": (10, 20)})
+
+        self.assertIn("双倍奖励按钮", str(ctx.exception))
+
+    def test_normal_actions_are_unaffected(self):
+        controller = _running_controller()
+        executor, env = _build_executor(controller, click_points={"返回按钮": (10, 20)})
+        executor.confirm_state("VICTORY_RESULT", version=1)
+
+        outcome = executor.execute(
+            _click_intent(action="返回按钮", state="VICTORY_RESULT", version=1)
+        )
+
+        self.assertEqual(outcome, ActionOutcome.EXECUTED)
+        self.assertEqual(env["clicker"].calls, [(100, 10, 20)])
 
 
 class WaitActionTests(unittest.TestCase):

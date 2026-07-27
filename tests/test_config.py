@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
 from wechat_helper.config import (
     DEFAULT_REGIONS_CONFIG_PATH,
     DEFAULT_RUNTIME_CONFIG_PATH,
@@ -61,8 +62,7 @@ REQUIRED_REGION_KEYS = [
     "强化卡片_右",
     "宝箱区域",
     "奖励滚动区域",
-    "胜利按钮",
-    "失败按钮",
+    "双倍奖励按钮",
     "返回按钮",
 ]
 
@@ -203,6 +203,22 @@ class LoadRegionsConfigTests(unittest.TestCase):
         fixed_slot_keys = sorted(name for name in regions if name.startswith("英雄格子_"))
 
         self.assertEqual(fixed_slot_keys, [f"英雄格子_{i:02d}" for i in range(1, 8)])
+
+    def test_forbidden_buttons_are_never_registered_as_click_points(self):
+        """禁止点击的按钮可以有区域坐标（用于识别），但不能进点击点表。
+
+        区域配置本身只是「画面上哪块地方是什么」，识别双倍奖励按钮是合理
+        需求；真正的防线是这些动作名绝不出现在 `ActionExecutor` 的坐标表里，
+        由 `ActionExecutor.__init__` 在启动时拒绝。这里锁住命名一致性：
+        区域名与禁令名必须对得上，否则禁令会因改名而失效。
+        """
+        regions = load_regions_config()
+
+        for action in FORBIDDEN_CLICK_ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(
+                    action, regions, msg=f"禁令动作「{action}」在区域配置中找不到同名区域"
+                )
 
     def test_initial_hero_slots_lie_inside_own_board_region(self):
         """开局 7 格必须全部落在己方棋盘区域内，否则两者必有一个标错。"""

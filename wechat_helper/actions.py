@@ -82,7 +82,21 @@ class ActionOutcome(Enum):
     REJECTED_LOW_CONFIDENCE = "rejected_low_confidence"
     REJECTED_COOLDOWN = "rejected_cooldown"
     REJECTED_WINDOW_LOST_FOCUS = "rejected_window_lost_focus"
+    REJECTED_FORBIDDEN_ACTION = "rejected_forbidden_action"
     ERROR = "error"
+
+
+#: 绝对禁止自动点击的动作，无论门控是否放行、无论调用方是谁。
+#:
+#: - `请离按钮`：会把已加入的队友踢出队伍，不属于自动流程；
+#: - `双倍奖励按钮`：胜利结算只点「返回」，双倍奖励会额外消耗次数
+#:   （见计划正文「失败结算默认暂停…胜利结算只点击『返回』」）。
+#:
+#: 之所以做成执行器层面的硬性禁令、而不是靠调用方自觉不产生这些意图：
+#: `config/regions.json` 曾把 `胜利按钮`/`失败按钮` 两个名字无害的区域
+#: 标定在「双倍奖励」按钮上，一旦有人把区域表整体当作点击点表登记，
+#: 就会在结算页误点。禁令与坐标表分离，可以拦住这类命名误导。
+FORBIDDEN_CLICK_ACTIONS = frozenset({"请离按钮", "双倍奖励按钮"})
 
 
 @dataclass(frozen=True)
@@ -198,6 +212,13 @@ class ActionExecutor:
         save_error_screenshots: bool = False,
         on_error: Callable[[ActionIntent, BaseException, int | None], None] | None = None,
     ) -> None:
+        forbidden = FORBIDDEN_CLICK_ACTIONS & click_points.keys()
+        if forbidden:
+            # 启动即失败，而不是等到结算页真的点下去才发现配置写错了。
+            raise ValueError(
+                f"禁止点击的动作不得登记坐标：{'、'.join(sorted(forbidden))}"
+            )
+
         self._controller = controller
         self._click_points = dict(click_points)
         self._gate = ActionGate(self._click_points)
@@ -313,6 +334,12 @@ class ActionExecutor:
         `拦截结果` 为 `None` 表示全部通过，此时会一并返回已确认存在的
         窗口句柄，供 `_perform` 直接使用，避免重复查找窗口。
         """
+        # 硬性禁令排在所有门控之前：它与运行状态、页面、置信度都无关，
+        # 且要保证日志记下的是「禁止动作」这个真实原因。
+        if intent.action in FORBIDDEN_CLICK_ACTIONS:
+            detail = f"动作「{intent.action}」属于禁止自动点击的按钮"
+            return ActionOutcome.REJECTED_FORBIDDEN_ACTION, detail, None
+
         if self._controller.state is not RuntimeState.RUNNING:
             return ActionOutcome.REJECTED_NOT_RUNNING, "运行状态非 RUNNING，跳过动作", None
 

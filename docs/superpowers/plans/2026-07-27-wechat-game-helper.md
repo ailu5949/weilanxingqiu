@@ -358,7 +358,12 @@ HeroTemplate(hero_name: str, star_level: int, direction: str)
 - 召唤、强化按钮；
 - 强化弹窗三张卡片；
 - 宝箱和奖励滚动区域；
-- 胜利、失败和返回按钮。
+- 双倍奖励按钮（**仅用于识别，禁止点击**）和返回按钮。
+
+**禁止点击清单**（`wechat_helper.actions.FORBIDDEN_CLICK_ACTIONS`）：
+`请离按钮`、`双倍奖励按钮`。这两个动作名不得出现在 `ActionExecutor` 的
+点击点表中（构造时即报错），执行器也会在所有门控之前无条件拒绝它们。
+区域配置里保留同名区域是允许的——识别需要，点击不需要。
 
 ### `技能/技能选择优先级.txt`
 
