@@ -8,7 +8,9 @@
 4. `config/regions.json` 中所有区域坐标均落在 0.0～1.0 范围内，且包含需求列出的关键区域；
 5. 非法配置（超出范围、格式错误）会抛出携带中文说明的 ConfigError；
 6. `CaptureConfig` 数据类的默认值与由 RuntimeConfig 构建的转换逻辑；
-7. 技能优先级文件的启动校验（复用 policy.skill_policy 的解析器）。
+7. 技能优先级文件的启动校验（复用 policy.skill_policy 的解析器）；
+8. config.py 的严格校验正则与 skill_policy.py 的宽松解析正则之间的交叉一致性
+   （两套正则并存，语义必须保持同步，避免“校验通过但解析结果不一致”）。
 """
 import json
 import tempfile
@@ -22,11 +24,13 @@ from wechat_helper.config import (
     CaptureConfig,
     ConfigError,
     RuntimeConfig,
+    _STRICT_PRIORITY_LINE_PATTERN,
     build_capture_config,
     load_regions_config,
     load_runtime_config,
     validate_skill_priorities,
 )
+from wechat_helper.policy.skill_policy import _PRIORITY_LINE_PATTERN, load_skill_priorities
 from wechat_helper.vision import Region
 
 # 需求中明确列出的必须包含的区域（覆盖各功能分组，逐一校验存在性）。
@@ -299,6 +303,99 @@ class SkillPriorityStartupValidationTests(unittest.TestCase):
 
             with self.assertRaises(ConfigError):
                 validate_skill_priorities(bad_path)
+
+
+class PriorityRegexCrossConsistencyTests(unittest.TestCase):
+    """交叉一致性测试：确保 config.py 的严格校验正则与
+    policy/skill_policy.py 的宽松解析正则语义保持同步。
+
+    两套正则并存的风险是：一套负责“启动前主动报错”，一套负责“实际解析”，
+    如果它们分歧，会出现“严格校验判定合法，但宽松解析器解析出不同结果
+    （甚至静默跳过）”的隐患，且不会有任何测试失败去暴露它。本测试类
+    直接比较两个正则对象本身、对样本行的匹配结果，以及对真实
+    `技能/技能选择优先级.txt` 全文件的解析结果，防止未来任一处正则被
+    单独修改而未同步更新另一处。
+    """
+
+    # 合法样本：正常写法 + 常见空白变体（多空格/制表符），
+    # 两套正则都必须匹配成功，且捕获出完全相同的 (序号, 技能名, 英雄名)。
+    LEGAL_SAMPLE_LINES = [
+        "01 千刃横飞_暴风",
+        "25 巨躯增幅_安妮",
+        "01  千刃横飞_暴风",  # 序号与技能名之间有多个空格
+        "01\t千刃横飞_暴风",  # 使用制表符分隔
+        "01 千刃横飞_暴风  ",  # 行尾多余空格（strip 后应仍匹配）
+        "9 风驰电掣_暴风",  # 不补零的个位数序号
+    ]
+
+    # 非法样本：以数字开头但格式不合法，两套正则各自 match() 都必须返回
+    # None（宽松解析器据此静默跳过该行，严格校验据此主动报错——行为不同，
+    # 但对“是否匹配”这一底层判定必须一致，否则说明两个正则已经分歧）。
+    ILLEGAL_SAMPLE_LINES = [
+        "01_千刃横飞_暴风",  # 序号与技能名之间缺少空白分隔
+        "01 千刃横飞",  # 缺少下划线与英雄名
+        "01 _暴风",  # 技能名为空
+        "01 千刃横飞_",  # 英雄名为空
+    ]
+
+    def test_strict_and_loose_patterns_share_identical_source(self):
+        """两处正则的源字符串必须逐字相同，这是最直接的一致性保证。"""
+        self.assertEqual(_STRICT_PRIORITY_LINE_PATTERN.pattern, _PRIORITY_LINE_PATTERN.pattern)
+
+    def test_legal_sample_lines_agree_between_strict_and_loose_patterns(self):
+        for line in self.LEGAL_SAMPLE_LINES:
+            with self.subTest(line=line):
+                strict_match = _STRICT_PRIORITY_LINE_PATTERN.match(line.strip())
+                loose_match = _PRIORITY_LINE_PATTERN.match(line.strip())
+
+                self.assertIsNotNone(strict_match, msg=f"严格正则应匹配合法行：{line!r}")
+                self.assertIsNotNone(loose_match, msg=f"宽松正则应匹配合法行：{line!r}")
+                self.assertEqual(
+                    strict_match.groups(),
+                    loose_match.groups(),
+                    msg=f"两套正则对同一合法行捕获出不同分组：{line!r}",
+                )
+
+    def test_illegal_sample_lines_rejected_by_both_patterns(self):
+        for line in self.ILLEGAL_SAMPLE_LINES:
+            with self.subTest(line=line):
+                strict_match = _STRICT_PRIORITY_LINE_PATTERN.match(line.strip())
+                loose_match = _PRIORITY_LINE_PATTERN.match(line.strip())
+
+                self.assertIsNone(strict_match, msg=f"严格正则不应匹配非法行：{line!r}")
+                self.assertIsNone(loose_match, msg=f"宽松正则不应匹配非法行：{line!r}")
+
+    def test_real_priority_file_is_line_by_line_consistent(self):
+        """用真实的技能优先级文件全文逐行跑一遍双向一致性。"""
+        raw_text = DEFAULT_SKILL_PRIORITY_PATH.read_text(encoding="utf-8-sig")
+        digit_led_line_count = 0
+
+        for raw_line in raw_text.splitlines():
+            line = raw_line.strip()
+            if not line or not line[0].isdigit():
+                continue  # 说明文字（标题、刷新规则等），两套正则都不处理
+            digit_led_line_count += 1
+
+            strict_match = _STRICT_PRIORITY_LINE_PATTERN.match(line)
+            loose_match = _PRIORITY_LINE_PATTERN.match(line)
+
+            self.assertIsNotNone(strict_match, msg=f"真实文件中的合法行未被严格正则匹配：{line!r}")
+            self.assertIsNotNone(loose_match, msg=f"真实文件中的合法行未被宽松正则匹配：{line!r}")
+            self.assertEqual(
+                strict_match.groups(),
+                loose_match.groups(),
+                msg=f"真实文件中同一行的两套正则捕获结果不一致：{line!r}",
+            )
+
+        self.assertGreater(digit_led_line_count, 0, msg="真实技能优先级文件应至少包含一条以数字开头的条目行")
+
+    def test_real_priority_file_parses_identically_via_both_entry_points(self):
+        """严格校验入口与宽松解析入口对真实文件必须产出完全相同的结果。"""
+        validated = validate_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
+        parsed = load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
+
+        self.assertEqual(validated, parsed)
+        self.assertEqual(len(validated), 25)
 
 
 if __name__ == "__main__":

@@ -25,9 +25,19 @@ class SkillDecision:
     refresh_used: bool
 
 
+# 技能优先级行的宽松解析正则（序号/技能名/英雄名三个捕获分组）。
+# 与 wechat_helper/config.py 中 _STRICT_PRIORITY_LINE_PATTERN 的捕获分组
+# 语义必须保持一致：本正则用于实际解析（不匹配的行静默跳过），对方用于
+# 启动前主动校验非法格式（不匹配则报错）。两者一旦分歧会出现“校验通过
+# 但解析结果不一致”的隐患，一致性由
+# tests/test_config.py::PriorityRegexCrossConsistencyTests 交叉校验，
+# 修改本正则时必须同步跑该测试。
+_PRIORITY_LINE_PATTERN = re.compile(r"^(\d+)\s+(.+?)_(.+?)\s*$")
+
+
 def load_skill_priorities(path: str | Path) -> list[SkillPriority]:
     priorities: list[SkillPriority] = []
-    pattern = re.compile(r"^(\d+)\s+(.+?)_(.+?)\s*$")
+    pattern = _PRIORITY_LINE_PATTERN
     for raw_line in Path(path).read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         match = pattern.match(line)

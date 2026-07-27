@@ -235,8 +235,13 @@ def build_capture_config(runtime_config: RuntimeConfig, *, save_frames: bool = F
 
 
 # 技能优先级文件中，形如「01 千刃横飞_暴风」的合法条目行的严格格式。
-# 与 `skill_policy.load_skill_priorities` 使用的宽松正则保持同源风格，
-# 但此处用于主动发现格式错误（而不是静默跳过）。
+# 捕获分组（序号/技能名/英雄名）必须与
+# wechat_helper/policy/skill_policy.py 中的模块级 _PRIORITY_LINE_PATTERN
+# （load_skill_priorities 使用的宽松解析正则）语义保持一致：本处用于
+# 主动发现格式错误（不匹配则报错），对方用于实际解析（不匹配则静默
+# 跳过）。两者一旦分歧会出现“校验通过但解析结果不一致”的隐患，一致性由
+# tests/test_config.py::PriorityRegexCrossConsistencyTests 交叉校验，
+# 修改任一处正则时必须同步跑该测试。
 _STRICT_PRIORITY_LINE_PATTERN = re.compile(r"^(\d+)\s+(.+?)_(.+?)\s*$")
 
 
