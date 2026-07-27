@@ -25,6 +25,7 @@ from wechat_helper.config import (
     CaptureConfig,
     ConfigError,
     RuntimeConfig,
+    TeamMode,
     _STRICT_PRIORITY_LINE_PATTERN,
     build_capture_config,
     load_regions_config,
@@ -65,6 +66,22 @@ REQUIRED_REGION_KEYS = [
     "双倍奖励按钮",
     "返回按钮",
 ]
+
+
+#: 一份各字段均合法的运行时配置，供「只改坏一个字段」的用例复用。
+_VALID_RUNTIME_PAYLOAD = {
+    "window_title": "永远的蔚蓝星球",
+    "client_size": [598, 1062],
+    "start_hotkey": "F8",
+    "stop_hotkey": "F9",
+    "capture_interval_ms": 150,
+    "min_state_confidence": 0.88,
+    "cache_dir": "cache",
+    "save_error_screenshots": True,
+    "max_error_screenshots": 100,
+    "dry_run": True,
+    "team_mode": "captain_recruit",
+}
 
 
 class RuntimeConfigJsonTests(unittest.TestCase):
@@ -127,39 +144,46 @@ class LoadRuntimeConfigTests(unittest.TestCase):
     def test_confidence_out_of_range_raises_config_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             bad_path = Path(tmp_dir) / "runtime.json"
-            payload = {
-                "window_title": "永远的蔚蓝星球",
-                "client_size": [598, 1062],
-                "start_hotkey": "F8",
-                "stop_hotkey": "F9",
-                "capture_interval_ms": 150,
-                "min_state_confidence": 1.5,
-                "cache_dir": "cache",
-                "save_error_screenshots": True,
-                "max_error_screenshots": 100,
-                "dry_run": True,
-            }
+            payload = dict(_VALID_RUNTIME_PAYLOAD, min_state_confidence=1.5)
             bad_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
             with self.assertRaises(ConfigError) as ctx:
                 load_runtime_config(bad_path)
             self.assertIn("0.0～1.0", str(ctx.exception))
 
+    def test_team_mode_defaults_to_captain_recruit_in_shipped_config(self):
+        config = load_runtime_config()
+
+        self.assertIs(config.team_mode, TeamMode.CAPTAIN_RECRUIT)
+
+    def test_unknown_team_mode_raises_config_error_listing_supported_values(self):
+        """组队路线是单选参数：填了未支持的值必须启动即失败，不能悄悄跑成别的路线。"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bad_path = Path(tmp_dir) / "runtime.json"
+            payload = dict(_VALID_RUNTIME_PAYLOAD, team_mode="join_public")
+            bad_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            with self.assertRaises(ConfigError) as ctx:
+                load_runtime_config(bad_path)
+
+            message = str(ctx.exception)
+            self.assertIn("team_mode", message)
+            self.assertIn(TeamMode.CAPTAIN_RECRUIT.value, message)
+
+    def test_missing_team_mode_raises_config_error(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bad_path = Path(tmp_dir) / "runtime.json"
+            payload = {k: v for k, v in _VALID_RUNTIME_PAYLOAD.items() if k != "team_mode"}
+            bad_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            with self.assertRaises(ConfigError) as ctx:
+                load_runtime_config(bad_path)
+            self.assertIn("team_mode", str(ctx.exception))
+
     def test_identical_hotkeys_raise_config_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             bad_path = Path(tmp_dir) / "runtime.json"
-            payload = {
-                "window_title": "永远的蔚蓝星球",
-                "client_size": [598, 1062],
-                "start_hotkey": "F8",
-                "stop_hotkey": "F8",
-                "capture_interval_ms": 150,
-                "min_state_confidence": 0.88,
-                "cache_dir": "cache",
-                "save_error_screenshots": True,
-                "max_error_screenshots": 100,
-                "dry_run": True,
-            }
+            payload = dict(_VALID_RUNTIME_PAYLOAD, start_hotkey="F8", stop_hotkey="F8")
             bad_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
             with self.assertRaises(ConfigError):

@@ -19,6 +19,7 @@
 Windows 环境下直接定位问题。
 """
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 import json
 import re
@@ -42,9 +43,26 @@ DEFAULT_REGIONS_CONFIG_PATH = _project_root() / "config" / "regions.json"
 DEFAULT_SKILL_PRIORITY_PATH = _project_root() / "技能" / "技能选择优先级.txt"
 
 
+class TeamMode(Enum):
+    """组队路线：整条自动化流程走哪一种组队方式（单选）。
+
+    当前实现的是 `CAPTAIN_RECRUIT`——自己当队长，进合作模式后开新队伍、
+    发布招募并一键邀请，等野队队友加入后发起挑战（见
+    `wechat_helper.team_workflow.TeamWorkflowEngine`）。
+
+    这是若干可能路线中的一条。将来若要支持别的路线（例如加入他人已开的
+    队伍、与固定好友组队），在此枚举中新增成员，并在 `TeamWorkflowEngine`
+    的路线分派处补上对应实现即可；未实现的取值不会被配置校验放行，
+    因此不存在「配了一个模式却悄悄跑成另一条流程」的情况。
+    """
+
+    #: 自己当队长，招募野区队友。
+    CAPTAIN_RECRUIT = "captain_recruit"
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
-    """运行时配置：窗口信息、热键、截图与置信度参数。"""
+    """运行时配置：窗口信息、热键、截图、置信度与组队路线参数。"""
 
     window_title: str
     client_size: tuple[int, int]
@@ -56,6 +74,7 @@ class RuntimeConfig:
     save_error_screenshots: bool
     max_error_screenshots: int
     dry_run: bool
+    team_mode: TeamMode
 
 
 @dataclass(frozen=True)
@@ -87,6 +106,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "save_error_screenshots",
     "max_error_screenshots",
     "dry_run",
+    "team_mode",
 )
 
 
@@ -171,6 +191,15 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not isinstance(dry_run, bool):
         raise ConfigError("运行时配置中的 dry_run 必须是布尔值")
 
+    supported_modes = [mode.value for mode in TeamMode]
+    try:
+        team_mode = TeamMode(data["team_mode"])
+    except ValueError as exc:
+        raise ConfigError(
+            f"运行时配置中的 team_mode 取值不受支持：{data['team_mode']!r}，"
+            f"目前支持：{'、'.join(supported_modes)}"
+        ) from exc
+
     return RuntimeConfig(
         window_title=window_title,
         client_size=(int(client_size[0]), int(client_size[1])),
@@ -182,6 +211,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         save_error_screenshots=save_error_screenshots,
         max_error_screenshots=max_error_screenshots,
         dry_run=dry_run,
+        team_mode=team_mode,
     )
 
 

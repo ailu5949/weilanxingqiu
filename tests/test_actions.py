@@ -32,7 +32,7 @@ from wechat_helper.actions import (
     ActionOutcome,
     make_error_screenshot_hook,
 )
-from wechat_helper.config import RuntimeConfig
+from wechat_helper.config import RuntimeConfig, TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
 
@@ -543,6 +543,7 @@ class BuildFactoryTests(unittest.TestCase):
             save_error_screenshots=True,
             max_error_screenshots=10,
             dry_run=True,
+            team_mode=TeamMode.CAPTAIN_RECRUIT,
         )
         window = _FakeWindow()
         clicker = _FakeClicker()

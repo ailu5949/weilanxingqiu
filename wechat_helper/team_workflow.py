@@ -1,6 +1,13 @@
 # -*- coding: utf-8 -*-
 """组队工作流引擎：主城 → 组队大厅 → 发出邀请 → 队友加入 → 发起挑战。
 
+**组队路线是单选参数**：本模块目前实现的是
+`config.TeamMode.CAPTAIN_RECRUIT`——自己当队长去拉野区队友，这只是若干
+可能路线中的一条。路线取自 `config/runtime.json` 的 `team_mode`，由
+:meth:`TeamWorkflowEngine._decide` 统一分派；将来要支持别的路线（例如加入
+他人已开的队伍、与固定好友组队），在 `TeamMode` 中新增成员、在 `_decide`
+中加分支、再实现对应的 `_decide_*` 方法即可，无需改动现有路线。
+
 本模块实现 Task 5～6 的范围：从主城点击「合作模式」开始，经过合作模式待机、
 空组队大厅、邀请列表（「发布招募」「一键邀请」各成功执行一次），到队友加入后
 点击「挑战」为止。更靠后的战斗、强化选择、宝箱结算等阶段留给后续任务
@@ -63,6 +70,7 @@ from typing import Callable
 import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.team_policy import (
     ChallengeDecision,
@@ -146,11 +154,13 @@ class TeamWorkflowEngine:
         clock: Callable[[], float] = time.monotonic,
         invite_timeout_seconds: float = DEFAULT_INVITE_TIMEOUT_SECONDS,
         min_confidence: float = 0.88,
+        team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
     ) -> None:
         self._controller = controller
         self._clock = clock
         self._invite_timeout_seconds = invite_timeout_seconds
         self._min_confidence = min_confidence
+        self._team_mode = team_mode
 
         self.session = TeamSessionVariables()
 
@@ -158,6 +168,11 @@ class TeamWorkflowEngine:
         self._state_version = 0
         self._waiting_since: float | None = None
         self._invite_timed_out = False
+
+    @property
+    def team_mode(self) -> TeamMode:
+        """本引擎当前在跑的组队路线（来自 `config/runtime.json` 的 `team_mode`）。"""
+        return self._team_mode
 
     @property
     def current_state(self) -> str:
@@ -223,6 +238,13 @@ class TeamWorkflowEngine:
     def _decide(
         self, state: str, confidence: float, lobby: TeamLobbySnapshot | None = None
     ) -> ActionIntent | None:
+        """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
+        return self._decide_captain_recruit(state, confidence, lobby)
+
+    def _decide_captain_recruit(
+        self, state: str, confidence: float, lobby: TeamLobbySnapshot | None
+    ) -> ActionIntent | None:
+        """`TeamMode.CAPTAIN_RECRUIT`：自己当队长，招募野区队友。"""
         if state == "MAIN_CITY":
             return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
         if state == "COOP_IDLE":

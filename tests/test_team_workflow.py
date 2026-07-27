@@ -26,6 +26,7 @@ from __future__ import annotations
 import unittest
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import TeamWorkflowEngine
@@ -63,6 +64,7 @@ def _build_engine(
     clock: _FakeClock | None = None,
     invite_timeout_seconds: float = 30.0,
     min_confidence: float = 0.88,
+    team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
 ) -> tuple[TeamWorkflowEngine, RuntimeController, _FakeClock]:
     controller = controller or _running_controller()
     clock = clock or _FakeClock()
@@ -71,8 +73,25 @@ def _build_engine(
         clock=clock,
         invite_timeout_seconds=invite_timeout_seconds,
         min_confidence=min_confidence,
+        team_mode=team_mode,
     )
     return engine, controller, clock
+
+
+class TeamModeTests(unittest.TestCase):
+    """组队路线是单选参数，引擎必须显式记录自己在跑哪一条。"""
+
+    def test_defaults_to_captain_recruit_route(self):
+        engine, _controller, _clock = _build_engine()
+
+        self.assertIs(engine.team_mode, TeamMode.CAPTAIN_RECRUIT)
+
+    def test_captain_recruit_route_produces_publish_recruit_in_invite_dialog(self):
+        engine, _controller, _clock = _build_engine(team_mode=TeamMode.CAPTAIN_RECRUIT)
+
+        intent = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertEqual(intent.action, "发布招募")
 
 
 class MainCityTests(unittest.TestCase):
