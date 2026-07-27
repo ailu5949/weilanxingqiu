@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
-"""组队工作流引擎：主城 → 组队大厅 → 发出邀请。
+"""组队工作流引擎：主城 → 组队大厅 → 发出邀请 → 队友加入 → 发起挑战。
 
-本模块实现 Task 5 的范围：从主城点击「合作模式」开始，经过合作模式待机、
-空组队大厅、邀请列表，直到「发布招募」「一键邀请」各执行一次为止。更靠后
-的战斗、强化选择、宝箱结算等阶段留给后续任务（Task 6/7/8/9）在此基础上
-扩展 :meth:`TeamWorkflowEngine._decide`（或新增专门的引擎类）。
+本模块实现 Task 5～6 的范围：从主城点击「合作模式」开始，经过合作模式待机、
+空组队大厅、邀请列表（「发布招募」「一键邀请」各成功执行一次），到队友加入后
+点击「挑战」为止。更靠后的战斗、强化选择、宝箱结算等阶段留给后续任务
+（Task 7/8/9）在此基础上扩展 :meth:`TeamWorkflowEngine._decide`（或新增
+专门的引擎类）。
+
+队友是否已加入、能否发起挑战的判断本身是纯逻辑，放在
+`wechat_helper.policy.team_policy`（不含任何图像识别代码，可无图测试）；
+本模块只负责把该决策接到状态机上并产生动作意图。
 
 与 `wechat_helper.actions` 的分工延续 Task 4 定下的原则——:class:`TeamWorkflowEngine`
 **只产生动作意图，绝不直接点击**：
@@ -35,10 +40,16 @@
 2. 两个邀请动作都完成后进入等待阶段，若等待时长超过 `invite_timeout_seconds`
    （可配置，默认 30 秒）仍未离开 `INVITE_DIALOG` 状态，调用
    `RuntimeController.pause("pause_invite_timeout")` 暂停并记录；
-3. 每局（引擎观测到状态重新回到 `MAIN_CITY`，或调用方显式调用
+3. `TEAM_READY` 状态下只有 `team_policy.decide_challenge` 返回 `CHALLENGE`
+   （队友已加入、挑战按钮可用、票券数量大于零）时才产生点击「挑战」的意图，
+   同样一局只成功执行一次（`challenge_started`）；票券为 0 或未识别时暂停
+   （`pause_no_challenge_ticket`/`pause_ticket_unknown`），绝不消耗下一张
+   挑战票；缺少大厅快照时暂停（`pause_team_snapshot_missing`）而非空转；
+4. 不按昵称筛选队友，任何加入的玩家都接受（见 `team_policy` 模块说明）；
+5. 每局（引擎观测到状态重新回到 `MAIN_CITY`，或调用方显式调用
    :meth:`TeamWorkflowEngine.reset_session`）必须重置
-   `recruit_published`/`bulk_invited`/`summon_count`/`slot_unlocked`/
-   `upgrade_refresh_used` 与英雄棋盘快照占位 `board_snapshot`。
+   `recruit_published`/`bulk_invited`/`challenge_started`/`summon_count`/
+   `slot_unlocked`/`upgrade_refresh_used` 与英雄棋盘快照占位 `board_snapshot`。
 
 `state_version`：本引擎自行维护一个随"已确认状态发生变化"单调递增的版本号
 （而不是依赖上游截图帧号），每次产生的 `ActionIntent` 都携带该版本号；
@@ -53,6 +64,11 @@ import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
+from wechat_helper.policy.team_policy import (
+    ChallengeDecision,
+    TeamLobbySnapshot,
+    decide_challenge,
+)
 from wechat_helper.runtime import RuntimeController
 
 #: 主城状态下点击"合作模式"入口，对应 config/regions.json 中的同名区域。
@@ -66,6 +82,8 @@ ACTION_OPEN_INVITE_LIST = "组队邀请入口"
 ACTION_PUBLISH_RECRUIT = "发布招募"
 #: 邀请列表弹窗中点击"一键邀请"按钮。
 ACTION_BULK_INVITE = "一键邀请"
+#: 队友已加入、票券充足后点击底部"挑战"按钮发起战斗。
+ACTION_START_BATTLE = "挑战按钮"
 
 #: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
 #: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
@@ -85,6 +103,7 @@ class TeamSessionVariables:
 
     recruit_published: bool = False
     bulk_invited: bool = False
+    challenge_started: bool = False
     summon_count: int = 0
     slot_unlocked: bool = False
     upgrade_refresh_used: bool = False
@@ -94,6 +113,7 @@ class TeamSessionVariables:
         """把全部字段恢复为每局开始时的默认值。"""
         self.recruit_published = False
         self.bulk_invited = False
+        self.challenge_started = False
         self.summon_count = 0
         self.slot_unlocked = False
         self.upgrade_refresh_used = False
@@ -101,7 +121,7 @@ class TeamSessionVariables:
 
 
 class TeamWorkflowEngine:
-    """主城 → 组队大厅 → 发出邀请的状态机，只产生 `ActionIntent`，不点击。
+    """主城 → 组队大厅 → 发出邀请 → 发起挑战的状态机，只产生 `ActionIntent`。
 
     状态转移（本引擎负责的范围）::
 
@@ -111,10 +131,12 @@ class TeamWorkflowEngine:
         INVITE_DIALOG     --点击「发布招募」(一次)-->  INVITE_DIALOG
         INVITE_DIALOG     --点击「一键邀请」(一次)-->  INVITE_DIALOG（等待队友）
         INVITE_DIALOG     --等待超时-->              （暂停，交由人工处理）
+        TEAM_READY        --队友已加入且票券>0，点击「挑战」(一次)--> BATTLE
+        TEAM_READY        --票券不足/未识别-->        （暂停，绝不消耗挑战票）
 
-    其余页面状态（`TEAM_READY`/`BATTLE`/`UPGRADE_SELECTION`/`BOSS_CHEST`/
-    `VICTORY_RESULT` 等）超出本任务范围，`step` 对它们一律返回 ``None``
-    （不产生任何点击意图），留给后续任务扩展。
+    其余页面状态（`BATTLE`/`UPGRADE_SELECTION`/`BOSS_CHEST`/`VICTORY_RESULT`
+    等）超出本任务范围，`step` 对它们一律返回 ``None``（不产生任何点击意图），
+    留给后续任务扩展。
     """
 
     def __init__(
@@ -162,7 +184,12 @@ class TeamWorkflowEngine:
         self._waiting_since = None
         self._invite_timed_out = False
 
-    def step(self, state: str, confidence: float) -> ActionIntent | None:
+    def step(
+        self,
+        state: str,
+        confidence: float,
+        lobby: TeamLobbySnapshot | None = None,
+    ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
         `state`/`confidence` 通常直接取自
@@ -170,6 +197,10 @@ class TeamWorkflowEngine:
         对应 `PageStateSignature.min_confidence` 校验后的置信度；本方法
         绝不触发任何鼠标点击，产生的 `ActionIntent` 必须再交给
         `ActionExecutor.execute` 才可能真正被点击。
+
+        `lobby` 是视觉层产出的组队大厅快照（队友卡片/请离按钮/挑战按钮
+        可用性/剩余票券），仅在 `TEAM_READY` 状态下需要；缺失时该状态一律
+        暂停（无法确认队友与票券，不允许盲点"挑战"）。
         """
         if state != self._current_state:
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
@@ -187,9 +218,11 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_low_confidence")
             return None
 
-        return self._decide(state, confidence)
+        return self._decide(state, confidence, lobby)
 
-    def _decide(self, state: str, confidence: float) -> ActionIntent | None:
+    def _decide(
+        self, state: str, confidence: float, lobby: TeamLobbySnapshot | None = None
+    ) -> ActionIntent | None:
         if state == "MAIN_CITY":
             return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
         if state == "COOP_IDLE":
@@ -198,7 +231,9 @@ class TeamWorkflowEngine:
             return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
         if state == "INVITE_DIALOG":
             return self._decide_invite_dialog(state, confidence)
-        # 其余状态（TEAM_READY/BATTLE/...）超出 Task 5 范围，交由后续任务处理。
+        if state == "TEAM_READY":
+            return self._decide_team_ready(state, confidence, lobby)
+        # 其余状态（BATTLE/UPGRADE_SELECTION/...）交由后续任务处理。
         return None
 
     def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
@@ -215,6 +250,8 @@ class TeamWorkflowEngine:
             self.session.recruit_published = True
         elif intent.action == ACTION_BULK_INVITE:
             self.session.bulk_invited = True
+        elif intent.action == ACTION_START_BATTLE:
+            self.session.challenge_started = True
 
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
         if not self.session.recruit_published:
@@ -236,6 +273,29 @@ class TeamWorkflowEngine:
         if elapsed >= self._invite_timeout_seconds:
             self._invite_timed_out = True
             self._controller.pause("pause_invite_timeout")
+        return None
+
+    def _decide_team_ready(
+        self, state: str, confidence: float, lobby: TeamLobbySnapshot | None
+    ) -> ActionIntent | None:
+        """队友已加入的组队大厅：确认票券后点击"挑战"，一局只成功执行一次。"""
+        if self.session.challenge_started:
+            return None
+
+        if lobby is None:
+            # 没有大厅快照就无法确认队友是否真的加入、票券是否充足——
+            # 暂停并记录，绝不静默空转，也绝不盲点"挑战"消耗票券。
+            self._controller.pause("pause_team_snapshot_missing")
+            return None
+
+        decision = decide_challenge(lobby)
+        if decision is ChallengeDecision.CHALLENGE:
+            return self._make_intent(ACTION_START_BATTLE, state, confidence)
+        if decision is ChallengeDecision.PAUSE_NO_TICKET:
+            self._controller.pause("pause_no_challenge_ticket")
+        elif decision is ChallengeDecision.PAUSE_TICKET_UNKNOWN:
+            self._controller.pause("pause_ticket_unknown")
+        # ChallengeDecision.WAIT：队友未到齐或挑战按钮尚不可用，继续等待。
         return None
 
     def _make_intent(self, action: str, state: str, confidence: float) -> ActionIntent:

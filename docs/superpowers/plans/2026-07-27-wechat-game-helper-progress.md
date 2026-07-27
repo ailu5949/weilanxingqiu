@@ -148,7 +148,7 @@ OCR                        未开始
 
 ### Task 6：队友加入和发起挑战
 
-状态：`未开始`
+状态：`纯逻辑层已完成，待接入视觉层`
 
 计划目标：
 
@@ -161,6 +161,25 @@ OCR                        未开始
 
 当前情况：
 
+- 新增 `wechat_helper/policy/team_policy.py`：`TeamLobbySnapshot` +
+  `is_teammate_joined`（＋邀请消失 且 玩家卡片出现 且 请离按钮出现）+
+  `decide_challenge`（CHALLENGE / WAIT / PAUSE_NO_TICKET /
+  PAUSE_TICKET_UNKNOWN），不含任何图像识别代码，可无图测试；
+- 不按昵称筛选队友：昵称字段仅供日志，任何昵称（含空昵称）都接受，
+  已有专门测试覆盖；
+- 票券保护：票券为 0/负数或未能识别（None）时一律禁止挑战并暂停，
+  票券检查优先于等待队友，避免没票时空等到超时；
+- `TeamWorkflowEngine` 增加 `TEAM_READY` 分支与 `step(..., lobby=...)`
+  参数，产生“挑战按钮”意图，一局只成功执行一次（`challenge_started`，
+  同样经 `notify_result` 回填成功结果后才置位）；缺少大厅快照时暂停
+  `pause_team_snapshot_missing`，绝不盲点消耗挑战票；
+- `tests/test_team_ready.py` 共 23 个用例全部通过（全套 160 个）；
+- 计划正文原定改 `wechat_helper/workflow.py`，实际按 Task 5 已确立的分层
+  落在 `policy/team_policy.py` + `team_workflow.py`：`workflow.py` 只负责
+  页面状态跟踪，组队决策属于策略层，保持“策略与识别分离”；
+- 待办：视觉层尚未产出 `TeamLobbySnapshot`——队友卡片/请离按钮的模板匹配
+  与票券数字 OCR 需要随 OpenCV/OCR 正式接入时补齐；“支持挑战确认或加载
+  过程”（点击挑战后的确认弹窗/加载页）也留待该阶段验证。
 - 页面截图已提供；
 - 玩家昵称不筛选的规则已确定；
 - 队友变化识别和挑战动作尚未实现。
