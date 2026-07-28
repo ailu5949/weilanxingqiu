@@ -88,6 +88,10 @@ def preflight_check() -> dict:
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
     report["merge_rules"] = config.merge_rules
+    report["post_action_delay_range_ms"] = (
+        config.post_action_delay_min_ms,
+        config.post_action_delay_max_ms,
+    )
     from wechat_helper.daily_progress import DailyProgress
 
     report["daily_progress"] = DailyProgress(
