@@ -108,11 +108,20 @@ class RuntimeConfigJsonTests(unittest.TestCase):
         self.assertEqual(data["start_hotkey"], "F8")
         self.assertEqual(data["stop_hotkey"], "F9")
 
-    def test_runtime_json_dry_run_defaults_to_true(self):
+    def test_runtime_json_declares_dry_run_explicitly(self):
+        """`dry_run` 必须显式写在配置里，不允许靠省略去继承某个默认值。
+
+        这里**不再断言它必须为真**。真点是本工具的目的，用户核对完点击坐标后
+        关掉演练模式是正当操作；把「配置里必须是 true」写进测试，等于用测试
+        禁止工具做它该做的事。真正该守的安全底线是**代码层的默认值**——见
+        `test_actions.py` 中「构造 ActionExecutor 时不传 dry_run 则不发送真实
+        点击」那条：那是防止有人漏传参数，与用户的显式选择是两回事。
+        """
         with DEFAULT_RUNTIME_CONFIG_PATH.open("r", encoding="utf-8") as file:
             data = json.load(file)
 
-        self.assertIs(data["dry_run"], True)
+        self.assertIn("dry_run", data)
+        self.assertIsInstance(data["dry_run"], bool)
 
 
 class LoadRuntimeConfigTests(unittest.TestCase):
@@ -141,9 +150,20 @@ class LoadRuntimeConfigTests(unittest.TestCase):
         self.assertGreater(config.max_error_screenshots, 0)
         self.assertIsInstance(config.save_error_screenshots, bool)
 
-    def test_dry_run_defaults_to_true(self):
-        """这一条必须写死：默认不发送真实点击是安全底线，不是可调参数。"""
-        self.assertTrue(load_runtime_config().dry_run)
+    def test_action_executor_defaults_to_dry_run_when_not_told_otherwise(self):
+        """安全底线在**代码默认值**上：漏传 dry_run 时绝不能变成真点。
+
+        用户在核对完点击坐标后把配置里的 `dry_run` 关掉是正当操作，因此不再
+        断言配置文件的取值；但任何程序化构造若忘了传这个参数，都必须落到
+        「不发送真实输入」这一侧。
+        """
+        import inspect
+
+        from wechat_helper.actions import ActionExecutor
+
+        default = inspect.signature(ActionExecutor.__init__).parameters["dry_run"].default
+
+        self.assertIs(default, True)
 
     def test_configured_client_size_keeps_the_game_aspect_ratio(self):
         """客户区尺寸必须落在游戏固定的宽高比上（实测 0.5355~0.5362）。

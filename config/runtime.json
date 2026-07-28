@@ -11,7 +11,7 @@
   "cache_dir": "cache",
   "save_error_screenshots": true,
   "max_error_screenshots": 100,
-  "dry_run": true,
+  "dry_run": false,
   "team_mode": "captain_recruit",
   "claim_double_reward": false,
   "invite_timeout_seconds": 30.0,

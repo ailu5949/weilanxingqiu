@@ -86,13 +86,22 @@ def preflight_check() -> dict:
     entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
     covered = Counter((e["英雄"], e["星级"]) for e in entries)
     report["star_template_count"] = len(entries)
-    report["star_class_covered"] = len(covered)
     report["star_class_total"] = 16  # 4 英雄 x 4 星；朝向不计入类别
     report["star_class_missing"] = sorted(
         f"{hero}{star}星"
         for hero in ("安妮", "暴风", "河豚", "雪姬")
         for star in (1, 2, 3, 4)
         if (hero, star) not in covered
+    )
+    # 缺口由手工精灵图合成补上，实际可识别的类别数要把它们算进来——只数
+    # 真实取材会把「已覆盖」报少，让人以为还缺素材。
+    from wechat_helper.star_detector import StarDetector
+
+    detector = StarDetector.build()
+    report["star_class_covered"] = len({(t.hero, t.star) for t in detector.templates})
+    report["star_class_synthetic"] = sorted(
+        f"{hero}{star}星"
+        for hero, star in {(t.hero, t.star) for t in detector.templates if t.synthetic}
     )
 
     try:
@@ -144,11 +153,16 @@ def run_resident() -> int:
         logging.error("主循环装配失败，无法启动：%s", exc)
         raise
 
-    logging.info(
-        "组队路线：%s；dry_run=%s（为真时只记录日志，不发送真实点击）",
-        runtime_config.team_mode.value,
-        runtime_config.dry_run,
-    )
+    logging.info("组队路线：%s", runtime_config.team_mode.value)
+    if runtime_config.dry_run:
+        logging.info("dry_run=true：只记录日志，不会发送任何真实点击")
+    else:
+        # 这一条必须显眼。原先写成「dry_run=False（为真时只记录日志…）」，
+        # 把最要紧的事说反了——读的人得先在脑子里取一次反才知道会不会真点。
+        logging.warning(
+            "dry_run=false：将发送**真实鼠标点击**并消耗挑战票。"
+            "F8 暂停，F9 停止退出"
+        )
     size_checked = False
     focused_once = False
     focus_warned = False
@@ -236,9 +250,13 @@ def main(argv: list[str] | None = None) -> int:
 
     report = preflight_check()
     print(
-        f"星级模板：{report['star_template_count']} 条，"
+        f"星级模板：{report['star_template_count']} 条真实取材，"
         f"覆盖 {report['star_class_covered']}/{report['star_class_total']} 类"
-        + (f"，缺 {'、'.join(report['star_class_missing'])}" if report["star_class_missing"] else "")
+        + (
+            f"（其中 {'、'.join(report['star_class_synthetic'])} 由手工精灵图合成）"
+            if report["star_class_synthetic"]
+            else ""
+        )
     )
     print(f"组队路线：{report['team_mode']}；窗口标题：{report['window_title']}")
     print(
