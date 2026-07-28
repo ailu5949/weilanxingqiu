@@ -243,6 +243,7 @@ class TeamWorkflowEngine:
         claim_double_reward: bool = False,
         skill_priorities: tuple[SkillPriority, ...] = (),
         slot_point: Callable[[int], tuple[int, int] | None] | None = None,
+        daily_progress=None,
         unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
     ) -> None:
         self._controller = controller
@@ -259,6 +260,12 @@ class TeamWorkflowEngine:
         self._unknown_grace_seconds = unknown_grace_seconds
 
         self.session = TeamSessionVariables()
+        #: 当日局数计数器（`daily_progress.DailyProgress` 或等价对象）。
+        #:
+        #: 只要求两件事：`reached_limit` 属性与 `record_completed()`/`describe()`
+        #: 方法。用鸭子类型而不是具体类型，是为了让引擎不必知道进度存在哪、
+        #: 怎么持久化——那是装配层的事。为 `None` 时完全不限制局数。
+        self.daily_progress = daily_progress
 
         self._current_state = UNKNOWN_STATE
         self._state_version = 0
@@ -291,6 +298,13 @@ class TeamWorkflowEngine:
         `ActionExecutor.confirm_state(engine.current_state, engine.state_version)`。
         """
         return self._state_version
+
+    def _record_battle_finished(self) -> None:
+        """一局打完，记一笔当日局数。计数器没接就什么都不做。"""
+        if self.daily_progress is None:
+            return
+        self.daily_progress.record_completed()
+        logger.info("本局结束，今日已完成 %s 局", self.daily_progress.describe())
 
     def reset_session(self) -> None:
         """重置每局会话变量（幂等标记、召唤次数等）以及邀请等待计时。
@@ -333,6 +347,9 @@ class TeamWorkflowEngine:
                 # 胜利结算结束即一局结束，回到组队大厅就是新的一局：本局的
                 # 幂等标记必须清零，否则下一局不会再发布招募、也不会再挑战。
                 self.reset_session()
+                # 计数点选在**离开**胜利结算而不是进入：进入之后还可能停在
+                # 那一页好几帧，按帧计会重复计数。
+                self._record_battle_finished()
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
                 # 流程重新回到主城，视为开启新的一局，清空上一局的幂等标记
                 # 与会话变量（发布招募/一键邀请等不应带入新的一局）。
@@ -496,6 +513,17 @@ class TeamWorkflowEngine:
     ) -> ActionIntent | None:
         """队友已加入的组队大厅：确认票券后点击"挑战"，一局只成功执行一次。"""
         if self.session.challenge_started:
+            return None
+
+        # 每日局数上限排在票券检查之前：打满了就该停手，**票还有也不打**。
+        # 检查点选在这里而不是别处——这是一局真正开始消耗的时刻。
+        if self.daily_progress is not None and self.daily_progress.reached_limit:
+            logger.info(
+                "今日已完成 %s 局，达到设定上限，停止（票券仍有 %s 张）",
+                self.daily_progress.describe(),
+                lobby.challenge_tickets if lobby is not None else "未知",
+            )
+            self._controller.pause("pause_daily_limit_reached")
             return None
 
         if lobby is None:

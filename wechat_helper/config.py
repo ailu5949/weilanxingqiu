@@ -148,6 +148,15 @@ class RuntimeConfig:
     #: 看不出哪些属于同一组，也没地方写清楚它们之间的优先级。现在收进一个
     #: 带「说明」的小节，逐个英雄一组设置，配置文件本身即是文档。
     merge_rules: MergeRules
+    #: 每天最多打几局（队长视角）。达到就停手，**票券还有也不打**。0 表示不限制。
+    #:
+    #: 进度**不写回本文件**：这里有「说明」注释块和使用者手工维护的配置，程序
+    #: 反复重写它有三重风险——写入中途崩溃会毁掉整份配置、使用者正在编辑时会
+    #: 互相覆盖、每局一次的重写会不断改动一个本该稳定的文件。因此上限在这里
+    #: （人写、程序只读），进度另存 `每日局数文件`（只有程序写）。
+    daily_battle_limit: int
+    #: 当日局数的存放位置，相对项目根目录。跨天自动清零。
+    daily_progress_file: Path
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -197,6 +206,8 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "post_action_delay_min_ms",
     "post_action_delay_max_ms",
     "英雄合成规则",
+    "每天最多局数",
+    "每日局数文件",
 )
 
 
@@ -395,6 +406,18 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
 
     merge_rules = _parse_merge_rules(data["英雄合成规则"])
 
+    daily_battle_limit = data["每天最多局数"]
+    if (
+        not isinstance(daily_battle_limit, int)
+        or isinstance(daily_battle_limit, bool)
+        or daily_battle_limit < 0
+    ):
+        raise ConfigError("运行时配置中的「每天最多局数」必须是非负整数（0 表示不限制）")
+
+    daily_progress_file = data["每日局数文件"]
+    if not isinstance(daily_progress_file, str) or not daily_progress_file.strip():
+        raise ConfigError("运行时配置中的「每日局数文件」必须是非空路径字符串")
+
     delay_bounds = {}
     for field_name in ("post_action_delay_min_ms", "post_action_delay_max_ms"):
         value = data[field_name]
@@ -440,6 +463,8 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         focus_game_window=focus_game_window,
         unknown_grace_seconds=float(unknown_grace_seconds),
         merge_rules=merge_rules,
+        daily_battle_limit=daily_battle_limit,
+        daily_progress_file=Path(daily_progress_file),
         **delay_bounds,
         **seconds_fields,
     )

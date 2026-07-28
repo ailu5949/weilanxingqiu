@@ -146,6 +146,7 @@ class AutomationRunner:
             load_regions_config,
             load_runtime_config,
         )
+        from wechat_helper.daily_progress import DailyProgress
         from wechat_helper.lobby_detector import TeamLobbyDetector
         from wechat_helper.policy.skill_policy import load_skill_priorities
         from wechat_helper.upgrade_detector import UpgradeCardDetector
@@ -248,6 +249,9 @@ class AutomationRunner:
                 chest_retry_seconds=config.chest_retry_seconds,
                 skill_priorities=tuple(load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)),
                 slot_point=slot_point,
+                daily_progress=DailyProgress(
+                    config.daily_progress_file, limit=config.daily_battle_limit
+                ),
                 unknown_grace_seconds=config.unknown_grace_seconds,
             ),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",

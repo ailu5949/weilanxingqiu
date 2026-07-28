@@ -1010,3 +1010,88 @@ class StateVersionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeDailyProgress:
+    def __init__(self, reached=False):
+        self.reached_limit = reached
+        self.recorded = 0
+
+    def record_completed(self) -> None:
+        self.recorded += 1
+
+    def describe(self) -> str:
+        return f"{self.recorded}/20"
+
+
+class DailyBattleLimitTests(unittest.TestCase):
+    """每天最多打几局：打满就停，不管还有没有票。
+
+    计数点选在**离开 `VICTORY_RESULT`**（一局真正结束），检查点选在
+    `TEAM_READY` 点「挑战」之前（一局真正开始消耗）——两者都对准了实际发生的
+    事件，而不是某个中间状态。
+    """
+
+    @staticmethod
+    def _lobby(**overrides):
+        from wechat_helper.policy.team_policy import TeamLobbySnapshot
+
+        defaults = dict(
+            invite_placeholder_visible=False,
+            teammate_card_visible=True,
+            kick_button_visible=True,
+            challenge_button_enabled=True,
+            challenge_tickets=5,
+        )
+        defaults.update(overrides)
+        return TeamLobbySnapshot(**defaults)
+
+    def _engine(self, progress):
+        engine, controller, _clock = _build_engine()
+        engine.daily_progress = progress
+        return engine, controller
+
+    def test_counts_a_battle_when_leaving_the_victory_page(self):
+        progress = _FakeDailyProgress()
+        engine, _controller = self._engine(progress)
+
+        engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertEqual(progress.recorded, 1)
+
+    def test_does_not_count_while_still_on_the_victory_page(self):
+        progress = _FakeDailyProgress()
+        engine, _controller = self._engine(progress)
+
+        engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(progress.recorded, 0)
+
+    def test_stops_before_starting_a_battle_once_the_limit_is_reached(self):
+        progress = _FakeDailyProgress(reached=True)
+        engine, controller = self._engine(progress)
+        lobby = self._lobby()
+
+        with self.assertLogs("wechat_helper", level="INFO"):
+            intent = engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
+
+        self.assertIsNone(intent, msg="打满了就不该再点挑战，哪怕票还有")
+        self.assertEqual(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_daily_limit_reached")
+
+    def test_challenges_normally_below_the_limit(self):
+        progress = _FakeDailyProgress(reached=False)
+        engine, _controller = self._engine(progress)
+
+        intent = engine.step("TEAM_READY", confidence=0.95, lobby=self._lobby())
+
+        self.assertIsNotNone(intent)
+
+    def test_without_a_counter_the_behaviour_is_unchanged(self):
+        engine, _controller, _clock = _build_engine()
+
+        intent = engine.step("TEAM_READY", confidence=0.95, lobby=self._lobby())
+
+        self.assertIsNotNone(intent)

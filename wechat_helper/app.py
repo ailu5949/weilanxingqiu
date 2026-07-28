@@ -87,6 +87,11 @@ def preflight_check() -> dict:
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
     report["merge_rules"] = config.merge_rules
+    from wechat_helper.daily_progress import DailyProgress
+
+    report["daily_progress"] = DailyProgress(
+        config.daily_progress_file, limit=config.daily_battle_limit
+    ).describe()
     entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
     covered = Counter((e["英雄"], e["星级"]) for e in entries)
     report["star_template_count"] = len(entries)
@@ -290,6 +295,10 @@ def main(argv: list[str] | None = None) -> int:
             f"  棋盘未满{'不合' if rule.merge_only_when_full else '照合'}"
         )
     print("  ④ 其余候选先合低星")
+    print(
+        f"今日局数：{report['daily_progress']}"
+        "　← 打满就停（票券还有也不打），跨天自动清零"
+    )
     low, high = report["post_action_delay_range_ms"]
     print(
         f"点击后等待：{low}~{high} 毫秒随机"
