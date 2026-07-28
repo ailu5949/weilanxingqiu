@@ -252,5 +252,97 @@ class TemplateMatcherLocateTests(unittest.TestCase):
         self.assertIsNone(detection)
 
 
+class TemplateMatcherTolerantTests(unittest.TestCase):
+    """`TemplateMatcher.match_tolerant`：既容忍平移，又跟随画面尺度。
+
+    `match` 把区域和模板一起拉到 64×64 后整体求相关，尺度变了没问题，但
+    **一个像素的位移就足以让小区域崩掉**——实测游戏里 47×29 的「波次」标签
+    平移 1 像素得分从 1.000 掉到 0.485，2 像素掉到 0.068。
+    `locate` 反过来：能滑动所以容忍平移，但模板保持原始像素尺寸，画面分辨率
+    一变就匹配不上。
+
+    真实采集两种情况同时存在（先等比缩放，再差个一两像素），所以需要一个
+    同时处理二者的方法：模板按"该区域在本帧中应有的像素尺寸"缩放，再在
+    区域四周留出余量滑动。
+    """
+
+    def test_tolerates_a_few_pixels_of_shift(self):
+        matcher = TemplateMatcher()
+        background = _pattern_image(200, 160, seed=60)
+        template = _noise_patch(24, 18, seed=61)
+        nominal = Region(0.35, 0.40, 0.12, 0.1125)  # → 像素 (70, 64) 起，24×18
+        matcher.register("锚点_波次", template)
+
+        for offset in (-3, -1, 1, 3):
+            frame = background.copy()
+            frame.paste(template, (70 + offset, 64 + offset))
+            with self.subTest(位移=offset):
+                detection = matcher.match_tolerant(
+                    frame, "锚点_波次", nominal, threshold=0.9, padding=0.03
+                )
+                self.assertIsInstance(detection, Detection)
+                self.assertGreaterEqual(detection.score, 0.9)
+
+    def test_follows_the_frame_scale(self):
+        """画面整体等比缩放后，同一套模板仍要认得出来。
+
+        这里的锚点刻意用**低频**图案而非逐像素噪声：真实锚点是文字与图标，
+        缩放后结构仍在；高频噪声经过一次重采样就面目全非（见
+        :func:`_pattern_image` 的说明），拿它测跨尺度只会测出重采样算法的
+        差异，测不出本方法该负责的事。
+        """
+        matcher = TemplateMatcher()
+        background = _pattern_image(200, 160, seed=62)
+        reference = background.copy()
+        reference.paste(_pattern_image(24, 18, seed=63), (70, 64))
+        nominal = Region(0.35, 0.40, 0.12, 0.1125)
+        matcher.register("锚点_波次", reference.crop((70, 64, 94, 82)))
+
+        scaled = reference.resize((160, 128), Image.Resampling.LANCZOS)
+
+        detection = matcher.match_tolerant(
+            scaled, "锚点_波次", nominal, threshold=0.7, padding=0.03
+        )
+
+        self.assertIsInstance(detection, Detection)
+
+    def test_does_not_find_what_is_not_there(self):
+        """容忍平移不等于放松判定——画面里没有的东西照样不能命中。"""
+        matcher = TemplateMatcher()
+        frame = _pattern_image(200, 160, seed=64)
+        matcher.register("锚点_波次", _noise_patch(24, 18, seed=65))
+
+        detection = matcher.match_tolerant(
+            frame, "锚点_波次", Region(0.35, 0.40, 0.12, 0.1125), threshold=0.9, padding=0.03
+        )
+
+        self.assertIsNone(detection)
+
+    def test_search_stays_within_the_padding(self):
+        """余量是容错，不是全画面搜索：贴到远处的同款图案不得被认成命中。"""
+        matcher = TemplateMatcher()
+        background = _pattern_image(200, 160, seed=66)
+        template = _noise_patch(24, 18, seed=67)
+        frame = background.copy()
+        frame.paste(template, (150, 130))  # 离标称位置 (70, 64) 很远
+        matcher.register("锚点_波次", template)
+
+        detection = matcher.match_tolerant(
+            frame, "锚点_波次", Region(0.35, 0.40, 0.12, 0.1125), threshold=0.9, padding=0.03
+        )
+
+        self.assertIsNone(detection)
+
+    def test_returns_none_for_unregistered_name(self):
+        matcher = TemplateMatcher()
+        frame = _pattern_image(60, 60, seed=68)
+
+        detection = matcher.match_tolerant(
+            frame, "未注册的名字", Region(0.0, 0.0, 1.0, 1.0), threshold=0.5, padding=0.03
+        )
+
+        self.assertIsNone(detection)
+
+
 if __name__ == "__main__":
     unittest.main()

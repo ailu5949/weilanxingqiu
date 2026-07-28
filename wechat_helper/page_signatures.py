@@ -41,6 +41,18 @@ UNKNOWN_STATE = "UNKNOWN"
 #: `min_anchor_hits` 设得更低，实际生效值也不会低于该下限）。
 HARD_MINIMUM_ANCHOR_HITS = 2
 
+#: 锚点匹配时在标称区域四周留出的搜索余量（相对画面宽高的比例）。
+#:
+#: 页面锚点位置是固定的，本来不需要搜索。但真实采集的画面要先从实际客户区
+#: 尺寸等比缩放到参考尺度，取整之后与参考图往往差一两个像素——而小锚点对
+#: 位移极其敏感：实测 47×29 像素的"波次"标签平移 1 像素，归一化互相关就从
+#: 1.000 掉到 0.485，2 像素掉到 0.068。这正是实机跑到战斗页却一直判 UNKNOWN
+#: 的直接原因。
+#:
+#: 0.02 对应 598 宽画面上约 12 像素，足以吸收缩放误差；再大就等于允许锚点
+#: 在画面里到处找相似图案，把平移容错变成误判来源。
+ANCHOR_SEARCH_PADDING = 0.02
+
 #: 配置中省略对应字段时使用的默认值。
 DEFAULT_MIN_ANCHOR_HITS = 2
 DEFAULT_CONFIRM_FRAMES = 2
@@ -299,6 +311,11 @@ class AnchorPageClassifier:
     锚点数达到该状态的 `min_anchor_hits`（且不低于硬性下限 2）才视为候选
     结果。若存在多个候选状态，优先选择命中锚点数更多者，命中数相同时选
     择平均置信度更高者；若没有任何状态达标，返回 `UNKNOWN`。
+
+    锚点匹配走 :meth:`~wechat_helper.cv_matcher.TemplateMatcher.match_tolerant`
+    而非 `match`：锚点位置虽然固定，但真实采集经过等比缩放后与参考图会差
+    一两个像素，而定长比对对小锚点的位移毫无容忍度（见
+    :data:`ANCHOR_SEARCH_PADDING` 的说明）。
     """
 
     def __init__(self, signatures: dict[str, PageStateSignature], matcher: TemplateMatcher):
@@ -311,11 +328,12 @@ class AnchorPageClassifier:
         for state, signature in self._signatures.items():
             hits: dict[str, Detection] = {}
             for anchor in signature.anchors:
-                detection = self._matcher.match(
+                detection = self._matcher.match_tolerant(
                     frame,
                     _anchor_key(state, anchor.name),
                     anchor.region,
                     threshold=signature.min_confidence,
+                    padding=ANCHOR_SEARCH_PADDING,
                 )
                 if detection is not None:
                     hits[anchor.name] = detection

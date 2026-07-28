@@ -17,15 +17,22 @@ HOME                   0.000
 COOP_IDLE              0.000
 ===================  ========
 
-**区分度有 26 倍，但正确答案卡在 0.88 之下。** 0.75 这个上限是固有的：真实
-采集的画面尺寸更小（481×899，用户显示缩放 100% 时游戏就渲染这么大），细节
-比 598 宽的参考图少，而且是不同时刻的画面（数字、人物位置都不同）。试过四种
-缩放方式（原生不缩放、LANCZOS/BICUBIC 升采样、先放大再缩回），得分全在
-0.755~0.763，说明匹配器本就做了尺度归一化，方向不是问题。
+**区分度有 26 倍，但正确答案卡在 0.88 之下。** 因此把阈值降到能容纳真实采集
+的水平。安全性不靠这一个阈值撑着——还有两道闸：每个状态必须命中 **至少 2 个
+独立锚点**，以及**连续帧确认**。单个巧合的高分触发不了状态判定。
 
-因此把阈值降到能容纳真实采集的水平。安全性不靠这一个阈值撑着——还有两道闸：
-每个状态必须命中 **至少 2 个独立锚点**，以及**连续帧确认**。单个巧合的高分
-触发不了状态判定。
+**订正（战斗页排查之后）：当初对 0.75 的归因是错的。** 那时写的是"0.75 是
+固有上限，因为真实采集画面更小、细节比参考图少"，并以"换四种缩放方式得分都
+在 0.755~0.763"作为佐证。真正的原因是**锚点比对没有平移容差**：画面等比缩放
+到参考尺度后与参考图差一两个像素，而定长比对把区域拉伸到统一尺寸再求相关，
+位移会被同比例放大。换用带搜索余量的匹配后，同一张主城截图的第 2 高锚点分从
+**0.756 升到 0.968**，次高状态 0.111 → 0.240，余量反而更大了。
+
+换四种缩放方式分数都不动，恰恰说明"缩放"这个方向排查错了——分数不随缩放变化，
+是因为瓶颈根本不在缩放。当时把"改了没用"读成了"已经到顶"，这两件事完全不同。
+
+阈值仍保持在 0.60 而没有调回 0.88：真实采集里"判定所需的第 2 高锚点分"最低的
+一张是 0.887（组队大厅），距 0.88 只有 0.007 的余量，不足以支撑。
 """
 from __future__ import annotations
 
@@ -33,10 +40,43 @@ import unittest
 
 from PIL import Image
 
+from wechat_helper.runner import REFERENCE_CLIENT_SIZE
 from wechat_helper.workflow import WorkflowStateTracker
 
 #: 用户在 100% 显示缩放下、用截图软件独立采集的主城画面。
 LIVE_MAIN_CITY = "用户游戏截图/关掉缩放后的截屏.png"
+
+#: 真实战斗画面。第一张是程序自己在实机跑到战斗页、认不出时存下的现场；
+#: 第二张是用户另一次独立采集；第三张是与取材图 图6 不同局的参考截图。
+#: 三张都不是"取材图比自己"，所以能真正验证锚点。
+LIVE_BATTLE_FRAMES = (
+    "用户游戏截图/测试/实机战斗页_未识别现场.png",
+    "用户游戏截图/进入到战斗后无反应.png",
+    "用户游戏截图/windows图11_战斗页面_银币495.png",
+)
+
+#: 画在战斗页**之上**的浮层页面——底栏顶栏都还露着，最容易被误判成 BATTLE。
+BATTLE_OVERLAY_FRAMES = {
+    "UPGRADE_SELECTION": "用户游戏截图/Windows图7_强化选择.png",
+    "BOSS_CHEST": "用户游戏截图/Windows图8_宝箱奖励.png",
+}
+
+
+def _load(path: str) -> Image.Image:
+    """按运行时的方式加载画面：不是参考尺度就等比缩放过去。"""
+    with Image.open(path) as source:
+        frame = source.convert("RGB")
+    if frame.size != REFERENCE_CLIENT_SIZE:
+        frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+    return frame
+
+
+def _confirm(tracker: WorkflowStateTracker, frame: Image.Image) -> str:
+    """同一帧连喂几次，走完连续帧确认。"""
+    state = ""
+    for index in range(3):
+        state = tracker.observe(frame, 1000.0 + index * 200)
+    return state
 
 
 class LiveCaptureTests(unittest.TestCase):
@@ -84,6 +124,50 @@ class LiveCaptureTests(unittest.TestCase):
 
         self.assertGreater(best, 0.7)
         self.assertLess(runner_up, 0.3, msg=f"其他状态得分过高：{ranked}")
+
+
+class BattlePageRecognitionTests(unittest.TestCase):
+    """战斗页必须在**真实**战斗画面上认得出来，而不只是认得出取材图自己。
+
+    实机首跑跑到战斗页后一直停在 UNKNOWN。离线量出的原因有两条，互相独立：
+
+    - **锚点比对没有平移容差。**「波次标签」这类小区域（47×29 像素）会被
+      拉到 64×64 再整体求相关，1 个像素的位移就把分数从 0.976 打到 0.463。
+      真实采集与参考图之间差 1~2 像素是常态，不是异常。
+    - **「资源栏」锚点框的是会变的数字。**它盖在银币/钻石数量上，图11 的
+      文件名就叫「银币495」。这种锚点滑动搜索也救不回来（0.391），是选材
+      本身选错了，得换成画面里不随对局变化的东西。
+    """
+
+    def test_recognises_battle_from_real_captures(self):
+        for path in LIVE_BATTLE_FRAMES:
+            with self.subTest(画面=path):
+                tracker = WorkflowStateTracker.build()
+                state = _confirm(tracker, _load(path))
+                self.assertEqual(state, "BATTLE")
+
+    def test_battle_survives_a_few_pixels_of_shift(self):
+        """平移容差要覆盖真实采集的像素级抖动，不能靠画面恰好对齐。
+
+        实测（改动前，拿取材图 图6 自己平移）：位移 1 像素「波次标签」就从
+        1.000 掉到 0.485，2 像素掉到 **0.068**，3 像素时整个状态只剩 1 个
+        锚点命中、判不出来。而真实采集要从 482 宽等比缩放到 598 宽，差两三
+        个像素是常态而非异常，所以这里按 3 像素要求。
+        """
+        source = _load("用户游戏截图/Windows图6_战斗页面.png")
+        for offset in (-3, -1, 1, 3):
+            shifted = Image.new("RGB", source.size)
+            shifted.paste(source, (offset, offset))
+            with self.subTest(位移=offset):
+                tracker = WorkflowStateTracker.build()
+                self.assertEqual(_confirm(tracker, shifted), "BATTLE")
+
+    def test_overlay_pages_are_not_mistaken_for_battle(self):
+        """强化选择、宝箱都画在战斗页之上，顶栏底栏仍露着——不能被判成 BATTLE。"""
+        for expected, path in BATTLE_OVERLAY_FRAMES.items():
+            with self.subTest(画面=path):
+                tracker = WorkflowStateTracker.build()
+                self.assertEqual(_confirm(tracker, _load(path)), expected)
 
 
 if __name__ == "__main__":

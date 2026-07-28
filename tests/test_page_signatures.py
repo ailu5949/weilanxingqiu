@@ -19,6 +19,7 @@ from PIL import Image
 
 from wechat_helper.config import ConfigError
 from wechat_helper.page_signatures import (
+    ANCHOR_SEARCH_PADDING,
     DEFAULT_PAGE_SIGNATURES_CONFIG_PATH,
     AnchorPageClassifier,
     AnchorSpec,
@@ -252,14 +253,14 @@ class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
         self.assertEqual(result.state, "TEAM_LOBBY_EMPTY")
         self.assertTrue("邀请卡片" in result.anchor_hits or "挑战按钮" in result.anchor_hits)
 
-    def test_battle_hits_wave_resource_and_left_grid_anchors(self):
+    def test_battle_hits_wave_sidebar_and_left_grid_anchors(self):
         frame = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
 
         result = self.classifier.classify(frame)
 
         self.assertEqual(result.state, "BATTLE")
         self.assertIn("波次标签", result.anchor_hits)
-        self.assertIn("资源栏", result.anchor_hits)
+        self.assertIn("左侧功能按钮栏", result.anchor_hits)
         self.assertIn("左侧格子", result.anchor_hits)
 
     def test_unknown_synthetic_image_returns_unknown(self):
@@ -288,17 +289,24 @@ class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
 
 
 class AnchorPerturbationRobustnessTests(unittest.TestCase):
-    """审查发现 2/4：BATTLE 的“波次标签/资源栏”、TEAM_LOBBY_EMPTY 的“挑战按钮”、
-    UPGRADE_SELECTION 的“请选择标题”此前几乎全由动态数字构成，一旦局部像素
-    发生变化（对应真实对局中数字变化）匹配分数会骤降到阈值以下。修复后这些
-    锚点已收紧为纯静态区域，本组测试用“25% 像素替换为纯色”模拟局部扰动，
-    验证：
+    """审查发现 2/4：BATTLE、TEAM_LOBBY_EMPTY 的“挑战按钮”、UPGRADE_SELECTION
+    的“请选择标题”此前几乎全由动态数字构成，一旦局部像素发生变化（对应真实
+    对局中数字变化）匹配分数会骤降到阈值以下。修复后这些锚点已收紧为纯静态
+    区域，本组测试用“25% 像素替换为纯色”模拟局部扰动，验证：
 
     1. 扰动确实会让被扰动锚点自身的匹配分数跌破 `min_confidence`（证明扰动
        足够剧烈，不是没起作用的“伪扰动”）；
     2. 但由于每个状态都配置了 >= 3 个独立锚点（`min_anchor_hits` 仍为 2），
        其余未被扰动的锚点足以维持该状态的正确判定，不会退化、也不会误判
        为其他状态。
+
+    **这组测试当初漏掉了 BATTLE 的“资源栏”。** 它通过了合成扰动的检验，却
+    仍然框在会变的银币数量上——直到拿第二张真实战斗截图（图11，文件名就叫
+    “银币495”）去比，才发现它只有 0.39 分。合成扰动能证明“一个锚点坏掉时
+    其余锚点顶得住”，证明不了“这个锚点选对了”；后者只能靠**另一次真实采集**
+    来验证。该锚点现已换成“左侧功能按钮栏”（统计/流畅/飘字 图标列），它不随
+    对局变化，且被强化选择、宝箱等浮层压暗，顺带把 BATTLE 与浮层页面的平局
+    也消掉了。
     """
 
     @classmethod
@@ -310,8 +318,14 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
     def _assert_anchor_score_drops_below_threshold(self, state, anchor_name, frame):
         signature = self.signatures[state]
         anchor = next(a for a in signature.anchors if a.name == anchor_name)
-        detection = self.matcher.match(
-            frame, f"{state}::{anchor_name}", anchor.region, threshold=0.0
+        # 必须用分类器实际使用的匹配方式来量分：`match_tolerant` 带搜索余量，
+        # 若改用无余量的 `match` 量分，这里测的就不是分类器真正看到的分数了。
+        detection = self.matcher.match_tolerant(
+            frame,
+            f"{state}::{anchor_name}",
+            anchor.region,
+            threshold=0.0,
+            padding=ANCHOR_SEARCH_PADDING,
         )
         self.assertIsNotNone(detection)
         self.assertLess(
@@ -329,15 +343,15 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
 
         result = self.classifier.classify(perturbed)
         self.assertEqual(result.state, "BATTLE")
-        self.assertIn("资源栏", result.anchor_hits)
+        self.assertIn("左侧功能按钮栏", result.anchor_hits)
         self.assertIn("左侧格子", result.anchor_hits)
 
-    def test_battle_still_confirmed_when_resource_bar_anchor_is_perturbed(self):
+    def test_battle_still_confirmed_when_sidebar_anchor_is_perturbed(self):
         reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
-        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "资源栏")
+        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "左侧功能按钮栏")
         perturbed = _perturb_region(reference, anchor.region, seed=2)
 
-        self._assert_anchor_score_drops_below_threshold("BATTLE", "资源栏", perturbed)
+        self._assert_anchor_score_drops_below_threshold("BATTLE", "左侧功能按钮栏", perturbed)
 
         result = self.classifier.classify(perturbed)
         self.assertEqual(result.state, "BATTLE")
@@ -345,15 +359,17 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
         self.assertIn("左侧格子", result.anchor_hits)
 
     def test_battle_falls_back_to_unknown_when_two_of_three_anchors_perturbed(self):
-        """波次标签 + 资源栏同时被破坏时，只剩“左侧格子”一个锚点命中，
+        """波次标签 + 左侧功能按钮栏同时被破坏时，只剩“左侧格子”一个锚点命中，
         不足 `min_anchor_hits`（2），应安全退化为 UNKNOWN，而不是误判为
         其他状态。"""
         reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
         wave_anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "波次标签")
-        resource_anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "资源栏")
+        sidebar_anchor = next(
+            a for a in self.signatures["BATTLE"].anchors if a.name == "左侧功能按钮栏"
+        )
 
         perturbed = _perturb_region(reference, wave_anchor.region, seed=3)
-        perturbed = _perturb_region(perturbed, resource_anchor.region, seed=4)
+        perturbed = _perturb_region(perturbed, sidebar_anchor.region, seed=4)
 
         result = self.classifier.classify(perturbed)
         self.assertEqual(result.state, "UNKNOWN")

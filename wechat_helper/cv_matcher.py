@@ -141,6 +141,93 @@ class TemplateMatcher:
             return None
         return Detection(name=name, score=best_score, box=(left, top, right, bottom))
 
+    def match_tolerant(
+        self,
+        frame: Image.Image,
+        name: str,
+        region: Region,
+        *,
+        threshold: float,
+        padding: float,
+    ) -> Detection | None:
+        """在 `region` 四周留出 `padding` 的搜索余量做滑动匹配，模板跟随画面尺度。
+
+        专为**固定位置的页面锚点**设计，弥补另外两个方法各自的盲区：
+
+        - :meth:`match` 把区域与模板一起拉到统一比较尺寸后整体求相关，尺度
+          变化无所谓，但没有任何平移容差——实测游戏里 47×29 像素的"波次"
+          标签平移 1 像素，得分就从 1.000 掉到 0.485，2 像素掉到 0.068。
+          小区域被拉伸后，一个像素的错位会被同比例放大。
+        - :meth:`locate` 能滑动，因而容忍平移，但模板保持注册时的原始像素
+          尺寸，画面分辨率一变就匹配不上。
+
+        真实采集里两种情况是叠加出现的：画面先从实际客户区尺寸等比缩放到
+        参考尺度，缩放取整后与参考图往往还差一两个像素。因此这里先把模板
+        缩放到"该锚点区域在本帧中应有的像素尺寸"，再在扩了 `padding`
+        （相对画面宽高的比例）的搜索框内滑动取最高分。
+
+        `padding` 是**容错余量而非放开搜索范围**：它只应覆盖像素级抖动，
+        取值过大会让锚点在画面里到处找相似图案，反而制造误判。
+
+        返回的 `Detection.box` 是模板在整张 `frame` 中的精确像素框。
+        返回 ``None`` 的条件与 :meth:`match` 一致（未注册、区域越界、
+        模板比搜索框还大、最高分低于 `threshold`）。
+        """
+        raw_templates = self._raw_templates.get(name)
+        if not raw_templates:
+            return None
+
+        frame_gray = pil_to_gray_ndarray(frame)
+        image_height, image_width = frame_gray.shape
+        left, top, right, bottom = region.to_pixels(image_width, image_height)
+
+        if left < 0 or top < 0 or right > image_width or bottom > image_height or right <= left or bottom <= top:
+            return None  # ROI 越界或退化为空区域，直接判定失败
+
+        # 搜索框 = 锚点区域四周各扩 padding，并夹回画面范围内。
+        pad_x = round(padding * image_width)
+        pad_y = round(padding * image_height)
+        search_left = max(0, left - pad_x)
+        search_top = max(0, top - pad_y)
+        search_right = min(image_width, right + pad_x)
+        search_bottom = min(image_height, bottom + pad_y)
+        roi_gray = frame_gray[search_top:search_bottom, search_left:search_right]
+        roi_height, roi_width = roi_gray.shape
+
+        # 模板要缩放到的目标尺寸：锚点区域在**本帧**中的实际像素大小。
+        target_width = max(1, right - left)
+        target_height = max(1, bottom - top)
+
+        best_score = -1.0
+        best_box: tuple[int, int, int, int] | None = None
+        for template_gray in raw_templates:
+            template = template_gray
+            if template.shape != (target_height, target_width):
+                template = cv2.resize(
+                    template_gray, (target_width, target_height), interpolation=cv2.INTER_LINEAR
+                )
+
+            if template.shape[0] > roi_height or template.shape[1] > roi_width:
+                continue  # 模板比搜索框还大，无法滑动匹配，跳过该模板
+
+            result = cv2.matchTemplate(roi_gray, template, cv2.TM_CCOEFF_NORMED)
+            result = np.nan_to_num(result, nan=0.0)
+            _min_val, max_val, _min_loc, max_loc = cv2.minMaxLoc(result)
+            score = max(0.0, min(1.0, float(max_val)))
+            if score > best_score:
+                loc_x, loc_y = max_loc
+                best_score = score
+                best_box = (
+                    search_left + loc_x,
+                    search_top + loc_y,
+                    search_left + loc_x + template.shape[1],
+                    search_top + loc_y + template.shape[0],
+                )
+
+        if best_box is None or best_score < threshold:
+            return None
+        return Detection(name=name, score=best_score, box=best_box)
+
     def locate(
         self,
         frame: Image.Image,
