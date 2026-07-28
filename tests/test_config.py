@@ -438,16 +438,32 @@ class SkillPriorityStartupValidationTests(unittest.TestCase):
 
         self.assertEqual([p.skill_name for p in priorities], ["千刃横飞", "风如刀刃"])
 
-    def test_descending_numbers_raise_because_they_mislead(self):
-        """写了序号却不是升序，几乎一定是误以为改数字能调顺序，必须报错。"""
+    def test_leftover_numbers_are_tolerated_in_any_order(self):
+        """旧格式残留的序号不影响运行，**顺序乱了也不能报错**。
+
+        曾经加过一条「序号必须升序」的校验，用意是防止有人改数字却以为生效。
+        但它恰恰废掉了要支持的操作——把某一行往前移之后，数字必然乱序，
+        据此报错等于禁止用户调整顺序。序号已从随包文件中取消；仍留着的只当
+        标签忽略，并在日志里提示可以删掉。
+        """
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "priorities.txt"
             path.write_text("05 千刃横飞_暴风\n02 风如刀刃_暴风\n", encoding="utf-8")
 
-            with self.assertRaises(ConfigError) as ctx:
-                validate_skill_priorities(path)
+            priorities = validate_skill_priorities(path)
 
-        self.assertIn("行的先后顺序", str(ctx.exception))
+        self.assertEqual([p.skill_name for p in priorities], ["千刃横飞", "风如刀刃"])
+
+    def test_the_shipped_file_has_no_numbers_left(self):
+        """随包的技能表不该再带序号——留着只会让人以为它需要维护。"""
+        raw = DEFAULT_SKILL_PRIORITY_PATH.read_text(encoding="utf-8-sig")
+        numbered = [
+            line
+            for line in raw.splitlines()
+            if line.strip() and not line.startswith("#") and line.strip()[0].isdigit()
+        ]
+
+        self.assertEqual(numbered, [])
 
     def test_missing_hero_name_raises_config_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -527,13 +543,17 @@ class PriorityRegexCrossConsistencyTests(unittest.TestCase):
                 self.assertIsNone(loose_match, msg=f"宽松正则不应匹配非法行：{line!r}")
 
     def test_real_priority_file_is_line_by_line_consistent(self):
-        """用真实的技能优先级文件全文逐行跑一遍双向一致性。"""
+        """用真实的技能优先级文件全文逐行跑一遍双向一致性。
+
+        条目不再以数字开头（序号已取消），因此改用「含下划线且非注释」来
+        识别条目行。
+        """
         raw_text = DEFAULT_SKILL_PRIORITY_PATH.read_text(encoding="utf-8-sig")
         digit_led_line_count = 0
 
         for raw_line in raw_text.splitlines():
             line = raw_line.strip()
-            if not line or not line[0].isdigit():
+            if not line or line.startswith("#") or "_" not in line:
                 continue  # 说明文字（标题、刷新规则等），两套正则都不处理
             digit_led_line_count += 1
 
@@ -548,7 +568,7 @@ class PriorityRegexCrossConsistencyTests(unittest.TestCase):
                 msg=f"真实文件中同一行的两套正则捕获结果不一致：{line!r}",
             )
 
-        self.assertGreater(digit_led_line_count, 0, msg="真实技能优先级文件应至少包含一条以数字开头的条目行")
+        self.assertGreater(digit_led_line_count, 0, msg="真实技能优先级文件应至少包含一条条目行")
 
     def test_real_priority_file_parses_identically_via_both_entry_points(self):
         """严格校验入口与宽松解析入口对真实文件必须产出完全相同的结果。"""

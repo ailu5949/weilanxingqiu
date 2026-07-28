@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import json
+import logging
 import re
 
 from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
@@ -373,11 +374,10 @@ def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) ->
 
     - 条目格式为「技能名称_英雄名称」，行首序号可选；
     - 空行、`#` 注释、含冒号或括号的说明文字直接跳过；
-    - **序号不再要求唯一，也不参与排序**——优先级由行的先后顺序决定，序号
-      只是阅读时的标签。这样调整优先级只需上下移动那一行，不必重编后面
-      所有序号（原先 25 条里往前挪一条就要全表重编）；
-    - 但若写了序号却**不是升序**，会报错。因为那几乎一定是误解：改了数字
-      以为生效，实际决定顺序的是行序。宁可明确报错，也不要让人以为改对了。
+    - **不需要序号**。优先级由行的先后顺序决定，调整就是上下移动整行；
+    - 行首若仍带着旧格式的数字，会被当作标签忽略，并在日志里提示可以删掉。
+      **不检查数字是否升序**——恰恰相反：把某一行往前移之后数字必然乱序，
+      若据此报错就等于亲手废掉了「移动行即可调整顺序」这件事。
 
     校验通过后复用 :func:`wechat_helper.policy.skill_policy.load_skill_priorities`
     完成实际解析，避免重复实现解析逻辑。
@@ -410,11 +410,11 @@ def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) ->
         if rank_text is not None:
             numbers.append(int(rank_text))
 
-    if numbers != sorted(numbers):
-        raise ConfigError(
-            "技能优先级文件的序号不是升序。优先级由**行的先后顺序**决定，序号只是标签——"
-            "调整优先级请上下移动整行，而不是改数字。当前序号顺序："
-            f"{numbers}"
+    if numbers:
+        logging.getLogger(__name__).info(
+            "技能优先级文件里还留着 %d 个行首序号。它们不参与排序（优先级看行的先后顺序），"
+            "可以直接删掉；留着也不影响运行。",
+            len(numbers),
         )
 
     return load_skill_priorities(priority_path)
