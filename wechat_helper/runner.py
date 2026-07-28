@@ -109,6 +109,7 @@ class AutomationRunner:
         self._executor = executor
         self._lobby_states = lobby_states
         self._last_logged_state: str | None = None
+        self._last_logged_intent: tuple[str, str] | None = None
         #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
         self._point_source = point_source
         self._client_size: tuple[int, int] | None = None
@@ -344,7 +345,7 @@ class AutomationRunner:
                 note="本帧无动作",
             )
 
-        logger.info("产生动作意图：%s（页面 %s，置信度 %.3f）", intent.action, state, intent.confidence)
+        self._log_intent(intent, state)
         self._executor.confirm_state(self._engine.current_state, self._engine.state_version)
         outcome = self._executor.execute(intent)
         self._engine.notify_result(intent, outcome)
@@ -420,6 +421,21 @@ class AutomationRunner:
             slots.append((joint.hero, joint.star) if joint is not None else None)
         return find_merge_pair(slots)
 
+    def _log_intent(self, intent: ActionIntent, state: str) -> None:
+        """产生动作意图时记一条 INFO；同一意图连续重复时不刷屏。
+
+        引擎每帧都会产生同一个意图（页面没变，该做的事就没变），执行器再按
+        冷却节流。若每帧都记，一秒钟就是四五条同样的话，真正的信息会被淹没。
+        """
+        key = (intent.action, state)
+        if key == self._last_logged_intent:
+            logger.debug("动作意图（重复）：%s", intent.action)
+            return
+        self._last_logged_intent = key
+        logger.info(
+            "产生动作意图：%s（页面 %s，置信度 %.3f）", intent.action, state, intent.confidence
+        )
+
     def _log_state_change(self, state: str, confidence: float) -> None:
         """页面状态发生变化时打一条 INFO；同一状态持续时不刷屏。"""
         if state == self._last_logged_state:
@@ -431,5 +447,12 @@ class AutomationRunner:
         if outcome in _SUCCESS_OUTCOMES:
             logger.info("动作「%s」结果：%s", intent.action, outcome.value)
             return
+
         detail = self._executor.log[-1].detail if self._executor.log else ""
+        if outcome is ActionOutcome.REJECTED_COOLDOWN:
+            # 冷却是正常的流控，不是异常：上层每帧都产生同一意图，执行器按
+            # 冷却节流本就是设计如此。记成警告会让使用者习惯性忽略 WARNING，
+            # 真出问题时反而看不见——实机首跑时就正是这样被误判为「失败」。
+            logger.debug("动作「%s」处于冷却期，跳过本帧", intent.action)
+            return
         logger.warning("动作「%s」被拒绝：%s（%s）", intent.action, outcome.value, detail)

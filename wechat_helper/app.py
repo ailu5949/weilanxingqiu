@@ -151,9 +151,10 @@ def run_resident() -> int:
     )
     size_checked = False
     focused_once = False
+    focus_warned = False
 
     def worker() -> None:
-        nonlocal size_checked, focused_once
+        nonlocal size_checked, focused_once, focus_warned
         while not stop_event.is_set():
             if controller.state is RuntimeState.RUNNING:
                 hwnd = find_window_by_title(runtime_config.window_title)
@@ -162,14 +163,21 @@ def run_resident() -> int:
                 else:
                     if not focused_once and runtime_config.focus_game_window:
                         # 启动热键通常是在终端里按的，此时焦点还在终端上，
-                        # 第一个动作必然被前台门控挡下。主动切一次，省去人工。
-                        focused_once = True
+                        # 第一个动作会被前台门控挡下。主动切一次，省去人工。
+                        #
+                        # **只有确实切成功才不再尝试**：失败就标记完成等于放弃
+                        # 重试，而失败往往只是时机问题——按下热键那一刻系统正在
+                        # 切换焦点，`GetForegroundWindow` 可能瞬时返回 0。
+                        # 告警只发一次，避免每帧刷屏。
                         if focus_window(hwnd):
+                            focused_once = True
                             logging.info("已把游戏窗口切到前台")
-                        else:
+                        elif not focus_warned:
+                            focus_warned = True
                             logging.warning(
-                                "无法把游戏窗口切到前台（系统会阻止后台进程抢焦点）。"
-                                "请手动点一下游戏窗口——当前前台窗口是 %s",
+                                "暂时无法把游戏窗口切到前台（系统会阻止后台进程抢焦点），"
+                                "会继续重试。若动作一直被 rejected_window_lost_focus 拒绝，"
+                                "手动点一下游戏窗口即可——当前前台窗口是 %s",
                                 describe_foreground_window(),
                             )
                     if not size_checked and runtime_config.normalize_window_size:

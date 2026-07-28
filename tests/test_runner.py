@@ -400,6 +400,70 @@ class ScaleIndependenceTests(unittest.TestCase):
         self.assertAlmostEqual(large[1] / small[1], 2.0, delta=0.05)
 
 
+class LogVolumeTests(unittest.TestCase):
+    """日志要能读。实机首次跑通后，一秒钟刷四条重复日志，真正的信息被淹没。
+
+    两处噪音，性质不同：
+
+    1. **冷却拒绝记成了 WARNING**。冷却是正常的流控——上层每帧都会产生同一个
+       意图，执行器按冷却节流本就是设计如此。把它记成警告，会让使用者习惯性
+       忽略 WARNING，真出问题时反而看不见；
+    2. **同一个意图每帧重复打 INFO**。页面没变化时它就是同一句话，说一次即可。
+    """
+
+    def _spam_runner(self, controller, clicks):
+        runner = _build_runner(
+            controller=controller, tracker=_FakeTracker("MAIN_CITY"), clicks=clicks
+        )
+        runner._executor._cooldown_seconds = 999.0  # noqa: SLF001 - 必进冷却
+        return runner
+
+    def test_cooldown_rejection_is_not_a_warning(self):
+        controller = _running_controller()
+        runner = self._spam_runner(controller, [])
+        runner.tick(_frame(), timestamp_ms=1000.0)  # 首次执行，占住冷却
+
+        with self.assertLogs("wechat_helper", level=logging.DEBUG) as captured:
+            report = runner.tick(_frame(), timestamp_ms=1100.0)
+
+        self.assertEqual(report.outcome, ActionOutcome.REJECTED_COOLDOWN)
+        warnings = [line for line in captured.output if line.startswith("WARNING")]
+        self.assertEqual(warnings, [], msg=f"冷却不该报警告：{warnings}")
+
+    def test_other_rejections_are_still_warnings(self):
+        """降噪不能把真正的问题一起降掉——未登记坐标仍必须是警告。"""
+        controller = _running_controller()
+        runner = _build_runner(controller=controller, tracker=_FakeTracker("COOP_IDLE"))
+
+        with self.assertLogs("wechat_helper", level=logging.WARNING) as captured:
+            runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertIn("未登记坐标", "\n".join(captured.output))
+
+    def test_an_unchanged_intent_is_logged_once(self):
+        controller = _running_controller()
+        runner = self._spam_runner(controller, [])
+
+        with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
+            for index in range(5):
+                runner.tick(_frame(), timestamp_ms=1000.0 + index * 100)
+
+        produced = [line for line in captured.output if "产生动作意图" in line]
+        self.assertEqual(len(produced), 1, msg=f"重复意图应只记一次：{produced}")
+
+    def test_a_changed_intent_is_logged_again(self):
+        """降噪不能让状态真的变化时也不吭声。"""
+        controller = _running_controller()
+        runner = self._spam_runner(controller, [])
+        runner.tick(_frame(), timestamp_ms=1000.0)
+
+        runner._tracker = _FakeTracker("TEAM_LOBBY_EMPTY")  # noqa: SLF001
+        with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
+            runner.tick(_frame(), timestamp_ms=1100.0)
+
+        self.assertTrue(any("产生动作意图" in line for line in captured.output))
+
+
 class LoggingTests(unittest.TestCase):
     """关键环节必须留下日志——否则实机运行时无法判断程序为什么停。"""
 
