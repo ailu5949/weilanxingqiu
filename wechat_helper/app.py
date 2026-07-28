@@ -23,6 +23,50 @@ def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str,
     }
 
 
+def preflight_check() -> dict:
+    """起飞前检查：把**生产装配**真的跑一遍，并报出决定安全性的两个设置。
+
+    只统计素材数量是不够的——真正容易坏的是那些按路径引用截图的清单
+    （尤其 `config/星级模板取材.json` 引用 9 张棋盘截图）。装配失败在这里
+    暴露，比等到实机启动时才炸要好得多。
+
+    装配异常会被捕获并记进 `runner_error`，而不是抛出：这是一份**检查报告**，
+    调用方应当看到全部结论，而不是在第一个问题上中断。
+    """
+    from collections import Counter
+    import json
+
+    from wechat_helper.star_detector import DEFAULT_MANIFEST
+
+    report: dict = {}
+
+    config = load_runtime_config()
+    report["client_size"] = tuple(config.client_size)
+    report["dry_run"] = config.dry_run
+    report["window_title"] = config.window_title
+    report["team_mode"] = config.team_mode.value
+
+    entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
+    covered = Counter((e["英雄"], e["星级"]) for e in entries)
+    report["star_template_count"] = len(entries)
+    report["star_class_covered"] = len(covered)
+    report["star_class_total"] = 16  # 4 英雄 x 4 星；朝向不计入类别
+    report["star_class_missing"] = sorted(
+        f"{hero}{star}星"
+        for hero in ("安妮", "暴风", "河豚", "雪姬")
+        for star in (1, 2, 3, 4)
+        if (hero, star) not in covered
+    )
+
+    try:
+        AutomationRunner.build(RuntimeController())
+        report["runner_ok"] = True
+    except Exception as exc:  # noqa: BLE001 - 检查报告要如实记录失败原因
+        report["runner_ok"] = False
+        report["runner_error"] = f"{type(exc).__name__}: {exc}"
+    return report
+
+
 def run_resident() -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -118,5 +162,25 @@ def main(argv: list[str] | None = None) -> int:
     print(f"技能优先级：{summary['skill_priority_count']} 条")
     print(f"单格英雄模板：{summary['hero_template_count']} 张")
     print(f"棋盘参考图：{summary['board_reference_count']} 张")
-    print("窗口截图已接入，流程识别与实际点击尚未启动。")
+
+    report = preflight_check()
+    print(
+        f"星级模板：{report['star_template_count']} 条，"
+        f"覆盖 {report['star_class_covered']}/{report['star_class_total']} 类"
+        + (f"，缺 {'、'.join(report['star_class_missing'])}" if report["star_class_missing"] else "")
+    )
+    print(f"组队路线：{report['team_mode']}；窗口标题：{report['window_title']}")
+    print(
+        f"客户区尺寸（配置值）：{report['client_size'][0]}x{report['client_size'][1]}"
+        "　← 实机首帧会自检，不符会告警"
+    )
+    print(
+        f"dry_run：{report['dry_run']}"
+        + ("（只记日志，不发送真实点击）" if report["dry_run"] else "　⚠ 会发送真实鼠标点击")
+    )
+    if report["runner_ok"]:
+        print("主循环装配：通过（识别、决策、执行三层均可加载）")
+    else:
+        print(f"主循环装配：失败 —— {report['runner_error']}")
+        return 1
     return 0
