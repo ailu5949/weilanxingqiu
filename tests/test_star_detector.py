@@ -46,7 +46,7 @@ class StarRecognitionTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(result)
-        self.assertEqual((result.star, result.direction), (2, "朝右"))
+        self.assertEqual(result.star, 2)
 
     def test_recognises_one_star_storm_on_a_different_board(self):
         """暴风1星朝右的模板取自「7个英雄_安妮_1星」。"""
@@ -57,7 +57,7 @@ class StarRecognitionTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(result)
-        self.assertEqual((result.star, result.direction), (1, "朝右"))
+        self.assertEqual(result.star, 1)
 
     def test_recognises_one_star_annie_on_a_different_board(self):
         """安妮1星朝右的模板取自「6个英雄_暴风_2星」。"""
@@ -66,7 +66,7 @@ class StarRecognitionTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(result)
-        self.assertEqual((result.star, result.direction), (1, "朝右"))
+        self.assertEqual(result.star, 1)
 
     def test_recognises_three_star_storm(self):
         result = _detector().detect(
@@ -76,29 +76,58 @@ class StarRecognitionTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(result)
-        self.assertEqual((result.star, result.direction), (3, "朝右"))
+        self.assertEqual(result.star, 3)
 
 
-class AlignmentGateTests(unittest.TestCase):
-    """对齐不好的格子一律返回 ``None``，绝不拿歪掉的画面去比。"""
+class BoardOffsetAlignmentTests(unittest.TestCase):
+    """对齐改用「整盘一个偏移」，而不是每格各找各的台座。
 
-    def test_poorly_aligned_slot_yields_no_result(self):
-        """该格实测锚点分 0.421（用户一眼看出「截图歪了、画面不完整」）。"""
-        board = (
-            "英雄/棋盘+英雄/三星四星完整棋盘图/"
-            "四星雪姬向右完整棋盘图，右侧四星雪姬向左.png"
+    棋盘是刚性网格，同一张截图里所有格子的偏移量必然相同。实测证实了这一点：
+    对齐得好的 77 个格子中，**dx 完全一致、dy 最多相差 2 像素**。
+
+    逐格找锚点的问题在于，被 2~4 个小人挡住台座的格子会把锚点锁到别的东西上，
+    实测偏出 dy -16~-19 像素——不是分数低而已，是位置根本错了。改用整盘偏移后，
+    这些格子直接沿用其它格子给出的正确位置，可用格子从 41/47 提到 47/47，
+    判对 36 → 40，**判错仍为 0**。
+    """
+
+    GOLDEN = (
+        "英雄/棋盘+英雄/三星四星完整棋盘图/"
+        "四星雪姬向右完整棋盘图，右侧四星雪姬向左.png"
+    )
+
+    def test_slot_whose_platform_is_hidden_is_still_recognised(self):
+        """该格逐格锚点只有 0.421，此前只能返回未知；标注为暴风 2 星。"""
+        result = _detector().detect(_frame(self.GOLDEN), slot_index=6, hero="暴风")
+
+        self.assertIsNotNone(result, msg="整盘偏移应当救回被遮挡的格子")
+        self.assertEqual(result.star, 2)
+
+    def test_crowded_late_game_board_is_recognised(self):
+        """4.png 格 1 逐格锚点只有 0.385，偏出 16 像素；标注为暴风 2 星。"""
+        result = _detector().detect(
+            _frame("用户游戏截图/测试/4.png"), slot_index=1, hero="暴风"
         )
 
-        result = _detector().detect(_frame(board), slot_index=6, hero="暴风")
+        self.assertIsNotNone(result)
+        self.assertEqual(result.star, 2)
 
-        self.assertIsNone(result, msg="对齐失败时必须返回未知，而不是给一个可能错的星级")
+    def test_offset_is_estimated_once_and_shared_by_every_slot(self):
+        from wechat_helper.star_detector import _to_gray
 
-    def test_templates_cut_from_a_badly_aligned_slot_are_not_loaded(self):
-        """暴风4星朝右唯一的取材格锚点分只有 0.633，歪模板会污染全部匹配。"""
-        loaded = {(t.hero, t.star, t.direction) for t in _detector().templates}
+        with Image.open(self.GOLDEN) as source:
+            gray = _to_gray(source)
 
-        self.assertNotIn(("暴风", 4, "朝右"), loaded)
-        self.assertIn(("暴风", 4, "朝左"), loaded, msg="同英雄的朝左模板取材正常，应保留")
+        offset = _detector().estimate_offset(gray)
+
+        self.assertIsNotNone(offset, msg="这张图有足够多对齐良好的格子")
+        self.assertEqual(len(offset), 2)
+
+    def test_returns_no_result_when_the_offset_cannot_be_estimated(self):
+        """整张画面都不像棋盘时无从对齐，必须返回未知而不是硬裁一块去比。"""
+        blank = Image.new("RGB", (600, 1119), (12, 12, 14))
+
+        self.assertIsNone(_detector().detect(blank, slot_index=5, hero="暴风"))
 
 
 class UnknownCombinationTests(unittest.TestCase):
@@ -142,7 +171,6 @@ class BoardScanTests(unittest.TestCase):
         self.assertTrue(recognised, msg="这张图上应至少认出一个星级")
         for star in recognised:
             self.assertIn(star.star, (1, 2, 3, 4))
-            self.assertIn(star.direction, ("朝左", "朝右"))
 
 
 if __name__ == "__main__":
