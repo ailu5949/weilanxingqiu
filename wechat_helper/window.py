@@ -26,6 +26,51 @@ class ClientBounds:
         return self.bottom - self.top
 
 
+def enable_dpi_awareness() -> str:
+    """声明本进程 DPI 感知，返回实际生效的级别（用于日志）。
+
+    **不声明的后果是整套识别都会失效**，而且失效方式很隐蔽。默认情况下
+    Python 进程是 DPI 不感知的，Windows 会对它做「显示器虚拟化」：
+
+    - `GetClientRect` 返回的是**逻辑像素**（真实值 ÷ 缩放比），
+    - `ImageGrab` 跟着抓到一张**降采样过的画面**。
+
+    实测在 125% 缩放下，真实 602×1125 的窗口被报成 482×900——不只是尺寸小了
+    20%，画面细节本身也被压掉了一部分，锚点模板（按真实分辨率裁取）比搜索区
+    还大，匹配直接失败，表现为「页面状态 UNKNOWN、置信度 0.000」。
+
+    必须在任何窗口查询或截图之前调用，且**只在进程启动时调用一次**——DPI
+    感知级别一旦设定就不能再改（重复调用会返回 `E_ACCESSDENIED`，这不是错误，
+    说明已经设过了）。
+
+    三级回退按可用性从新到旧：`SetProcessDpiAwarenessContext`（Win10 1703+）→
+    `SetProcessDpiAwareness`（Win8.1+）→ `SetProcessDPIAware`（Vista+）。
+    全部失败时返回 ``"unaware"``——调用方应当据此告警而不是当作正常，
+    因为此时所有识别都不可信。
+    """
+    # -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    try:
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return "per_monitor_v2"
+    except AttributeError:
+        pass
+
+    try:
+        # 2 = PROCESS_PER_MONITOR_DPI_AWARE
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return "per_monitor"
+    except (AttributeError, OSError):
+        pass
+
+    try:
+        if user32.SetProcessDPIAware():
+            return "system"
+    except AttributeError:
+        pass
+
+    return "unaware"
+
+
 def find_window_by_title(title: str) -> int | None:
     result: list[int] = []
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

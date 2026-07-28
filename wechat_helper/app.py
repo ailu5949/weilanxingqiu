@@ -10,7 +10,7 @@ from wechat_helper.config import load_runtime_config
 from wechat_helper.policy.skill_policy import load_skill_priorities
 from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController, RuntimeState, START_HOTKEY, STOP_HOTKEY
-from wechat_helper.window import capture_client, find_window_by_title
+from wechat_helper.window import capture_client, enable_dpi_awareness, find_window_by_title
 
 
 def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str, int]:
@@ -104,6 +104,19 @@ def run_resident() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         encoding="utf-8",
     )
+    # 必须在任何窗口查询或截图之前声明，否则 Windows 会对本进程做显示器
+    # 虚拟化：GetClientRect 返回逻辑像素、ImageGrab 抓到降采样画面。实测在
+    # 125% 缩放下真实 602x1125 的窗口被报成 482x900，锚点模板反而比搜索区大，
+    # 所有识别失效且只表现为「页面状态 UNKNOWN」——根因藏得很深。
+    dpi_level = enable_dpi_awareness()
+    if dpi_level == "unaware":
+        logging.warning(
+            "无法声明进程 DPI 感知：若系统显示缩放不是 100%%，截图会被降采样，"
+            "所有识别都不可信。请把显示缩放设为 100%% 后重试"
+        )
+    else:
+        logging.info("已声明进程 DPI 感知：%s", dpi_level)
+
     controller = RuntimeController()
     stop_event = threading.Event()
     user32 = ctypes.windll.user32
