@@ -61,3 +61,94 @@ class ObservedAspectRatioTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForegroundKeeperTests(unittest.TestCase):
+    """把游戏窗口保持在前台：掉了就切回来。
+
+    原实现是「启动时切一次」的一次性闩锁（`focused_once`）——切成功之后就
+    再也不管了。实机上使用者中途切到别的窗口，之后每个动作都被前台门控拒绝，
+    日志如实说了「窗口不在前台」，但程序不会自己切回来，只能人工点一下。
+
+    提示是对的，但**只提示不恢复**等于把一件程序能做的事推给了人。
+    """
+
+    @staticmethod
+    def _keeper(foreground, focus_result=True, focus_calls=None):
+        from wechat_helper.window import ForegroundKeeper
+
+        def focus(hwnd):
+            if focus_calls is not None:
+                focus_calls.append(hwnd)
+            if focus_result:
+                foreground[0] = hwnd
+            return foreground[0] == hwnd
+
+        return ForegroundKeeper(
+            is_foreground=lambda hwnd: foreground[0] == hwnd,
+            focus=focus,
+            describe_foreground=lambda: "「别的窗口」",
+        )
+
+    def test_does_nothing_while_the_window_already_has_focus(self):
+        calls: list[int] = []
+        keeper = self._keeper([100], focus_calls=calls)
+
+        self.assertTrue(keeper.ensure(100))
+        self.assertEqual(calls, [], msg="已经在前台就不该反复去抢焦点")
+
+    def test_focuses_when_the_window_is_not_in_front(self):
+        calls: list[int] = []
+        keeper = self._keeper([999], focus_calls=calls)
+
+        self.assertTrue(keeper.ensure(100))
+        self.assertEqual(calls, [100])
+
+    def test_recovers_after_the_user_switches_away_mid_run(self):
+        """启动时切成功之后再丢焦点，仍然要能切回来——这正是原实现漏掉的。"""
+        foreground = [999]
+        calls: list[int] = []
+        keeper = self._keeper(foreground, focus_calls=calls)
+        keeper.ensure(100)
+
+        foreground[0] = 555  # 使用者切到别的窗口
+        self.assertTrue(keeper.ensure(100))
+
+        self.assertEqual(calls, [100, 100])
+
+    def test_keeps_retrying_when_the_system_refuses(self):
+        """系统拒绝抢焦点时不能放弃——失败往往只是时机问题。"""
+        calls: list[int] = []
+        keeper = self._keeper([999], focus_result=False, focus_calls=calls)
+
+        self.assertFalse(keeper.ensure(100))
+        self.assertFalse(keeper.ensure(100))
+
+        self.assertEqual(calls, [100, 100])
+
+    def test_warns_once_per_episode_not_every_frame(self):
+        """每帧告警会把日志淹掉，而日志噪音本身就会导致误判。"""
+        keeper = self._keeper([999], focus_result=False)
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            for _ in range(5):
+                keeper.ensure(100)
+
+        self.assertEqual(len(captured.output), 1, msg=f"重复告警：{captured.output}")
+
+    def test_warns_again_after_a_successful_recovery(self):
+        """恢复过一次之后再丢焦点，是新的一轮，应当重新告警。"""
+        foreground = [999]
+        keeper = self._keeper(foreground, focus_result=False)
+        keeper.ensure(100)  # 第一轮告警
+
+        keeper._focus = lambda hwnd: True  # noqa: SLF001 - 模拟切换成功
+        keeper._is_foreground = lambda hwnd: True  # noqa: SLF001
+        keeper.ensure(100)
+        keeper._is_foreground = lambda hwnd: False  # noqa: SLF001
+        keeper._focus = lambda hwnd: False  # noqa: SLF001
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            keeper.ensure(100)
+
+        self.assertEqual(len(captured.output), 1)

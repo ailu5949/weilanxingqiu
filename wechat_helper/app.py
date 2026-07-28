@@ -13,10 +13,9 @@ from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController, RuntimeState, START_HOTKEY, STOP_HOTKEY
 from wechat_helper.window import (
     capture_client,
-    describe_foreground_window,
     enable_dpi_awareness,
     find_window_by_title,
-    focus_window,
+    ForegroundKeeper,
 )
 
 
@@ -94,7 +93,7 @@ def preflight_check() -> dict:
     report["star_class_total"] = 16  # 4 英雄 x 4 星；朝向不计入类别
     report["star_class_missing"] = sorted(
         f"{hero}{star}星"
-        for hero in ("安妮", "暴风", "河豚", "雪姬")
+        for hero in ("安妮", "暴风", "河掌柜", "雪姬")
         for star in (1, 2, 3, 4)
         if (hero, star) not in covered
     )
@@ -169,36 +168,25 @@ def run_resident() -> int:
             "F8 暂停，F9 停止退出"
         )
     size_checked = False
-    focused_once = False
-    focus_warned = False
+    foreground_keeper = ForegroundKeeper()
 
     def worker() -> None:
-        nonlocal size_checked, focused_once, focus_warned
+        nonlocal size_checked
         while not stop_event.is_set():
             if controller.state is RuntimeState.RUNNING:
                 hwnd = find_window_by_title(runtime_config.window_title)
                 if hwnd is None:
                     controller.pause("pause_game_window_not_found")
                 else:
-                    if not focused_once and runtime_config.focus_game_window:
-                        # 启动热键通常是在终端里按的，此时焦点还在终端上，
-                        # 第一个动作会被前台门控挡下。主动切一次，省去人工。
+                    if runtime_config.focus_game_window:
+                        # **每帧都确认前台，掉了就切回来。** 原先是「启动时切
+                        # 一次」的一次性闩锁：切成功之后就再也不管，使用者中途
+                        # 切到别的窗口，之后每个动作都被前台门控拒绝，日志如实
+                        # 说了「窗口不在前台」，但程序不会自己切回来。提示是
+                        # 对的，只提示不恢复等于把程序能做的事推给了人。
                         #
-                        # **只有确实切成功才不再尝试**：失败就标记完成等于放弃
-                        # 重试，而失败往往只是时机问题——按下热键那一刻系统正在
-                        # 切换焦点，`GetForegroundWindow` 可能瞬时返回 0。
-                        # 告警只发一次，避免每帧刷屏。
-                        if focus_window(hwnd):
-                            focused_once = True
-                            logging.info("已把游戏窗口切到前台")
-                        elif not focus_warned:
-                            focus_warned = True
-                            logging.warning(
-                                "暂时无法把游戏窗口切到前台（系统会阻止后台进程抢焦点），"
-                                "会继续重试。若动作一直被 rejected_window_lost_focus 拒绝，"
-                                "手动点一下游戏窗口即可——当前前台窗口是 %s",
-                                describe_foreground_window(),
-                            )
+                        # 已在前台时什么都不做，不反复抢焦点；告警每轮只发一次。
+                        foreground_keeper.ensure(hwnd)
                     if not size_checked and runtime_config.normalize_window_size:
                         _normalize_window(hwnd, runtime_config.client_size)
                     with capture_client(hwnd) as frame:

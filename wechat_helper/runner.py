@@ -35,7 +35,7 @@ from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
-from wechat_helper.policy.battle_policy import BattleSnapshot, MergeRules, find_merge_pair
+from wechat_helper.policy.battle_policy import BattleSnapshot, MergeRules, decide_merge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
@@ -124,6 +124,8 @@ class AutomationRunner:
         self._lobby_states = lobby_states
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
+        #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
+        self._last_merge_log: str | None = None
         #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
         self._point_source = point_source
         self._client_size: tuple[int, int] | None = None
@@ -434,11 +436,41 @@ class AutomationRunner:
         # 60/60，身份识别则会漏；照身份数会数少，把合成白白挡下来。
         occupied = getattr(board, "occupied_count", None)
         unlocked = getattr(board, "unlocked_count", None)
-        return self._merge_pair_from_slots(
-            self._board_slots(frame, board),
+        slots = self._board_slots(frame, board)
+        decision = decide_merge(
+            slots,
+            self._merge_rules,
             heroes_on_board=occupied,
             unlocked_slots=unlocked,
         )
+        self._log_merge_decision(slots, decision, occupied, unlocked)
+        return decision.pair
+
+    def _log_merge_decision(self, slots, decision, occupied, unlocked) -> None:
+        """把「场上什么局面、为什么合／为什么不合」写进日志。
+
+        实机上使用者看到两个 3 星暴风被合掉（明明设了最高星级 3），日志里只有
+        「合成拖动 executed」，无从判断是配置没生效还是规则如此（实际是僵局
+        强制合成）。合成是唯一会**改变棋盘构成**的动作，理由不写出来，配置就
+        没法验证。
+
+        同一局面每帧都记会把日志淹掉，因此相同内容只记一次；局面一变就会重新
+        输出，不会漏掉真正的变化。
+        """
+        board_text = "、".join(
+            f"{hero}{star}星" if star is not None else f"{hero}?星"
+            for hero, star in (s for s in slots if s is not None)
+        ) or "空"
+        message = (
+            f"合成决策｜场上 {occupied}/{unlocked} 格：{board_text}"
+            f"｜{'【僵局】' if decision.forced else ''}{decision.reason}"
+        )
+        if decision.rejected:
+            message += "｜被挡下：" + "；".join(decision.rejected)
+        if message == self._last_merge_log:
+            return
+        self._last_merge_log = message
+        logger.info(message)
 
     def _board_slots(self, frame: Image.Image, board) -> list[tuple[str, int | None] | None]:
         """把每格识别成 ``(英雄, 星级)``；星级认不出时保留 ``(英雄, None)``。
@@ -480,12 +512,12 @@ class AutomationRunner:
         与策略层各自的单测都会是绿的（与之前「动作名对不上区域名」是同一类
         接缝问题）。
         """
-        return find_merge_pair(
+        return decide_merge(
             slots,
             self._merge_rules,
             heroes_on_board=heroes_on_board,
             unlocked_slots=unlocked_slots,
-        )
+        ).pair
 
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
         """把导致暂停的那一帧存盘，并按上限滚动清理。绝不因存盘失败而中断流程。"""

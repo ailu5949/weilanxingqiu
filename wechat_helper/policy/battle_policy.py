@@ -118,6 +118,24 @@ class MergeRules:
         return self.heroes.get(hero, self.default_hero)
 
 
+@dataclass(frozen=True)
+class MergeDecision:
+    """一次合成决策及其**理由**。
+
+    实机上使用者看到两个 3 星暴风被合掉，无从判断是配置没生效还是规则如此——
+    日志里只有「合成拖动 executed」。决策自带理由，才谈得上「判断是否合理」。
+    """
+
+    #: 选中的一对格位下标；``None`` 表示本次不合成。
+    pair: tuple[int, int] | None
+    #: 一句话说明为什么合／为什么不合。
+    reason: str
+    #: 是否走了「棋盘僵局」这条会绕过配置的通道。
+    forced: bool = False
+    #: 被挡下的候选及原因，逐条列出，供人工核对配置是否符合预期。
+    rejected: tuple[str, ...] = ()
+
+
 def _board_is_stuck(heroes_on_board: int | None, unlocked_slots: int | None) -> bool:
     """判断是否陷入「坐满了但格子还没开满」的僵局。
 
@@ -137,8 +155,8 @@ def _board_is_stuck(heroes_on_board: int | None, unlocked_slots: int | None) -> 
 def _pick_pair(
     pairs_by_kind: dict[tuple[str, int], list[int]],
     priority: Sequence[str],
-) -> tuple[int, int] | None:
-    """按「英雄优先级 → 低星优先」挑一对。
+) -> tuple[str, int, int, int] | None:
+    """按「英雄优先级 → 低星优先」挑一对，返回 ``(英雄, 星级, 格位甲, 格位乙)``。
 
     优先级列表里没有的英雄排在所有列出者之后（用列表长度作为它们的序号），
     这样列表里的英雄都凑不出对时仍会合别人——否则这条用来打破僵局的规则
@@ -146,24 +164,24 @@ def _pick_pair(
     """
     order = {hero: index for index, hero in enumerate(priority)}
     ranked = [
-        (order.get(hero, len(order)), star, indexes[0], indexes[1])
+        (order.get(hero, len(order)), star, indexes[0], indexes[1], hero)
         for (hero, star), indexes in pairs_by_kind.items()
         if len(indexes) >= 2
     ]
     if not ranked:
         return None
-    _rank, _star, first, second = min(ranked)
-    return first, second
+    _rank, star, first, second, hero = min(ranked)
+    return hero, star, first, second
 
 
-def find_merge_pair(
+def decide_merge(
     slots: Sequence[tuple[str, int | None] | None],
     rules: MergeRules | None = None,
     *,
     heroes_on_board: int | None = None,
     unlocked_slots: int | None = None,
-) -> tuple[int, int] | None:
-    """在「每格是哪个英雄、几星」中找出一对可合成的格子下标。
+) -> MergeDecision:
+    """在「每格是哪个英雄、几星」中选出一对可合成的格子，**并说明理由**。
 
     `slots` 的元素有三种：
 
@@ -227,52 +245,109 @@ def find_merge_pair(
             continue  # 4 星不可合成——游戏硬规则，任何配置都绕不过去
         mergeable[(hero, star)].append(index)
 
-    # 1. 棋盘僵局：各项配置限制全部让路。
-    if _board_is_stuck(
-        heroes_on_board if heroes_on_board is not None else sum(on_board.values()),
-        unlocked_slots,
-    ):
-        return _pick_pair(mergeable, rules.merge_priority)
-
-    # 2. 场面太薄就先别合。
+    # 棋盘是否坐满。拿不到数量时按「没坐满」处理——`merge_only_when_full`
+    # 的本意就是保守等待，不确定时应当等而不是抢跑。
     total = heroes_on_board if heroes_on_board is not None else sum(on_board.values())
-    if total < rules.min_heroes_on_board:
-        return None
+    board_full = unlocked_slots is not None and total >= unlocked_slots
 
-    # 3. 逐对筛选各项配置限制。
-    #    棋盘是否坐满：拿不到数量时按「没坐满」处理——`merge_only_when_full`
-    #    的本意就是保守等待，不确定时应当等而不是抢跑。
-    board_full = (
-        heroes_on_board is not None
-        and unlocked_slots is not None
-        and heroes_on_board >= unlocked_slots
-    )
+    # 逐对筛出「满足全部配置限制」的候选，同时记下每个被挡下的候选的原因。
     allowed: dict[tuple[str, int], list[int]] = {}
-    for (hero, star), indexes in mergeable.items():
+    rejected: list[str] = []
+    for (hero, star), indexes in sorted(mergeable.items()):
+        if len(indexes) < 2:
+            continue
         rule = rules.for_hero(hero)
+        why = None
         # 合成会把星级 +1，因此「已经到达上限」就不能再合了。
         if star >= rule.max_star:
-            continue
+            why = f"最高星级={rule.max_star}"
         # 合成会让该英雄少 2 个，且产出未必还是它——按最坏情况保证保留数量。
-        if on_board[hero] - _MERGE_CONSUMES < rule.min_keep:
-            continue
-        if rule.max_total_star and total_star[hero] >= rule.max_total_star:
-            continue
-        if rule.merge_only_when_full and not board_full:
-            continue
-        allowed[(hero, star)] = indexes
+        elif on_board[hero] - _MERGE_CONSUMES < rule.min_keep:
+            why = f"最少保留={rule.min_keep}，在场只有 {on_board[hero]} 个"
+        elif rule.max_total_star and total_star[hero] >= rule.max_total_star:
+            why = f"总星级已达 {total_star[hero]}/{rule.max_total_star}"
+        elif rule.merge_only_when_full and not board_full:
+            why = "棋盘未满不合成"
+        if why is None:
+            allowed[(hero, star)] = indexes
+        else:
+            rejected.append(f"{hero}{star}星被挡（{why}）")
 
-    # 4. 剩下的先合低星。这里不看 merge_priority——它只服务于打破僵局；
+    frozen_rejected = tuple(rejected)
+
+    # 1. 棋盘僵局：坐满了、格子又没开满 12——不合成就再也召唤不了。
+    #    **先在合法候选里挑**，一个都没有时才放开限制：「让路」的本意是别让
+    #    棋盘锁死，不是破例越多越好。实机上曾因不分轮次，在场上另有完全合法
+    #    的一对时，仍去合了违反星级上限的那一对。
+    if _board_is_stuck(total, unlocked_slots):
+        picked = _pick_pair(allowed, rules.merge_priority)
+        if picked is not None:
+            hero, star, first, second = picked
+            return MergeDecision(
+                pair=(first, second),
+                reason=f"棋盘僵局（坐满 {total}/{unlocked_slots} 格且未开满 12）：合 {hero}{star}星，该对未违反任何设置",
+                forced=True,
+                rejected=frozen_rejected,
+            )
+        picked = _pick_pair(mergeable, rules.merge_priority)
+        if picked is None:
+            return MergeDecision(
+                pair=None,
+                reason=f"棋盘僵局（坐满 {total}/{unlocked_slots} 格）但凑不出任何可合的一对（4 星不可合成）",
+                forced=True,
+                rejected=frozen_rejected,
+            )
+        hero, star, first, second = picked
+        return MergeDecision(
+            pair=(first, second),
+            reason=(
+                f"棋盘僵局（坐满 {total}/{unlocked_slots} 格且未开满 12）："
+                f"没有合法候选，破例合 {hero}{star}星以免棋盘锁死"
+            ),
+            forced=True,
+            rejected=frozen_rejected,
+        )
+
+    # 2. 场面太薄就先别合。
+    if total < rules.min_heroes_on_board:
+        return MergeDecision(
+            pair=None,
+            reason=f"场上英雄数下限={rules.min_heroes_on_board}，当前只有 {total} 个",
+            rejected=frozen_rejected,
+        )
+
+    # 3. 剩下的先合低星。这里不看 merge_priority——它只服务于打破僵局；
     #    常规局面下「先合低星」是更划算的通用策略。
     pairs = [
-        (star, indexes[0], indexes[1])
-        for (_hero, star), indexes in allowed.items()
-        if len(indexes) >= 2
+        (star, indexes[0], indexes[1], hero)
+        for (hero, star), indexes in allowed.items()
     ]
     if not pairs:
-        return None
-    _star, first, second = min(pairs)
-    return first, second
+        return MergeDecision(
+            pair=None,
+            # 被挡下的明细由 `rejected` 单独承载，不在这里重复一遍。
+            reason="没有可合的一对",
+            rejected=frozen_rejected,
+        )
+    star, first, second, hero = min(pairs)
+    return MergeDecision(
+        pair=(first, second),
+        reason=f"合 {hero}{star}星（同星级里最低，先合低星）",
+        rejected=frozen_rejected,
+    )
+
+
+def find_merge_pair(
+    slots: Sequence[tuple[str, int | None] | None],
+    rules: MergeRules | None = None,
+    *,
+    heroes_on_board: int | None = None,
+    unlocked_slots: int | None = None,
+) -> tuple[int, int] | None:
+    """:func:`decide_merge` 的简写：只要那一对，不要理由。"""
+    return decide_merge(
+        slots, rules, heroes_on_board=heroes_on_board, unlocked_slots=unlocked_slots
+    ).pair
 
 
 @dataclass(frozen=True)

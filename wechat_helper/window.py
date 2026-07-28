@@ -4,6 +4,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
 
+import logging
+
 from PIL import Image, ImageGrab
 
 
@@ -24,6 +26,8 @@ class ClientBounds:
     @property
     def height(self) -> int:
         return self.bottom - self.top
+
+logger = logging.getLogger(__name__)
 
 
 def enable_dpi_awareness() -> str:
@@ -110,6 +114,61 @@ def describe_foreground_window() -> str:
         return "（无前台窗口）"
     title = get_window_title(hwnd)
     return f"「{title}」" if title else f"（无标题窗口 hwnd={hwnd}）"
+
+
+def is_window_foreground(hwnd: int) -> bool:
+    """该窗口是否持有键盘焦点（即处于前台）。
+
+    注意「置顶」与「前台」是两回事：置顶只是画在最上层，前台指的是持有键盘
+    焦点。点击是发到屏幕坐标的，只有前台窗口才会收到。
+    """
+    return bool(hwnd) and user32.GetForegroundWindow() == hwnd
+
+
+class ForegroundKeeper:
+    """把游戏窗口保持在前台：掉了就切回来。
+
+    原先是「启动时切一次」的一次性闩锁——切成功之后就再也不管了。实机上
+    使用者中途切到别的窗口，之后每个动作都被前台门控拒绝，日志如实说了
+    「窗口不在前台」，但程序不会自己切回来，只能人工点一下。提示是对的，
+    但**只提示不恢复**等于把一件程序能做的事推给了人。
+
+    两条刻意的行为：
+
+    - **已经在前台就什么都不做**，不反复调 `SetForegroundWindow` 去抢焦点；
+    - **切换失败不放弃**。系统会阻止后台进程随意抢焦点，失败往往只是时机
+      问题（比如那一刻系统正在切换焦点）。但告警**每轮只发一次**——日志
+      噪音本身就会导致误判，这一点已经栽过。恢复成功后再次丢焦点算新的
+      一轮，会重新告警。
+
+    依赖以可调用对象注入，便于无 Windows 环境测试。
+    """
+
+    def __init__(self, *, is_foreground=None, focus=None, describe_foreground=None):
+        self._is_foreground = is_foreground or is_window_foreground
+        self._focus = focus or focus_window
+        self._describe = describe_foreground or describe_foreground_window
+        #: 本轮是否已经告过警；恢复成功后清零。
+        self._warned = False
+
+    def ensure(self, hwnd: int) -> bool:
+        """确保窗口在前台，返回**当前是否确实在前台**。"""
+        if self._is_foreground(hwnd):
+            self._warned = False
+            return True
+        if self._focus(hwnd):
+            self._warned = False
+            logger.info("已把游戏窗口切到前台")
+            return True
+        if not self._warned:
+            self._warned = True
+            logger.warning(
+                "暂时无法把游戏窗口切到前台（系统会阻止后台进程抢焦点），会继续重试。"
+                "若动作一直被 rejected_window_lost_focus 拒绝，手动点一下游戏窗口即可"
+                "——当前前台窗口是 %s",
+                self._describe(),
+            )
+        return False
 
 
 def focus_window(hwnd: int) -> bool:

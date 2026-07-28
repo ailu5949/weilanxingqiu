@@ -641,7 +641,7 @@ class ForcedMergeWiringTests(unittest.TestCase):
 
     def test_priority_order_is_wired(self):
         runner = self._runner()
-        slots = [("安妮", 1), ("安妮", 1), ("雪姬", 2), ("雪姬", 2)] + [("河豚", 4)] * 3
+        slots = [("安妮", 1), ("安妮", 1), ("雪姬", 2), ("雪姬", 2)] + [("河掌柜", 4)] * 3
 
         pair = runner._merge_pair_from_slots(  # noqa: SLF001
             slots, heroes_on_board=7, unlocked_slots=7
@@ -679,6 +679,86 @@ class ForcedMergeWiringTests(unittest.TestCase):
             config.merge_rules.merge_priority,
         )
         self.assertEqual(runner._merge_rules, config.merge_rules)  # noqa: SLF001
+
+
+class MergeDecisionLoggingTests(unittest.TestCase):
+    """合成决策必须把「场上什么局面、为什么合这一对」写进日志。
+
+    实机上使用者看到两个 3 星暴风被合掉（明明设了最高星级 3），日志里只有
+    「合成拖动 executed」，无从判断是配置没生效还是规则如此——实际是僵局
+    强制合成。理由不写出来，配置就没法验证。
+    """
+
+    def _runner(self, **overrides):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.hero_detector import HeroIdentity
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        runner = AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            **overrides,
+        )
+        runner._hero_detector = _StubHeroDetector(  # noqa: SLF001
+            [HeroIdentity(hero="暴风", score=0.9)] * 2
+            + [HeroIdentity(hero="雪姬", score=0.9)] * 5
+        )
+        runner._star_detector = _StubStarDetector(  # noqa: SLF001
+            [_star(3), _star(3)] + [_star(4)] * 5
+        )
+        return runner
+
+    def test_logs_the_board_and_the_reason(self):
+        runner = self._runner(
+            merge_rules=MergeRules(heroes={"暴风": HeroMergeRule(max_star=3, min_keep=0)})
+        )
+
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
+            runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=7))  # noqa: SLF001
+
+        text = "\n".join(captured.output)
+        self.assertIn("暴风", text, msg=f"要写清场上局面，实际：{text}")
+        self.assertIn("僵局", text, msg=f"要写清依据哪条规则，实际：{text}")
+
+    def test_logs_why_nothing_was_merged(self):
+        """不合成时更要说明原因——不动作比动作更难判断是否正常。"""
+        runner = self._runner(
+            merge_rules=MergeRules(heroes={"暴风": HeroMergeRule(max_star=3, min_keep=0)})
+        )
+
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
+            # 还有空格，不是僵局；暴风 3 星撞上限，雪姬 4 星不可合 → 合不了
+            runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=9))  # noqa: SLF001
+
+        text = "\n".join(captured.output)
+        self.assertIn("最高星级", text, msg=f"要说清是哪条设置挡下的，实际：{text}")
+
+    def test_does_not_repeat_the_same_reason_every_frame(self):
+        """同一局面每帧刷屏会把日志淹掉——重复的原因只记一次。"""
+        runner = self._runner(
+            merge_rules=MergeRules(heroes={"暴风": HeroMergeRule(max_star=3, min_keep=0)})
+        )
+        board = _board(occupied=7, unlocked=9)
+
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
+            for _ in range(5):
+                runner._find_merge_pair(_frame(), board)  # noqa: SLF001
+
+        merge_lines = [line for line in captured.output if "合成" in line]
+        self.assertEqual(len(merge_lines), 1, msg=f"重复记了：{merge_lines}")
 
 
 class UnknownStarKeepsIdentityTests(unittest.TestCase):

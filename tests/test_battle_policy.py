@@ -6,6 +6,7 @@ from wechat_helper.policy.battle_policy import (
     HeroMergeRule,
     MergeRules,
     choose_battle_action,
+    decide_merge,
     find_merge_pair,
 )
 
@@ -302,7 +303,7 @@ class MergeOnlyWhenBoardIsFullTests(unittest.TestCase):
 
     def test_hero_merges_once_the_board_is_full(self):
         """8 格坐满 8 个，暴风的开关条件满足，可以合了。"""
-        slots = [("暴风", 1), ("暴风", 1)] + [("河豚", 4)] * 6
+        slots = [("暴风", 1), ("暴风", 1)] + [("河掌柜", 4)] * 6
 
         pair = find_merge_pair(
             slots, self._rules(暴风=True), heroes_on_board=8, unlocked_slots=8
@@ -405,7 +406,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
     def test_picks_the_highest_priority_hero(self):
         slots = self._full(
-            ("安妮", 1), ("安妮", 1), ("雪姬", 2), ("雪姬", 2), ("暴风", 4), ("暴风", 4), ("河豚", 4)
+            ("安妮", 1), ("安妮", 1), ("雪姬", 2), ("雪姬", 2), ("暴风", 4), ("暴风", 4), ("河掌柜", 4)
         )
 
         pair = find_merge_pair(
@@ -420,7 +421,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
     def test_falls_through_to_the_next_priority_hero(self):
         """最高优先级英雄凑不出同星级对时，换第二优先级。"""
         slots = self._full(
-            ("雪姬", 1), ("雪姬", 3), ("安妮", 2), ("安妮", 2), ("暴风", 4), ("暴风", 4), ("河豚", 4)
+            ("雪姬", 1), ("雪姬", 3), ("安妮", 2), ("安妮", 2), ("暴风", 4), ("暴风", 4), ("河掌柜", 4)
         )
 
         pair = find_merge_pair(
@@ -434,7 +435,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
     def test_prefers_the_lowest_star_within_the_chosen_hero(self):
         slots = self._full(
-            ("雪姬", 3), ("雪姬", 3), ("雪姬", 1), ("雪姬", 1), ("暴风", 4), ("暴风", 4), ("河豚", 4)
+            ("雪姬", 3), ("雪姬", 3), ("雪姬", 1), ("雪姬", 1), ("暴风", 4), ("暴风", 4), ("河掌柜", 4)
         )
 
         pair = find_merge_pair(
@@ -449,7 +450,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
     def test_falls_back_to_unlisted_heroes(self):
         """优先级列表里的英雄都没得合时，仍要合别人——否则这条规则自己会僵住。"""
         slots = self._full(
-            ("河豚", 1), ("河豚", 1), ("暴风", 4), ("暴风", 4), ("雪姬", 4), ("雪姬", 4), ("安妮", 4)
+            ("河掌柜", 1), ("河掌柜", 1), ("暴风", 4), ("暴风", 4), ("雪姬", 4), ("雪姬", 4), ("安妮", 4)
         )
 
         pair = find_merge_pair(
@@ -494,6 +495,126 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
         pair = find_merge_pair(slots, MergeRules(heroes={"安妮": HeroMergeRule(max_star=3)}))
 
         self.assertIsNone(pair)
+
+
+class ForcedMergeStillPrefersLegalPairsTests(unittest.TestCase):
+    """僵局强制合成要**先试不违反设置的对**，实在没有才破例。
+
+    实机反馈：明明把暴风的最高星级设成 3，却出现了两个 3 星暴风合成。查下来
+    是僵局规则触发了——按「全部让路」的字面实现，它直接挑了优先级最高的英雄，
+    哪怕那一对违反了使用者的设置，而当时场上另有完全合法的一对可以合。
+
+    「让路」的本意是**别让棋盘锁死**，不是「破例越多越好」。因此分两轮：
+    先在满足全部设置的候选里按优先级挑，一个都没有时才放开限制。两种情况下
+    都保证「只要存在可合的对就一定能合」，打破僵局的能力没有减弱。
+    """
+
+    @staticmethod
+    def _rules():
+        return MergeRules(
+            heroes={
+                "暴风": HeroMergeRule(max_star=3, min_keep=0),
+                "河掌柜": HeroMergeRule(max_star=4, min_keep=0),
+            },
+            default_hero=HeroMergeRule(min_keep=0),
+            # 暴风排在河掌柜前面：不分轮次的话会先挑违规的暴风。
+            merge_priority=("暴风", "河掌柜"),
+        )
+
+    def test_prefers_a_legal_pair_over_a_higher_priority_illegal_one(self):
+        slots = [("暴风", 3), ("暴风", 3), ("河掌柜", 1), ("河掌柜", 1)] + [("雪姬", 4)] * 3
+
+        pair = find_merge_pair(slots, self._rules(), heroes_on_board=7, unlocked_slots=7)
+
+        self.assertEqual(
+            pair, (2, 3), msg="河掌柜那对完全合法，不该为了优先级去破暴风的星级上限"
+        )
+
+    def test_still_breaks_the_rules_when_nothing_legal_is_left(self):
+        """没有合法的对时照旧破例——否则棋盘就真锁死了。"""
+        slots = [("暴风", 3), ("暴风", 3)] + [("雪姬", 4)] * 5
+
+        pair = find_merge_pair(slots, self._rules(), heroes_on_board=7, unlocked_slots=7)
+
+        self.assertEqual(pair, (0, 1))
+
+
+class MergeDecisionExplanationTests(unittest.TestCase):
+    """合成决策要能说清楚「为什么合这一对」「为什么不合」。
+
+    实机上使用者看到两个 3 星暴风被合掉，无从判断是配置没生效还是规则如此
+    ——日志里只有「合成拖动 executed」。决策本身必须自带理由。
+    """
+
+    def test_explains_a_normal_pick(self):
+        slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
+
+        decision = decide_merge(slots, MergeRules())
+
+        self.assertEqual(decision.pair, (0, 1))
+        self.assertFalse(decision.forced)
+        self.assertIn("雪姬", decision.reason)
+        self.assertIn("1星", decision.reason)
+
+    def test_explains_a_forced_pick(self):
+        slots = [("安妮", 3), ("安妮", 3)] + [("雪姬", 4)] * 5
+
+        decision = decide_merge(
+            slots,
+            MergeRules(heroes={"安妮": HeroMergeRule(max_star=3)}),
+            heroes_on_board=7,
+            unlocked_slots=7,
+        )
+
+        self.assertTrue(decision.forced)
+        self.assertIn("僵局", decision.reason)
+
+    def test_explains_why_nothing_was_merged(self):
+        slots = [("雪姬", 1), ("雪姬", 1)]
+
+        decision = decide_merge(slots, MergeRules())
+
+        self.assertIsNone(decision.pair)
+        # 结论一句话，明细在 `rejected` 里逐条列——两处都写会让日志同一句说两遍。
+        self.assertIn("没有可合的一对", decision.reason)
+        self.assertIn("最少保留", "；".join(decision.rejected))
+
+    def test_lists_the_rejected_candidates_with_reasons(self):
+        """被挡下的候选要逐条列出原因——这正是「判断是否合理」需要的信息。"""
+        slots = [("安妮", 3), ("安妮", 3), ("安妮", 1), ("暴风", 2), ("暴风", 2)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                heroes={
+                    "安妮": HeroMergeRule(max_star=3, min_keep=0),
+                    "暴风": HeroMergeRule(max_star=4, min_keep=0, max_total_star=4),
+                }
+            ),
+        )
+
+        text = "；".join(decision.rejected)
+        self.assertIn("安妮3星", text)
+        self.assertIn("最高星级", text)
+        self.assertIn("暴风2星", text)
+        self.assertIn("总星级", text)
+
+    def test_explains_the_board_is_too_thin(self):
+        slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
+
+        decision = decide_merge(
+            slots, MergeRules(default_hero=HeroMergeRule(min_keep=0), min_heroes_on_board=6)
+        )
+
+        self.assertIsNone(decision.pair)
+        self.assertIn("场上英雄数下限", decision.reason)
+
+    def test_find_merge_pair_is_the_pair_of_the_decision(self):
+        """`find_merge_pair` 只是取决策里的那一对，两者不能各算各的。"""
+        slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
+        rules = MergeRules()
+
+        self.assertEqual(find_merge_pair(slots, rules), decide_merge(slots, rules).pair)
 
 
 class BoardSlotCountTests(unittest.TestCase):

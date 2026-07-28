@@ -197,8 +197,8 @@ class IdentityFallbackTests(unittest.TestCase):
 class SyntheticTemplateTests(unittest.TestCase):
     """没有真实棋盘样本的类别，用手工单格精灵图合成模板补上。
 
-    起因：用户手上没有含 4 星河豚的战斗截图，只有一张手工裁的单格精灵图
-    `英雄/河豚/河豚_4星_朝左.png`。手工图不能直接当星级模板——尺寸与边距
+    起因：用户手上没有含 4 星河掌柜的战斗截图，只有一张手工裁的单格精灵图
+    `英雄/河掌柜/河掌柜_4星_朝左.png`。手工图不能直接当星级模板——尺寸与边距
     各不相同（实测 39×50 ~ 64×60），与按格位裁出的窗口不同框，这正是星级识别
     早期五次失败的根因。
 
@@ -217,7 +217,7 @@ class SyntheticTemplateTests(unittest.TestCase):
     def test_the_missing_class_is_covered_by_a_synthetic_template(self):
         loaded = {(t.hero, t.star) for t in _detector().templates}
 
-        self.assertIn(("河豚", 4), loaded, msg="河豚 4 星应由手工精灵图合成补上")
+        self.assertIn(("河掌柜", 4), loaded, msg="河掌柜 4 星应由手工精灵图合成补上")
 
     def test_synthetic_templates_are_marked_as_such(self):
         synthetic = [t for t in _detector().templates if t.synthetic]
@@ -225,7 +225,7 @@ class SyntheticTemplateTests(unittest.TestCase):
         self.assertTrue(synthetic, msg="合成模板必须可辨认，否则无从判断素材成色")
         for template in synthetic:
             with self.subTest(hero=template.hero, star=template.star):
-                self.assertEqual((template.hero, template.star), ("河豚", 4))
+                self.assertEqual((template.hero, template.star), ("河掌柜", 4))
 
     def test_classes_with_real_samples_are_not_synthesised(self):
         """真实样本优先——有真图的类别不该混入合成模板。"""
@@ -240,7 +240,7 @@ class SyntheticTemplateTests(unittest.TestCase):
     def test_every_class_is_now_covered(self):
         loaded = {(t.hero, t.star) for t in _detector().templates}
 
-        for hero in ("安妮", "暴风", "河豚", "雪姬"):
+        for hero in ("安妮", "暴风", "河掌柜", "雪姬"):
             for star in (1, 2, 3, 4):
                 with self.subTest(hero=hero, star=star):
                     self.assertIn((hero, star), loaded)
@@ -248,7 +248,7 @@ class SyntheticTemplateTests(unittest.TestCase):
     def test_adding_synthetics_does_not_break_real_recognition(self):
         """合成模板混入后，原本认得出的格子必须照样认得出。"""
         result = _detector().detect(
-            _frame("英雄/棋盘+英雄/6个英雄_暴风_2星.png"), slot_index=6, hero="河豚"
+            _frame("英雄/棋盘+英雄/6个英雄_暴风_2星.png"), slot_index=6, hero="河掌柜"
         )
 
         self.assertIsNotNone(result)
