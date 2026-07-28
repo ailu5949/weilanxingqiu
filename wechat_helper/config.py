@@ -48,6 +48,13 @@ def _project_root() -> Path:
 
 # 默认配置文件路径，均相对于项目根目录，调用方也可传入自定义路径覆盖。
 DEFAULT_RUNTIME_CONFIG_PATH = _project_root() / "config" / "runtime.json"
+#: 用户设置：日常要改的那些，中文键、自带「说明」。
+#:
+#: 与 `runtime.json` 分开是因为那里面混着两类东西——装好就别动的系统参数
+#: （窗口标题、热键、置信度阈值、缓存策略）和打游戏时经常改的偏好（合成规则、
+#: 每天局数、要不要真点）。改错前者会让程序跑不起来，而为了调后者又不得不
+#: 天天打开同一个文件。两份合起来仍然装进同一个 `RuntimeConfig`，调用方无感。
+DEFAULT_USER_CONFIG_PATH = _project_root() / "config" / "用户设置.json"
 DEFAULT_REGIONS_CONFIG_PATH = _project_root() / "config" / "regions.json"
 DEFAULT_SKILL_PRIORITY_PATH = _project_root() / "技能" / "技能选择优先级.txt"
 
@@ -194,20 +201,24 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "cache_dir",
     "save_error_screenshots",
     "max_error_screenshots",
-    "dry_run",
     "team_mode",
-    "claim_double_reward",
-    "invite_timeout_seconds",
     "chest_retry_seconds",
     "action_cooldown_seconds",
     "normalize_window_size",
-    "focus_game_window",
     "unknown_grace_seconds",
-    "post_action_delay_min_ms",
-    "post_action_delay_max_ms",
-    "英雄合成规则",
-    "每天最多局数",
     "每日局数文件",
+)
+
+#: 用户设置里必须写全的项，用的是使用者在文件里看到的那些名字——报错时也用
+#: 这些名字，不要拿内部字段名去说话。
+_USER_CONFIG_REQUIRED_KEYS = (
+    "演练模式",
+    "每天最多局数",
+    "领取双倍奖励",
+    "等待队友超时秒数",
+    "点击后等待毫秒",
+    "启动时切到前台",
+    "英雄合成规则",
 )
 
 
@@ -327,8 +338,68 @@ def _parse_merge_rules(value: object) -> MergeRules:
     )
 
 
-def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> RuntimeConfig:
-    """加载并校验 `config/runtime.json`，返回 :class:`RuntimeConfig`。
+def _parse_user_config(path: Path) -> dict:
+    """加载并校验 `config/用户设置.json`，返回内部字段名到取值的字典。
+
+    报错一律用**使用者在文件里看到的那些中文名**，不拿内部字段名去说话——
+    看到「缺少 dry_run」的人得先知道它对应哪一项才找得到地方改。
+    """
+    data = _load_json_utf8(path, "用户设置")
+    if not isinstance(data, dict):
+        raise ConfigError(f"用户设置文件根节点必须是 JSON 对象：{path}")
+
+    missing = [key for key in _USER_CONFIG_REQUIRED_KEYS if key not in data]
+    if missing:
+        raise ConfigError(f"用户设置缺少必填项：{'、'.join(missing)}（文件：{path}）")
+
+    for name in ("演练模式", "领取双倍奖励", "启动时切到前台"):
+        if not isinstance(data[name], bool):
+            raise ConfigError(f"用户设置中的「{name}」必须是 true 或 false")
+
+    limit = data["每天最多局数"]
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise ConfigError("用户设置中的「每天最多局数」必须是非负整数（0 表示不限制）")
+
+    timeout = data["等待队友超时秒数"]
+    if not _is_number(timeout) or float(timeout) <= 0:
+        raise ConfigError("用户设置中的「等待队友超时秒数」必须是正数")
+
+    delay = data["点击后等待毫秒"]
+    if not isinstance(delay, dict) or set(delay) != {"最短", "最长"}:
+        raise ConfigError("用户设置中的「点击后等待毫秒」必须是含「最短」「最长」两项的对象")
+    for name in ("最短", "最长"):
+        value = delay[name]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(f"用户设置中的「点击后等待毫秒 → {name}」必须是非负整数")
+    if delay["最短"] > delay["最长"]:
+        raise ConfigError(
+            "用户设置中的「点击后等待毫秒」最短不得大于最长（两者相等表示固定延迟、不做波动）"
+        )
+
+    return {
+        "dry_run": data["演练模式"],
+        "daily_battle_limit": limit,
+        "claim_double_reward": data["领取双倍奖励"],
+        "invite_timeout_seconds": float(timeout),
+        "post_action_delay_min_ms": delay["最短"],
+        "post_action_delay_max_ms": delay["最长"],
+        "focus_game_window": data["启动时切到前台"],
+        "merge_rules": _parse_merge_rules(data["英雄合成规则"]),
+    }
+
+
+def load_runtime_config(
+    path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH,
+    *,
+    user_path: str | Path = DEFAULT_USER_CONFIG_PATH,
+) -> RuntimeConfig:
+    """加载并校验**两份**配置，合成一个 :class:`RuntimeConfig`。
+
+    - `path`（`config/runtime.json`）——系统参数，英文键，一般不用碰；
+    - `user_path`（`config/用户设置.json`）——日常要改的设置，中文键、自带说明。
+
+    分开是因为混在一起时，为了调一个游戏偏好就得打开那份「改错就跑不起来」的
+    文件。调用方拿到的仍然是同一个数据类，感觉不到分了两份。
 
     校验失败（缺字段、类型错误、取值越界等）时抛出 :class:`ConfigError`。
     """
@@ -341,6 +412,8 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     missing_keys = [key for key in _RUNTIME_CONFIG_REQUIRED_KEYS if key not in data]
     if missing_keys:
         raise ConfigError(f"运行时配置缺少必填字段：{', '.join(missing_keys)}")
+
+    user = _parse_user_config(Path(user_path))
 
     window_title = data["window_title"]
     if not isinstance(window_title, str) or not window_title.strip():
@@ -384,54 +457,20 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not _is_positive_int(max_error_screenshots):
         raise ConfigError("运行时配置中的 max_error_screenshots 必须是正整数")
 
-    dry_run = data["dry_run"]
-    if not isinstance(dry_run, bool):
-        raise ConfigError("运行时配置中的 dry_run 必须是布尔值")
-
-    claim_double_reward = data["claim_double_reward"]
-    if not isinstance(claim_double_reward, bool):
-        raise ConfigError("运行时配置中的 claim_double_reward 必须是布尔值")
-
     normalize_window_size = data["normalize_window_size"]
     if not isinstance(normalize_window_size, bool):
         raise ConfigError("运行时配置中的 normalize_window_size 必须是布尔值")
-
-    focus_game_window = data["focus_game_window"]
-    if not isinstance(focus_game_window, bool):
-        raise ConfigError("运行时配置中的 focus_game_window 必须是布尔值")
 
     unknown_grace_seconds = data["unknown_grace_seconds"]
     if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
         raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
 
-    merge_rules = _parse_merge_rules(data["英雄合成规则"])
-
-    daily_battle_limit = data["每天最多局数"]
-    if (
-        not isinstance(daily_battle_limit, int)
-        or isinstance(daily_battle_limit, bool)
-        or daily_battle_limit < 0
-    ):
-        raise ConfigError("运行时配置中的「每天最多局数」必须是非负整数（0 表示不限制）")
-
     daily_progress_file = data["每日局数文件"]
     if not isinstance(daily_progress_file, str) or not daily_progress_file.strip():
         raise ConfigError("运行时配置中的「每日局数文件」必须是非空路径字符串")
 
-    delay_bounds = {}
-    for field_name in ("post_action_delay_min_ms", "post_action_delay_max_ms"):
-        value = data[field_name]
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-            raise ConfigError(f"运行时配置中的 {field_name} 必须是非负整数（毫秒）")
-        delay_bounds[field_name] = value
-    if delay_bounds["post_action_delay_min_ms"] > delay_bounds["post_action_delay_max_ms"]:
-        raise ConfigError(
-            "运行时配置中的 post_action_delay_min_ms 不得大于 post_action_delay_max_ms"
-            "（两者相等表示固定延迟、不做波动）"
-        )
-
-    seconds_fields = {}
-    for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
+    seconds_fields = {"invite_timeout_seconds": user["invite_timeout_seconds"]}
+    for field_name in ("chest_retry_seconds", "action_cooldown_seconds"):
         value = data[field_name]
         if not _is_number(value) or float(value) <= 0:
             raise ConfigError(f"运行时配置中的 {field_name} 必须是正数（秒）")
@@ -456,16 +495,17 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         cache_dir=Path(cache_dir),
         save_error_screenshots=save_error_screenshots,
         max_error_screenshots=max_error_screenshots,
-        dry_run=dry_run,
+        dry_run=user["dry_run"],
         team_mode=team_mode,
-        claim_double_reward=claim_double_reward,
+        claim_double_reward=user["claim_double_reward"],
         normalize_window_size=normalize_window_size,
-        focus_game_window=focus_game_window,
+        focus_game_window=user["focus_game_window"],
         unknown_grace_seconds=float(unknown_grace_seconds),
-        merge_rules=merge_rules,
-        daily_battle_limit=daily_battle_limit,
+        merge_rules=user["merge_rules"],
+        daily_battle_limit=user["daily_battle_limit"],
         daily_progress_file=Path(daily_progress_file),
-        **delay_bounds,
+        post_action_delay_min_ms=user["post_action_delay_min_ms"],
+        post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,
     )
 

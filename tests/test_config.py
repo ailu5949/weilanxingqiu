@@ -69,6 +69,15 @@ REQUIRED_REGION_KEYS = [
 ]
 
 
+def _valid_user_payload() -> dict:
+    """真实的用户设置副本；与系统配置一样，直接读真文件而不是另抄一份。"""
+    import json
+
+    from wechat_helper.config import DEFAULT_USER_CONFIG_PATH
+
+    return json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
+
+
 def _valid_runtime_payload() -> dict:
     """一份各字段均合法的运行时配置，供「只改坏一个字段」的用例复用。
 
@@ -93,16 +102,37 @@ class _PayloadProxy(dict):
 _VALID_RUNTIME_PAYLOAD = _PayloadProxy(_valid_runtime_payload())
 
 
-def _load_payload(payload: dict):
-    """把配置载荷写到临时文件再走正常加载路径，确保校验逻辑真的被执行到。"""
+class _UserPayloadProxy(dict):
+    def copy(self) -> dict:  # noqa: D102
+        return _valid_user_payload()
+
+
+_VALID_USER_PAYLOAD = _UserPayloadProxy(_valid_user_payload())
+
+
+def _load_payload(payload: dict, user_payload: dict | None = None):
+    """把两份配置写到临时文件再走正常加载路径，确保校验逻辑真的被执行到。
+
+    配置拆成了「系统参数」与「用户设置」两份，因此这里也要写两份；只关心其中
+    一份的用例把另一份留空即可，它会用真实文件的内容。
+    """
     import json
     import tempfile
     from pathlib import Path
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        path = Path(tmp_dir) / "runtime.json"
+        root = Path(tmp_dir)
+        path = root / "runtime.json"
+        user_path = root / "用户设置.json"
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        return load_runtime_config(path)
+        user_path.write_text(
+            json.dumps(
+                user_payload if user_payload is not None else _valid_user_payload(),
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return load_runtime_config(path, user_path=user_path)
 
 
 class RuntimeConfigJsonTests(unittest.TestCase):
@@ -121,7 +151,7 @@ class RuntimeConfigJsonTests(unittest.TestCase):
         self.assertEqual(data["start_hotkey"], "F8")
         self.assertEqual(data["stop_hotkey"], "F9")
 
-    def test_runtime_json_declares_dry_run_explicitly(self):
+    def test_user_config_declares_dry_run_explicitly(self):
         """`dry_run` 必须显式写在配置里，不允许靠省略去继承某个默认值。
 
         这里**不再断言它必须为真**。真点是本工具的目的，用户核对完点击坐标后
@@ -130,11 +160,13 @@ class RuntimeConfigJsonTests(unittest.TestCase):
         `test_actions.py` 中「构造 ActionExecutor 时不传 dry_run 则不发送真实
         点击」那条：那是防止有人漏传参数，与用户的显式选择是两回事。
         """
-        with DEFAULT_RUNTIME_CONFIG_PATH.open("r", encoding="utf-8") as file:
+        from wechat_helper.config import DEFAULT_USER_CONFIG_PATH
+
+        with DEFAULT_USER_CONFIG_PATH.open("r", encoding="utf-8") as file:
             data = json.load(file)
 
-        self.assertIn("dry_run", data)
-        self.assertIsInstance(data["dry_run"], bool)
+        self.assertIn("演练模式", data)
+        self.assertIsInstance(data["演练模式"], bool)
 
 
 class LoadRuntimeConfigTests(unittest.TestCase):
@@ -601,11 +633,11 @@ class MergeRulesConfigTests(unittest.TestCase):
     """
 
     def _rules(self, **overrides):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        section = dict(payload["英雄合成规则"])
+        user = _VALID_USER_PAYLOAD.copy()
+        section = dict(user["英雄合成规则"])
         section.update(overrides)
-        payload["英雄合成规则"] = section
-        return _load_payload(payload).merge_rules
+        user["英雄合成规则"] = section
+        return _load_payload(_VALID_RUNTIME_PAYLOAD.copy(), user).merge_rules
 
     @staticmethod
     def _hero(**overrides):
@@ -623,7 +655,9 @@ class MergeRulesConfigTests(unittest.TestCase):
         """「说明」必须留在配置里——这套规则之间有优先级，光看字段名看不出来。"""
         import json
 
-        data = json.loads(DEFAULT_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+        from wechat_helper.config import DEFAULT_USER_CONFIG_PATH
+
+        data = json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
 
         self.assertTrue(data["英雄合成规则"]["说明"])
 
@@ -696,49 +730,40 @@ class MergeRulesConfigTests(unittest.TestCase):
 
 
 class PostActionDelayRangeTests(unittest.TestCase):
-    """点击后的等待改成一个区间，每次在区间内随机取值。
+    """点击后的等待是一个区间，每次在区间内随机取值。
 
-    固定 1000 毫秒意味着每两次点击之间的间隔完全一致，这种规律性本身就是
-    「非人操作」的特征。改成区间后节奏自然波动，且不影响任何判定逻辑——
-    等待只是让界面稳定下来，等多等少都不会改变决策。
+    固定值意味着每两次点击之间的间隔完全一致，这种规律性本身就是「非人操作」
+    的特征。随机化不影响任何判定——等待只是让界面稳定下来，等多等少都不会
+    改变决策。两端相等即关掉波动，排查问题时想固定节奏仍然可以。
     """
 
-    def test_real_config_declares_a_range(self):
-        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+    def _load(self, **delay):
+        user = _VALID_USER_PAYLOAD.copy()
+        user["点击后等待毫秒"] = delay
+        return _load_payload(_VALID_RUNTIME_PAYLOAD.copy(), user)
 
-        self.assertLess(config.post_action_delay_min_ms, config.post_action_delay_max_ms)
+    def test_real_config_declares_a_range(self):
+        config = load_runtime_config()
+
+        self.assertLessEqual(config.post_action_delay_min_ms, config.post_action_delay_max_ms)
 
     def test_min_greater_than_max_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["post_action_delay_min_ms"] = 1500
-        payload["post_action_delay_max_ms"] = 800
-
         with self.assertRaises(ConfigError):
-            _load_payload(payload)
+            self._load(最短=1500, 最长=800)
 
     def test_equal_bounds_are_allowed_for_a_fixed_delay(self):
-        """两端相等等于关掉波动，保留这条路便于排查问题时固定节奏。"""
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["post_action_delay_min_ms"] = 1000
-        payload["post_action_delay_max_ms"] = 1000
+        config = self._load(最短=1000, 最长=1000)
 
-        config = _load_payload(payload)
-
-        self.assertEqual(config.post_action_delay_min_ms, 1000)
-        self.assertEqual(config.post_action_delay_max_ms, 1000)
+        self.assertEqual(
+            (config.post_action_delay_min_ms, config.post_action_delay_max_ms), (1000, 1000)
+        )
 
     def test_negative_bound_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["post_action_delay_min_ms"] = -1
-
         with self.assertRaises(ConfigError):
-            _load_payload(payload)
+            self._load(最短=-1, 最长=1600)
 
     def test_next_delay_stays_inside_the_range(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["post_action_delay_min_ms"] = 800
-        payload["post_action_delay_max_ms"] = 1600
-        config = _load_payload(payload)
+        config = self._load(最短=800, 最长=1600)
 
         samples = [config.next_post_action_delay_seconds() for _ in range(200)]
 
@@ -746,20 +771,14 @@ class PostActionDelayRangeTests(unittest.TestCase):
 
     def test_next_delay_actually_varies(self):
         """随机化的全部意义就在这里——每次都一样等于没改。"""
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["post_action_delay_min_ms"] = 800
-        payload["post_action_delay_max_ms"] = 1600
-        config = _load_payload(payload)
+        config = self._load(最短=800, 最长=1600)
 
         samples = {config.next_post_action_delay_seconds() for _ in range(50)}
 
         self.assertGreater(len(samples), 10, msg=f"取值几乎不变：{sorted(samples)}")
 
     def test_equal_bounds_give_a_fixed_delay(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["post_action_delay_min_ms"] = 1000
-        payload["post_action_delay_max_ms"] = 1000
-        config = _load_payload(payload)
+        config = self._load(最短=1000, 最长=1000)
 
         self.assertEqual({config.next_post_action_delay_seconds() for _ in range(20)}, {1.0})
 
