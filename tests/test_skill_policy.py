@@ -14,7 +14,7 @@ class SkillPolicyTests(unittest.TestCase):
     def test_chooses_highest_priority_skill_regardless_of_card_position(self):
         priorities = load_skill_priorities("技能/技能选择优先级.txt")
         cards = [
-            SkillChoice("冰川延滞", "冰姬", 2),
+            SkillChoice("冰川延滞", "雪姬", 2),
             SkillChoice("风刃摧城", "暴风", 1),
             SkillChoice("装甲巨熊", "安妮", 0),
         ]

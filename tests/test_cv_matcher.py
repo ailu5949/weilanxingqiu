@@ -96,11 +96,11 @@ class TemplateMatcherTests(unittest.TestCase):
         decoy_template = _pattern_image(30, 30, seed=7)
         frame = matching_template
         matcher.register_many(
-            "英雄图标_冰姬",
+            "英雄图标_雪姬",
             [decoy_template, matching_template],
         )
 
-        detection = matcher.match(frame, "英雄图标_冰姬", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
+        detection = matcher.match(frame, "英雄图标_雪姬", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
 
         self.assertIsNotNone(detection)
         self.assertGreaterEqual(detection.score, 0.99)
@@ -233,9 +233,9 @@ class TemplateMatcherLocateTests(unittest.TestCase):
         frame = background.copy()
         paste_x, paste_y = 90, 60
         frame.paste(matching_template, (paste_x, paste_y))
-        matcher.register_many("英雄图标_冰姬", [decoy_template, matching_template])
+        matcher.register_many("英雄图标_雪姬", [decoy_template, matching_template])
 
-        detection = matcher.locate(frame, "英雄图标_冰姬", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
+        detection = matcher.locate(frame, "英雄图标_雪姬", Region(0.0, 0.0, 1.0, 1.0), threshold=0.9)
 
         self.assertIsInstance(detection, Detection)
         left, top, right, bottom = detection.box

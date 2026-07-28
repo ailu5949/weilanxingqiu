@@ -20,7 +20,7 @@ from wechat_helper.resource_detector import ResourceDetector
 BOTH_AFFORDABLE = "状态/银币_强化跟召唤数量都足够.png"
 NEITHER_AFFORDABLE = "状态/银币_强化跟召唤数量都不够字体红色.png"
 ONLY_SUMMON_AFFORDABLE = "状态/银币_强化数量不够召唤数量足够强化的银币数量字体红色.png"
-IN_BATTLE = "英雄/棋盘+英雄/7个英雄_冰姬_1星.png"
+IN_BATTLE = "英雄/棋盘+英雄/7个英雄_雪姬_1星.png"
 
 
 def _detect(path: str):

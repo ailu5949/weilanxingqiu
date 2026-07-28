@@ -77,7 +77,7 @@ class CrossValidationTests(unittest.TestCase):
         self.assertEqual(snapshot.occupied_count, 6)
 
     def test_board_with_seven_heroes_reports_seven_occupied(self):
-        snapshot = _detector().detect(Image.open("英雄/棋盘+英雄/7个英雄_冰姬_1星.png"))
+        snapshot = _detector().detect(Image.open("英雄/棋盘+英雄/7个英雄_雪姬_1星.png"))
 
         self.assertEqual(snapshot.occupied_count, 7)
 
@@ -101,7 +101,7 @@ class LabelledBoardTests(unittest.TestCase):
     即：12 格全部解锁，其中第 1 行为空、其余 11 格均有英雄。
     """
 
-    BOARD = f"{HIGH_STAR_DIR}/四星冰姬向右完整棋盘图，右侧四星冰姬向左.png"
+    BOARD = f"{HIGH_STAR_DIR}/四星雪姬向右完整棋盘图，右侧四星雪姬向左.png"
 
     def test_matches_the_per_cell_labels(self):
         snapshot = _detector().detect(Image.open(self.BOARD))
@@ -165,7 +165,7 @@ class HighStarBoardTests(unittest.TestCase):
 
     BOARDS = (
         "英雄/棋盘+英雄/三星四星完整棋盘图/三星暴风完整棋盘图.png",
-        "英雄/棋盘+英雄/三星四星完整棋盘图/四星冰姬向右完整棋盘图，右侧四星冰姬向左.png",
+        "英雄/棋盘+英雄/三星四星完整棋盘图/四星雪姬向右完整棋盘图，右侧四星雪姬向左.png",
         "英雄/棋盘+英雄/三星四星完整棋盘图/四星暴风向右完整棋盘图，右侧三星暴风向左.png",
         "英雄/棋盘+英雄/三星四星完整棋盘图/四星暴风向左完整棋盘图.png",
     )

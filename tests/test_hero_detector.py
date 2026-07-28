@@ -2,7 +2,7 @@
 """``wechat_helper.hero_detector`` 的单元测试，用真实棋盘截图验证。
 
 标注来源是棋盘截图的文件名：`三星暴风完整棋盘图` 意味着该局棋盘上至少有一个
-三星暴风，`7个英雄_冰姬_1星` 意味着有一星冰姬。这类标注只能验证「认出了什么」，
+三星暴风，`7个英雄_雪姬_1星` 意味着有一星雪姬。这类标注只能验证「认出了什么」，
 不能验证每一格分别是什么（没有逐格标注），因此断言写成「该英雄必须出现在
 识别结果中」，而不是「第几格是什么」。
 """
@@ -34,13 +34,13 @@ class HeroIdentityTests(unittest.TestCase):
         self.assertIn("暴风", heroes)
 
     def test_recognises_bingji_on_its_own_board(self):
-        heroes = {hit.hero for hit in _identify(f"{BOARD_DIR}/7个英雄_冰姬_1星.png") if hit}
+        heroes = {hit.hero for hit in _identify(f"{BOARD_DIR}/7个英雄_雪姬_1星.png") if hit}
 
-        self.assertIn("冰姬", heroes)
+        self.assertIn("雪姬", heroes)
 
     def test_recognises_multiple_distinct_heroes_on_a_mixed_board(self):
         """混编棋盘上应当认出不止一种英雄，而不是把所有格子都判成同一个。"""
-        heroes = {hit.hero for hit in _identify(f"{BOARD_DIR}/7个英雄_冰姬_1星.png") if hit}
+        heroes = {hit.hero for hit in _identify(f"{BOARD_DIR}/7个英雄_雪姬_1星.png") if hit}
 
         self.assertGreaterEqual(len(heroes), 2)
 

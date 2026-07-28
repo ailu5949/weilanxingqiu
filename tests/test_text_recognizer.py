@@ -29,7 +29,7 @@ class CoinReadingTests(unittest.TestCase):
 
     def test_reads_three_digit_coin_values(self):
         cases = {
-            "英雄/棋盘+英雄/7个英雄_冰姬_1星.png": 201,
+            "英雄/棋盘+英雄/7个英雄_雪姬_1星.png": 201,
             "状态/银币_强化数量不够召唤数量足够强化的银币数量字体红色.png": 264,
             "状态/召唤前_未召唤英雄.png": 300,
         }
@@ -43,7 +43,7 @@ class CoinReadingTests(unittest.TestCase):
 
 class CostReadingTests(unittest.TestCase):
     def test_reads_upgrade_and_summon_costs(self):
-        frame = "英雄/棋盘+英雄/7个英雄_冰姬_1星.png"
+        frame = "英雄/棋盘+英雄/7个英雄_雪姬_1星.png"
 
         self.assertEqual(_read(frame, "强化费用"), 100)
         self.assertEqual(_read(frame, "召唤费用"), 90)

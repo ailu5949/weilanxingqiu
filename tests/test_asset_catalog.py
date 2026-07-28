@@ -29,14 +29,14 @@ class AssetCatalogTests(unittest.TestCase):
         当前恰好缺哪一张——后者会随用户补图而失效。
         """
         with tempfile.TemporaryDirectory() as tmp_dir:
-            hero_dir = Path(tmp_dir) / "冰姬"
+            hero_dir = Path(tmp_dir) / "雪姬"
             hero_dir.mkdir()
-            (hero_dir / "冰姬_2星_朝右.png").touch()
+            (hero_dir / "雪姬_2星_朝右.png").touch()
 
             catalog = AssetCatalog(Path(tmp_dir))
 
-            self.assertIn(HeroTemplate("冰姬", 2, "朝右"), catalog.hero_templates)
-            self.assertNotIn(HeroTemplate("冰姬", 2, "朝左"), catalog.hero_templates)
+            self.assertIn(HeroTemplate("雪姬", 2, "朝右"), catalog.hero_templates)
+            self.assertNotIn(HeroTemplate("雪姬", 2, "朝左"), catalog.hero_templates)
 
 
 if __name__ == "__main__":
