@@ -249,6 +249,8 @@ class TeamWorkflowEngine:
         self._invite_timed_out = False
         #: 已经重来过多少轮邀请，仅用于日志。
         self._invite_rounds = 0
+        #: 上一次记录过的「在等什么」，用于同一原因不重复刷屏。
+        self._last_wait_reason: str | None = None
         #: 宝箱页上一次「进入或尝试关闭」的时刻，用于按间隔重试。
         self._chest_attempt_at: float | None = None
         #: 连续处于未知页面的起始时刻，用于宽限期判定。
@@ -284,6 +286,7 @@ class TeamWorkflowEngine:
         self._waiting_since = None
         self._invite_timed_out = False
         self._invite_rounds = 0
+        self._last_wait_reason = None
 
     def step(
         self,
@@ -489,8 +492,32 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_no_challenge_ticket")
         elif decision is ChallengeDecision.PAUSE_TICKET_UNKNOWN:
             self._controller.pause("pause_ticket_unknown")
-        # ChallengeDecision.WAIT：队友未到齐或挑战按钮尚不可用，继续等待。
+        else:
+            self._log_waiting_reason(lobby)
         return None
+
+    def _log_waiting_reason(self, lobby: TeamLobbySnapshot) -> None:
+        """说明当前在等哪个信号。同一原因只记一次，避免每帧刷屏。
+
+        等待本身是对的——队友没到齐就不该点挑战——但**不动作的时候更需要
+        解释自己**：只看到程序不动，分不清是正常等待还是某个信号认不出来。
+        实机曾在这里静默停了 5.5 秒，直到队友退出都没留下任何线索。
+        """
+        missing = [
+            name
+            for name, ok in (
+                ("邀请占位仍在（队友尚未入座）", not lobby.invite_placeholder_visible),
+                ("队友卡片", lobby.teammate_card_visible),
+                ("请离按钮", lobby.kick_button_visible),
+                ("挑战按钮可用", lobby.challenge_button_enabled),
+            )
+            if not ok
+        ]
+        reason = "、".join(missing) if missing else "（信号齐备但决策仍为等待）"
+        if reason == self._last_wait_reason:
+            return
+        self._last_wait_reason = reason
+        logger.info("等待队友：缺少 %s；票券 %s", reason, lobby.challenge_tickets)
 
     def _decide_battle(
         self, state: str, confidence: float, battle: BattleSnapshot | None

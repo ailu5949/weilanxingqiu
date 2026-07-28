@@ -298,6 +298,74 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(engine.session.summon_count, 0)
 
 
+class TeamReadyDiagnosticTests(unittest.TestCase):
+    """在 `TEAM_READY` 等待时必须说清楚**在等哪个信号**。
+
+    实机跑到这一步停了 5.5 秒、一条日志都没有，随后队友就退了。当时既没产生
+    意图也没暂停——`decide_challenge` 返回 `WAIT` 时是静默返回的。
+
+    「等待」本身是对的（队友没到齐就不该点挑战），但不说等什么就没法排查：
+    使用者只看到程序不动，分不清是「正常等待」还是「某个信号认不出来」。
+    这与 `RuntimeController.pause` 必须记录原因是同一条原则——**不动作的
+    时候更需要解释自己**。
+    """
+
+    def _snapshot(self, **overrides):
+        from wechat_helper.policy.team_policy import TeamLobbySnapshot
+
+        defaults = dict(
+            invite_placeholder_visible=False,
+            teammate_card_visible=True,
+            kick_button_visible=True,
+            challenge_button_enabled=True,
+            challenge_tickets=29,
+        )
+        defaults.update(overrides)
+        return TeamLobbySnapshot(**defaults)
+
+    def test_waiting_logs_which_signals_are_missing(self):
+        import logging
+
+        engine, _, _ = _build_engine()
+        lobby = self._snapshot(teammate_card_visible=False, kick_button_visible=False)
+
+        with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
+            intent = engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
+
+        self.assertIsNone(intent)
+        joined = "\n".join(captured.output)
+        self.assertIn("队友卡片", joined)
+        self.assertIn("请离按钮", joined)
+
+    def test_the_same_wait_reason_is_not_repeated_every_frame(self):
+        import logging
+
+        engine, _, _ = _build_engine()
+        lobby = self._snapshot(teammate_card_visible=False)
+
+        with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
+            for _ in range(5):
+                engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
+
+        waits = [line for line in captured.output if "等待队友" in line]
+        self.assertEqual(len(waits), 1, msg=f"同一原因只记一次：{waits}")
+
+    def test_a_changed_reason_is_logged_again(self):
+        import logging
+
+        engine, _, _ = _build_engine()
+        engine.step("TEAM_READY", confidence=0.95, lobby=self._snapshot(teammate_card_visible=False))
+
+        with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
+            engine.step(
+                "TEAM_READY",
+                confidence=0.95,
+                lobby=self._snapshot(challenge_button_enabled=False),
+            )
+
+        self.assertTrue(any("挑战按钮" in line for line in captured.output))
+
+
 class InviteRoundTests(unittest.TestCase):
     """发出邀请后必须**关掉弹窗**再等队友，等不到就整轮重来。
 
