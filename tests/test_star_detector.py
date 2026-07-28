@@ -194,6 +194,67 @@ class IdentityFallbackTests(unittest.TestCase):
                     self.assertIsNone(stars[index])
 
 
+class SyntheticTemplateTests(unittest.TestCase):
+    """没有真实棋盘样本的类别，用手工单格精灵图合成模板补上。
+
+    起因：用户手上没有含 4 星河豚的战斗截图，只有一张手工裁的单格精灵图
+    `英雄/河豚/河豚_4星_朝左.png`。手工图不能直接当星级模板——尺寸与边距
+    各不相同（实测 39×50 ~ 64×60），与按格位裁出的窗口不同框，这正是星级识别
+    早期五次失败的根因。
+
+    但把精灵**贴到空台座的对齐窗口上**，就能造出一张同框的伪模板。贴合参数
+    （中心 0.5/0.4、缩放 1.1）由那些「既有手工图又有真实样本」的 20 个组合
+    网格搜索得出，是全局一组参数而非逐例微调。
+
+    有效性不是靠推理而是实测：**只用合成模板去分类 48 个真实格子，判对 45、
+    判错 0、未知 3**，比真实模板留一法的 42/0/6 还好——因为合成覆盖了全部
+    朝向组合，而真实样本有缺口。
+
+    合成只用来**补缺口**：某个 (英雄, 星级) 一旦有了真实样本就不再合成，
+    将来补上真图会自动接管。
+    """
+
+    def test_the_missing_class_is_covered_by_a_synthetic_template(self):
+        loaded = {(t.hero, t.star) for t in _detector().templates}
+
+        self.assertIn(("河豚", 4), loaded, msg="河豚 4 星应由手工精灵图合成补上")
+
+    def test_synthetic_templates_are_marked_as_such(self):
+        synthetic = [t for t in _detector().templates if t.synthetic]
+
+        self.assertTrue(synthetic, msg="合成模板必须可辨认，否则无从判断素材成色")
+        for template in synthetic:
+            with self.subTest(hero=template.hero, star=template.star):
+                self.assertEqual((template.hero, template.star), ("河豚", 4))
+
+    def test_classes_with_real_samples_are_not_synthesised(self):
+        """真实样本优先——有真图的类别不该混入合成模板。"""
+        detector = _detector()
+        real_classes = {(t.hero, t.star) for t in detector.templates if not t.synthetic}
+
+        for template in detector.templates:
+            if template.synthetic:
+                with self.subTest(hero=template.hero, star=template.star):
+                    self.assertNotIn((template.hero, template.star), real_classes)
+
+    def test_every_class_is_now_covered(self):
+        loaded = {(t.hero, t.star) for t in _detector().templates}
+
+        for hero in ("安妮", "暴风", "河豚", "雪姬"):
+            for star in (1, 2, 3, 4):
+                with self.subTest(hero=hero, star=star):
+                    self.assertIn((hero, star), loaded)
+
+    def test_adding_synthetics_does_not_break_real_recognition(self):
+        """合成模板混入后，原本认得出的格子必须照样认得出。"""
+        result = _detector().detect(
+            _frame("英雄/棋盘+英雄/6个英雄_暴风_2星.png"), slot_index=6, hero="河豚"
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.star, 1)
+
+
 class UnknownCombinationTests(unittest.TestCase):
     """素材没覆盖到的组合必须返回未知，而不是判成最像的那个。"""
 

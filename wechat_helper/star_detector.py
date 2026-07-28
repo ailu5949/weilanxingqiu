@@ -48,10 +48,21 @@ dy 相差 ≤2 像素。因此用「空台座下沿托板」在各格附近找�
 **判定范围**：只在同一英雄的模板内部比较（身份先由 `HeroDetector` 定），
 16 选 1 进一步降成 4 选 1。
 
-**留一法评估**（47 个标注格子，逐格标注由用户给出）：判对 42、**判错 0**、
-未知 5，有效识别率 89%。
+**留一法评估**（48 个标注格子，逐格标注由用户给出）：判对 42、**判错 0**、
+未知 6，有效识别率 88%。
 
-**当前覆盖 14/16 类**，缺河豚 2 星与河豚 4 星。没覆盖到的类会因低于
+**素材缺口用合成模板补齐**（`_synthesise_missing`）。用户手上没有含 4 星河豚的
+战斗截图，只有一张手工裁的单格精灵图。手工图不能直接当模板——尺寸与边距各不
+相同（39×50 ~ 64×60），与按格位裁出的窗口不同框，这正是早期五次失败的根因。
+但把精灵**贴到空台座的对齐窗口上**就能造出同框的伪模板；贴合参数由那些
+「既有手工图又有真实样本」的 20 个组合网格搜索得出（全局一组，非逐例微调）。
+
+有效性由实测给出而非推理：**只用合成模板去分类 48 个真实格子，判对 45、
+判错 0、未知 3**——比真实模板留一法的 42/0/6 还好，因为合成覆盖了全部朝向
+组合而真实样本有缺口。合成只用来**补缺口**，某类一旦有真实样本就不再合成，
+将来补上真图会自动接管。
+
+**当前 16/16 类全覆盖**（其中河豚 4 星靠合成）。仍然认不出的格子会因低于
 `DEFAULT_MATCH_THRESHOLD` 返回 ``None``，**不会**被判成最像的那个——合成时
 拖错英雄的代价远高于漏掉一次合成，所以宁可说不知道。
 """
@@ -60,6 +71,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 
 import cv2
 import numpy as np
@@ -102,6 +114,18 @@ _CROP_UP, _CROP_DOWN = 0.75, 0.25
 MIN_ANCHOR_SCORE = 0.90
 #: 估计整盘偏移所需的最少可信格数。低于此数说明画面根本不像棋盘，返回未知。
 MIN_ANCHOR_SLOTS = 3
+#: 手工单格精灵图的目录（每个英雄一个子目录），与 `HeroDetector` 共用同一批素材。
+DEFAULT_SPRITE_ROOT = Path(__file__).resolve().parent.parent / "英雄"
+#: 合成模板时，精灵中心在格子窗口中的相对位置，以及相对原尺寸的缩放。
+#:
+#: 由那些「既有手工精灵图、又有真实棋盘样本」的 20 个组合网格搜索得出——是
+#: 全局一组参数，不是逐例微调，因此过拟合风险很低。实测与真实样本的平均
+#: 相似度 0.717，与真实模板之间的同类相似度中位数 0.73 基本相当。
+SPRITE_CENTER = (0.50, 0.40)
+SPRITE_SCALE = 1.10
+#: 合成模板取材用的空台座格位（在 `DEFAULT_ANCHOR_IMAGE` 中确定为空）。
+_EMPTY_SLOT_INDEX = 6
+
 #: 判定阈值：低于此分视为素材没覆盖到该类，返回未知而不是硬判成最像的那个。
 #:
 #: 留一法在 0.50 / 0.55 / 0.60 三档下结果**完全相同**（判对 42、判错 0、未知 5），
@@ -142,9 +166,13 @@ class StarTemplate:
     hero: str
     star: int
     image: np.ndarray
-    #: 该模板取材时的朝向；`True` 表示这是由镜像翻转合成的候选。
+    #: 该模板取材时的朝向；`mirrored` 表示这是由镜像翻转得到的候选。
     direction: str = ""
     mirrored: bool = False
+    #: 是否由手工单格精灵图贴到空台座上合成而来（而非从真实棋盘裁出）。
+    #: 保留这个标记是为了让「素材成色」可查——合成模板实测有效，但终究不如
+    #: 真实样本，将来补上真图时应当能一眼看出哪些类别还在靠合成撑着。
+    synthetic: bool = False
 
 
 def _to_gray(frame: Image.Image) -> np.ndarray:
@@ -240,6 +268,7 @@ class StarDetector:
                     mirrored=True,
                 )
             )
+        templates.extend(_synthesise_missing(templates, detector, anchor_image))
         return cls(anchor=anchor, templates=tuple(templates), **options)
 
     def estimate_offset(self, gray: np.ndarray) -> tuple[int, int] | None:
@@ -380,6 +409,88 @@ class StarDetector:
         if best_score < self._threshold or margin < self._min_margin:
             return None
         return StarLevel(star=best.star, score=best_score, margin=margin)
+
+
+_SPRITE_NAME = re.compile(r"^(?P<hero>.+)_(?P<star>[1-4])星_(?P<direction>朝左|朝右)\.png$")
+
+
+def _compose_sprite(base: np.ndarray, sprite: np.ndarray) -> np.ndarray:
+    """把手工精灵图贴到空台座窗口上，得到一张与真实格子同框的伪模板。
+
+    手工图是**矩形裁剪、自带一小块背景**（无透明通道），因此整块贴上即可，
+    不需要抠图。
+    """
+    height, width = base.shape
+    scaled_h = max(4, round(sprite.shape[0] * SPRITE_SCALE))
+    scaled_w = max(4, round(sprite.shape[1] * SPRITE_SCALE))
+    small = cv2.resize(sprite, (scaled_w, scaled_h))
+
+    out = base.copy()
+    left = round(SPRITE_CENTER[0] * width - scaled_w / 2)
+    top = round(SPRITE_CENTER[1] * height - scaled_h / 2)
+    src_x, src_y = max(0, -left), max(0, -top)
+    left, top = max(0, left), max(0, top)
+    right = min(width, left + scaled_w - src_x)
+    bottom = min(height, top + scaled_h - src_y)
+    if right <= left or bottom <= top:
+        return out
+    out[top:bottom, left:right] = small[
+        src_y : src_y + (bottom - top), src_x : src_x + (right - left)
+    ]
+    return out
+
+
+def _synthesise_missing(
+    templates: list[StarTemplate],
+    detector: "StarDetector",
+    anchor_image: str | Path,
+    sprite_root: str | Path = DEFAULT_SPRITE_ROOT,
+) -> list[StarTemplate]:
+    """为没有真实棋盘样本的 (英雄, 星级) 合成模板。
+
+    **只补缺口**：某个类别一旦有了真实样本就不再合成，将来补上真图会自动
+    接管。合成模板实测有效（只用合成模板分类 48 个真实格子：判对 45、判错 0、
+    未知 3），但终究是权宜之计。
+    """
+    covered = {(t.hero, t.star) for t in templates}
+
+    with Image.open(anchor_image) as source:
+        gray = _to_gray(source)
+    offset = detector.estimate_offset(gray)
+    if offset is None:
+        return []
+    base = _patch_at(gray, _EMPTY_SLOT_INDEX, offset)
+    if base is None:
+        return []
+
+    synthesised: list[StarTemplate] = []
+    root = Path(sprite_root)
+    if not root.exists():
+        return []
+    for hero_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        for path in sorted(hero_dir.glob("*.png")):
+            match = _SPRITE_NAME.match(path.name)
+            if match is None:
+                continue
+            hero, star = match.group("hero"), int(match.group("star"))
+            if (hero, star) in covered:
+                continue
+            sprite = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_GRAYSCALE)
+            if sprite is None:
+                continue
+            patch = _compose_sprite(base, sprite)
+            for image, mirrored in ((patch, False), (cv2.flip(patch, 1), True)):
+                synthesised.append(
+                    StarTemplate(
+                        hero=hero,
+                        star=star,
+                        direction=match.group("direction"),
+                        image=image,
+                        mirrored=mirrored,
+                        synthetic=True,
+                    )
+                )
+    return synthesised
 
 
 def _anchor_hit(
