@@ -23,6 +23,9 @@ from wechat_helper.board_detector import (
 )
 from wechat_helper.config import DEFAULT_REGIONS_CONFIG_PATH, load_regions_config
 
+BOARD_DIR = "英雄/棋盘+英雄"
+HIGH_STAR_DIR = f"{BOARD_DIR}/三星四星完整棋盘图"
+
 EMPTY_BOARD = "状态/召唤前_未召唤英雄.png"
 FULL_BOARD = "状态/召唤后_7格占满且在底部生成新的空格子.png"
 
@@ -79,6 +82,54 @@ class CrossValidationTests(unittest.TestCase):
         self.assertEqual(snapshot.occupied_count, 7)
 
 
+class LabelledBoardTests(unittest.TestCase):
+    """唯一一张有**逐格标注**的棋盘，标注由用户给出，是本模块的黄金验证集。
+
+    标注内容（左侧为己方棋盘，共 6 行 12 格）：
+
+    ===  ====  ======================================
+    行    格数  内容
+    ===  ====  ======================================
+    1    1     空
+    2    2     四星安妮朝右、二星雪姬朝右
+    3    2     一星河豚朝右、三星雪姬朝右
+    4    3     一星雪姬朝左、二星暴风朝右、四星雪姬朝右
+    5    3     一星暴风朝右、三星安妮朝右、二星安妮朝右
+    6    1     一星雪姬朝左
+    ===  ====  ======================================
+
+    即：12 格全部解锁，其中第 1 行为空、其余 11 格均有英雄。
+    """
+
+    BOARD = f"{HIGH_STAR_DIR}/四星冰姬向右完整棋盘图，右侧四星冰姬向左.png"
+
+    def test_matches_the_per_cell_labels(self):
+        snapshot = _detector().detect(Image.open(self.BOARD))
+
+        self.assertEqual(snapshot.unlocked_count, 12, msg="标注为 12 格全部解锁")
+        self.assertEqual(snapshot.occupied_count, 11, msg="标注为 11 格有英雄")
+        self.assertEqual(snapshot.empty_count, 1, msg="标注为第 1 行空")
+        self.assertEqual(snapshot.locked_count, 0)
+
+    def test_the_single_empty_slot_is_the_first_row(self):
+        snapshot = _detector().detect(Image.open(self.BOARD))
+
+        empty_indexes = [i for i, s in enumerate(snapshot.slots) if s is SlotState.EMPTY]
+
+        self.assertEqual(empty_indexes, [0], msg="唯一的空格应是第 1 行那一格")
+
+
+class BoardShapeTests(unittest.TestCase):
+    """棋盘是 6 行菱形，每行格数 1/2/2/3/3/1。"""
+
+    def test_rows_have_the_labelled_slot_counts(self):
+        counts: dict[int, int] = {}
+        for row, _column in CANDIDATE_SLOTS:
+            counts[row] = counts.get(row, 0) + 1
+
+        self.assertEqual([counts[r] for r in sorted(counts)], [1, 2, 2, 3, 3, 1])
+
+
 class GridConsistencyTests(unittest.TestCase):
     def test_derived_initial_slots_match_calibrated_regions(self):
         """推断出的网格必须与 `regions.json` 中实测标定的开局 7 格吻合。
@@ -100,9 +151,7 @@ class GridConsistencyTests(unittest.TestCase):
     def test_candidate_positions_are_exactly_twelve(self):
         """候选格位恰好 12 个，与「最多解锁 12 格」的规则一致。
 
-        这 12 个位置是在全部 8 张棋盘截图上用台座检测统计出来的，不是猜的
-        矩形网格——真实布局并非满格矩形：第 0 行只有左中两列（右侧那个位置
-        永远是岩石布景），最后一行只有中列。
+        棋盘是 6 行菱形，每行格数 1/2/2/3/3/1，由用户的逐格标注确定。
         """
         self.assertEqual(len(CANDIDATE_SLOTS), 12)
 
@@ -110,16 +159,8 @@ class GridConsistencyTests(unittest.TestCase):
 class HighStarBoardTests(unittest.TestCase):
     """三星/四星棋盘：解锁格更多，且英雄以多个并排小人的形态出现。
 
-    **已知局限**：星级越高，格内小人越多，把台座遮得越严——实测被 3~4 个小人
-    占满的格子，台座匹配分会掉到 0.19~0.24，与未解锁格重叠，因此这类格子会被
-    低估为未解锁。曾尝试用「有英雄即已解锁」补救（英雄只能站在已解锁格上），
-    但纹理信号在岩石布景、怪物等有结构的背景上会误报，反而把
-    `6个英雄_暴风_2星` 的占用数从正确的 6 抬到 7。两者相权，保留「无误报但会
-    低估」的台座判定：低估解锁格只会让策略偏保守（少召唤），误报则会让策略
-    对着空地做决策。
-
-    因此这里只断言不变量，不断言精确格数——精确判定高星棋盘需要更好的信号，
-    留待后续（见进度文档）。
+    其中一张有逐格标注，已由 :class:`LabelledBoardTests` 精确验证；其余三张
+    没有标注，这里只断言规则不变量（解锁格数 7~12，且多于开局的 7 格）。
     """
 
     BOARDS = (
