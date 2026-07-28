@@ -341,7 +341,7 @@ class TeamReadyDiagnosticTests(unittest.TestCase):
         import logging
 
         engine, _, _ = _build_engine()
-        lobby = self._snapshot(teammate_card_visible=False)
+        lobby = self._snapshot(kick_button_visible=False)
 
         with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
             for _ in range(5):
@@ -354,16 +354,16 @@ class TeamReadyDiagnosticTests(unittest.TestCase):
         import logging
 
         engine, _, _ = _build_engine()
-        engine.step("TEAM_READY", confidence=0.95, lobby=self._snapshot(teammate_card_visible=False))
+        engine.step("TEAM_READY", confidence=0.95, lobby=self._snapshot(kick_button_visible=False))
 
         with self.assertLogs("wechat_helper", level=logging.INFO) as captured:
             engine.step(
                 "TEAM_READY",
                 confidence=0.95,
-                lobby=self._snapshot(challenge_button_enabled=False),
+                lobby=self._snapshot(invite_placeholder_visible=True),
             )
 
-        self.assertTrue(any("挑战按钮" in line for line in captured.output))
+        self.assertTrue(any("邀请占位" in line for line in captured.output))
 
 
 class InviteRoundTests(unittest.TestCase):

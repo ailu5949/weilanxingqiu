@@ -43,7 +43,7 @@ DEFAULT_SCREENSHOT_ROOT = Path(__file__).resolve().parent.parent / "用户游戏
 
 #: 默认匹配阈值。实测四个信号在「有/无」两种画面上的得分差都在 0.6 以上，
 #: 0.75 处于两者之间且留有余量；低于阈值一律判定为「不存在」。
-DEFAULT_MATCH_THRESHOLD = 0.75
+DEFAULT_MATCH_THRESHOLD = 0.55
 
 #: 队友卡片模板只取区域左侧这一比例的宽度——避开中部会变化的昵称与战力。
 CARD_EDGE_WIDTH_RATIO = 0.15

@@ -54,12 +54,22 @@ class ChallengeDecision(Enum):
 
 
 def is_teammate_joined(snapshot: TeamLobbySnapshot) -> bool:
-    """判断队友是否已加入：＋邀请消失 且 玩家卡片出现 且 请离按钮出现。"""
-    return (
-        not snapshot.invite_placeholder_visible
-        and snapshot.teammate_card_visible
-        and snapshot.kick_button_visible
-    )
+    """判断队友是否已加入：**＋邀请占位消失 且 请离按钮出现**。
+
+    这两个信号语义上最直接——位置被填满，占位就消失；有人可踢，才会出现
+    「请离」——实测的可分性也印证了这一点（同一台机器上有队友/无队友各一张
+    真实截图）：
+
+    - 邀请占位：有队友 0.000~0.138，无队友 0.826~1.000；
+    - 请离按钮：有队友 0.849~1.000，无队友 0.000~0.354，间隔 +0.495。
+
+    **`teammate_card_visible` 被有意排除在判据之外。** 它取的是队友槽的左边缘，
+    而空着的「＋邀请」卡在那一条上长得几乎一样：实测有队友 0.730、无队友
+    **0.744**——没队友时反而更高。这不是阈值调得不好，是这个信号本身没有
+    区分力，留在判据里只会让「队友明明进来了却一直判定未加入」。字段本身
+    保留（日志与排查仍有参考价值），但不参与决策。
+    """
+    return not snapshot.invite_placeholder_visible and snapshot.kick_button_visible
 
 
 def decide_challenge(snapshot: TeamLobbySnapshot) -> ChallengeDecision:
@@ -75,7 +85,9 @@ def decide_challenge(snapshot: TeamLobbySnapshot) -> ChallengeDecision:
 
     if not is_teammate_joined(snapshot):
         return ChallengeDecision.WAIT
-    if not snapshot.challenge_button_enabled:
-        return ChallengeDecision.WAIT
 
+    # `challenge_button_enabled` 不再作为放行条件：实测它在有队友与无队友时
+    # 分数完全相同（0.657~1.000 对 0.657~1.000）——挑战按钮本来就一直显示，
+    # 它测的是「按钮在不在」而非「能不能点」。拿它当门槛只会平白挡住流程，
+    # 却挡不住任何真实风险。字段保留供日志排查。
     return ChallengeDecision.CHALLENGE
