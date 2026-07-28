@@ -130,6 +130,70 @@ class BoardOffsetAlignmentTests(unittest.TestCase):
         self.assertIsNone(_detector().detect(blank, slot_index=5, hero="暴风"))
 
 
+class IdentityFallbackTests(unittest.TestCase):
+    """`HeroDetector` 认不出身份时，用对齐后的格子图直接联合判定（英雄+星级）。
+
+    实测：联合判定的留一法成绩与「先定身份再判星级」完全相同（判对 42、
+    判错 0、未知 5），说明对齐后的格子图本身就足以确定身份，不必依赖
+    `HeroDetector` 那套按英雄名分目录的手工模板。
+
+    因此把它用作**兜底**而非替换：`HeroDetector` 能认出来时沿用它的结论
+    （范围更小、更快），认不出来时才动用联合判定，把原本只能作废的格子救回来。
+    """
+
+    #: 用户逐格核对确认：4.png 格 2 是暴风 1 星、格 3 是暴风 3 星，
+    #: 而 `HeroDetector` 在这两格都认不出英雄（分数低于阈值）。
+    BOARD = "用户游戏截图/测试/4.png"
+
+    def test_hero_detector_really_fails_on_these_slots(self):
+        """先确认前提成立——否则这条兜底路径根本不会被走到。"""
+        from wechat_helper.board_detector import BoardDetector
+        from wechat_helper.hero_detector import HeroDetector
+
+        frame = _frame(self.BOARD)
+        board = BoardDetector.build().detect(frame)
+        identities = HeroDetector.build().identify_board(frame, board)
+
+        self.assertIsNone(identities[2])
+        self.assertIsNone(identities[3])
+
+    def test_joint_identification_recovers_the_hero_and_star(self):
+        result = _detector().identify(_frame(self.BOARD), slot_index=3)
+
+        self.assertIsNotNone(result)
+        self.assertEqual((result.hero, result.star), ("暴风", 3))
+
+    def test_board_scan_falls_back_for_slots_without_an_identity(self):
+        from wechat_helper.board_detector import BoardDetector, SlotState
+        from wechat_helper.hero_detector import HeroDetector
+
+        frame = _frame(self.BOARD)
+        board = BoardDetector.build().detect(frame)
+        identities = HeroDetector.build().identify_board(frame, board)
+
+        stars = _detector().detect_board(frame, board, identities)
+
+        self.assertIsNotNone(stars[2], msg="身份认不出的格子也应给出星级")
+        self.assertEqual(stars[2].star, 1)
+        self.assertEqual(stars[3].star, 3)
+
+    def test_fallback_never_runs_on_slots_without_a_hero(self):
+        """空格与未解锁格上没有英雄，联合判定只会得到噪声。"""
+        from wechat_helper.board_detector import BoardDetector, SlotState
+        from wechat_helper.hero_detector import HeroDetector
+
+        frame = _frame(self.BOARD)
+        board = BoardDetector.build().detect(frame)
+        identities = HeroDetector.build().identify_board(frame, board)
+
+        stars = _detector().detect_board(frame, board, identities)
+
+        for index, state in enumerate(board.slots):
+            if state is not SlotState.OCCUPIED:
+                with self.subTest(slot=index):
+                    self.assertIsNone(stars[index])
+
+
 class UnknownCombinationTests(unittest.TestCase):
     """素材没覆盖到的组合必须返回未知，而不是判成最像的那个。"""
 
@@ -142,19 +206,25 @@ class UnknownCombinationTests(unittest.TestCase):
 
 
 class BoardScanTests(unittest.TestCase):
-    def test_only_occupied_slots_with_a_known_hero_are_examined(self):
-        from wechat_helper.board_detector import BoardDetector
-        from wechat_helper.hero_detector import HeroDetector
+    def test_only_occupied_slots_are_examined(self):
+        """空格与未解锁格上没有英雄，扫描必须跳过——判据是格子状态，不是身份。
+
+        身份认不出并不代表格子里没英雄（见 :class:`IdentityFallbackTests`），
+        因此不能拿「身份为空」当作跳过的理由。
+        """
+        from wechat_helper.board_detector import BoardDetector, SlotState
 
         frame = _frame("英雄/棋盘+英雄/6个英雄_暴风_2星.png")
         board = BoardDetector.build().detect(frame)
+        from wechat_helper.hero_detector import HeroDetector
+
         identities = HeroDetector.build().identify_board(frame, board)
 
         stars = _detector().detect_board(frame, board, identities)
 
         self.assertEqual(len(stars), len(board.slots))
-        for index, identity in enumerate(identities):
-            if identity is None:
+        for index, state in enumerate(board.slots):
+            if state is not SlotState.OCCUPIED:
                 self.assertIsNone(stars[index], msg=f"格{index} 没有英雄，不该有星级")
 
     def test_recognised_stars_are_within_the_valid_range(self):

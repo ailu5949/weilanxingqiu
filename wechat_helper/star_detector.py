@@ -68,6 +68,7 @@ from PIL import Image
 from wechat_helper.board_detector import (
     CANDIDATE_SLOTS,
     BoardSnapshot,
+    SlotState,
     _slot_region,
     _sub_patch,
 )
@@ -123,6 +124,16 @@ class StarLevel:
     star: int
     score: float
     #: 与「最佳异星级模板」的分差，越大越可信。
+    margin: float
+
+
+@dataclass(frozen=True)
+class HeroStar:
+    """联合判定的结果：英雄身份与星级一起给出。"""
+
+    hero: str
+    star: int
+    score: float
     margin: float
 
 
@@ -274,16 +285,69 @@ class StarDetector:
 
         `identities` 取自 `HeroDetector.identify_board`，与 `board.slots` 等长。
         整盘偏移**只估一次**，全部格子共用。
+
+        **跳过与否只看格子状态，不看身份。** 身份认不出不代表格子里没英雄——
+        实测 `HeroDetector` 会在拥挤的格子上失手（4.png 格 2、格 3）。这类格子
+        改用 :meth:`identify` 联合判定兜底，而不是当作空格丢掉。
         """
         gray = _to_gray(frame)
         offset = self.estimate_offset(gray)
         if offset is None:
-            return tuple(None for _ in identities)
-        return tuple(
-            self._detect_gray(gray, index, identity.hero, offset)
-            if identity is not None
-            else None
-            for index, identity in enumerate(identities)
+            return tuple(None for _ in board.slots)
+
+        results: list[StarLevel | None] = []
+        for index, state in enumerate(board.slots):
+            if state is not SlotState.OCCUPIED:
+                results.append(None)
+                continue
+            identity = identities[index] if index < len(identities) else None
+            if identity is not None:
+                results.append(self._detect_gray(gray, index, identity.hero, offset))
+                continue
+            joint = self._identify_gray(gray, index, offset)
+            results.append(
+                StarLevel(star=joint.star, score=joint.score, margin=joint.margin)
+                if joint is not None
+                else None
+            )
+        return tuple(results)
+
+    def identify(self, frame: Image.Image, slot_index: int) -> HeroStar | None:
+        """不依赖 `HeroDetector`，直接从对齐后的格子图判出英雄与星级。
+
+        实测联合判定的留一法成绩与「先定身份再判星级」完全相同（判对 42、
+        判错 0、未知 5）——对齐后的格子图本身就足以确定身份。这里把它当作
+        **兜底**而非替换：`HeroDetector` 能认出来时沿用它的结论（候选范围更小、
+        更快），认不出来时才走这条路，把原本只能作废的格子救回来。
+        """
+        gray = _to_gray(frame)
+        offset = self.estimate_offset(gray)
+        if offset is None:
+            return None
+        return self._identify_gray(gray, slot_index, offset)
+
+    def _identify_gray(
+        self, gray: np.ndarray, slot_index: int, offset: tuple[int, int]
+    ) -> HeroStar | None:
+        patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE)
+        if patch is None:
+            return None
+
+        scored = sorted(
+            ((_similarity(patch, t.image), t) for t in self._templates),
+            key=lambda item: item[0],
+            reverse=True,
+        )
+        best_score, best = scored[0]
+        key = (best.hero, best.star)
+        rival = next(
+            (score for score, t in scored if (t.hero, t.star) != key), 0.0
+        )
+        margin = best_score - rival
+        if best_score < self._threshold or margin < self._min_margin:
+            return None
+        return HeroStar(
+            hero=best.hero, star=best.star, score=best_score, margin=margin
         )
 
     def _detect_gray(
