@@ -26,8 +26,8 @@
 只认强化会让程序在「攒够强化费」之前长时间空闲，白白浪费银币产出。
 """
 from collections import defaultdict
-from dataclasses import dataclass
-from typing import Sequence
+from dataclasses import dataclass, field
+from typing import Mapping, Sequence
 
 #: 英雄星级的默认上限。4 星是游戏里的终态，两个 4 星放在一起也不会合并。
 DEFAULT_MAX_STAR = 4
@@ -66,13 +66,74 @@ _MERGE_CONSUMES = 2
 DEFAULT_MIN_HEROES_ON_BOARD = 0
 
 
+@dataclass(frozen=True)
+class MergeRules:
+    """合成的全部可配置规则，一律来自 `config/runtime.json`。
+
+    刻意与「当前局面」（`slots`/`heroes_on_board`/`unlocked_slots`）分开：前者
+    是使用者的意图，后者是识别层看到的事实，混在一个参数表里会越堆越长，也
+    分不清哪个该由谁提供。
+
+    各项规则之间的优先级见 :func:`find_merge_pair`。
+    """
+
+    #: 按英雄「最高合到几星」，未列出的用 :data:`DEFAULT_MAX_STAR`。
+    max_star_by_hero: Mapping[str, int] = field(default_factory=dict)
+    #: 按英雄「在场最少保留几个」，未列出的用 `default_min_keep`。
+    min_keep_by_hero: Mapping[str, int] = field(default_factory=dict)
+    default_min_keep: int = DEFAULT_MIN_KEEP
+    #: 场上英雄总数低于此值一律不合成。0 表示不限制。
+    min_heroes_on_board: int = DEFAULT_MIN_HEROES_ON_BOARD
+    #: 按英雄「总星级上限」（该英雄各个体星级之和）。0 或未列出表示不限制。
+    max_total_star_by_hero: Mapping[str, int] = field(default_factory=dict)
+    #: 棋盘锁死时的强制合成顺序，排在前面的先合。未列出的英雄排在最后。
+    merge_priority: tuple[str, ...] = ()
+
+
+def _board_is_stuck(heroes_on_board: int | None, unlocked_slots: int | None) -> bool:
+    """判断是否陷入「坐满了但格子还没开满」的僵局。
+
+    格子要靠召唤解锁（每召唤 5 次随机开 1 格），而召唤需要空格。棋盘一旦
+    坐满，不合成就再也召唤不了，格子会永远停在当前数量。
+
+    12 格全开之后坐满**不算**僵局——没有更多格子可解锁，合不合成都一样。
+
+    两个数量都拿不到时返回 False：宁可不当僵局处理（走常规规则），也不要
+    凭猜测去绕过使用者设的各项限制。
+    """
+    if heroes_on_board is None or unlocked_slots is None:
+        return False
+    return unlocked_slots < BOARD_SLOT_COUNT and heroes_on_board >= unlocked_slots
+
+
+def _pick_pair(
+    pairs_by_kind: dict[tuple[str, int], list[int]],
+    priority: Sequence[str],
+) -> tuple[int, int] | None:
+    """按「英雄优先级 → 低星优先」挑一对。
+
+    优先级列表里没有的英雄排在所有列出者之后（用列表长度作为它们的序号），
+    这样列表里的英雄都凑不出对时仍会合别人——否则这条用来打破僵局的规则
+    自己就会僵住。
+    """
+    order = {hero: index for index, hero in enumerate(priority)}
+    ranked = [
+        (order.get(hero, len(order)), star, indexes[0], indexes[1])
+        for (hero, star), indexes in pairs_by_kind.items()
+        if len(indexes) >= 2
+    ]
+    if not ranked:
+        return None
+    _rank, _star, first, second = min(ranked)
+    return first, second
+
+
 def find_merge_pair(
     slots: Sequence[tuple[str, int | None] | None],
-    max_star_by_hero: dict[str, int] | None = None,
-    min_keep_by_hero: dict[str, int] | None = None,
-    default_min_keep: int = DEFAULT_MIN_KEEP,
-    min_heroes_on_board: int = DEFAULT_MIN_HEROES_ON_BOARD,
+    rules: MergeRules | None = None,
+    *,
     heroes_on_board: int | None = None,
+    unlocked_slots: int | None = None,
 ) -> tuple[int, int] | None:
     """在「每格是哪个英雄、几星」中找出一对可合成的格子下标。
 
@@ -87,58 +148,89 @@ def find_merge_pair(
 
     有多对可选时**先合低星**：低星合成便宜、能滚雪球，高星留着等更多同伴。
 
-    `max_star_by_hero` 按英雄单独设定「最高合到几星」，未列出的英雄用
-    :data:`DEFAULT_MAX_STAR`。设成 3 表示该英雄停在 3 星、不再往 4 星合。
-    这条规则的用处在于**合成结果是随机的**：两个 3 星安妮不一定合出 4 星
-    安妮，也可能合出 4 星的别的英雄；不想要 4 星的英雄与其赌一把，不如把
-    资源留给真正想堆的那个。上限设成 1 等于该英雄完全不参与合成。
+    `heroes_on_board` / `unlocked_slots` 供调用方传入**权威**的棋盘数量。棋盘
+    格子状态判定（locked/empty/occupied）比英雄身份识别可靠得多，认不出身份的
+    格子在 `slots` 里记为 ``None``，照着数会数少、白白挡下合成。`heroes_on_board`
+    不传则退化为数 `slots` 里非 ``None`` 的格子。
 
-    `min_keep_by_hero` 按英雄设定「在场最少保留几个」，未列出的用
-    `default_min_keep`（默认 :data:`DEFAULT_MIN_KEEP`，即 1）。同样因为合成
-    结果随机——想保证场上始终留得住 N 个某英雄，只能按最坏情况算：合成会
-    让它少 2 个而产出未必是它，因此要求 ``在场数量 - 2 >= N`` 才允许合。
-    设成 0 表示不必保留。
+    **规则优先级（自上而下短路）：**
 
-    `min_heroes_on_board` 是**整体**门槛：场上英雄总数低于它时一律不合成，
-    先把场面铺开再说。与 `min_keep_by_hero` 管的是两件事——那条防的是某个
-    英雄被合没了，这条防的是开局人少时合掉一对反而更弱。默认 0（不限制）。
+    1. **棋盘僵局 → 强制合成。** 坐满了、格子又没开满 12 时，`rules` 里的各项
+       限制全部让路，按 `merge_priority` 挑一对合掉。格子要靠召唤解锁而召唤
+       需要空格，此时不合成就再也召唤不了；而那些限制**恰恰可能把所有合成都
+       堵死**——使用者设它们时不会想到合起来会锁死棋盘。唯一仍然生效的是游戏
+       硬规则：4 星不可合成。
+    2. `min_heroes_on_board`：场上英雄总数低于它一律不合成，先把场面铺开。
+    3. 逐对筛选：`max_star_by_hero`（单个能到几星）、`min_keep_by_hero`
+       （某英雄别被合没了）、`max_total_star_by_hero`（某英雄总共占多少星）。
+    4. 剩下的候选里先合低星。
 
-    `heroes_on_board` 供调用方传入**权威**的场上英雄数。棋盘格子状态判定
-    （locked/empty/occupied）比英雄身份识别可靠得多，认不出身份的格子在
-    `slots` 里记为 ``None``，照着数会数少、白白挡下合成。不传则退化为数
-    `slots` 里非 ``None`` 的格子。
+    第 3 步三条规则的分工：`max_star_by_hero` 限制**单个**个体的高度，
+    `max_total_star_by_hero` 限制该英雄的**整体投入**（各个体星级之和，例如
+    3 个 3 星暴风加 1 个 1 星暴风就是 10 星），`min_keep_by_hero` 保证**数量**
+    下限。三者互不替代，都设 0 / 不列出即为不限制。
     """
-    caps = max_star_by_hero or {}
-    keeps = min_keep_by_hero or {}
+    rules = rules if rules is not None else MergeRules()
 
     # 在场数量按**英雄**统计，与星级无关——星级没认出来的格子也要算进去。
     on_board: dict[str, int] = defaultdict(int)
+    #: 每个英雄的总星级（各个体星级之和）。星级没认出来的个体只能按 0 计，
+    #: 方向上偏保守地**放行**合成——总星级被低估时不会误挡。
+    total_star: dict[str, int] = defaultdict(int)
     for slot in slots:
-        if slot is not None:
-            on_board[slot[0]] += 1
+        if slot is None:
+            continue
+        hero, star = slot
+        on_board[hero] += 1
+        if star is not None:
+            total_star[hero] += star
 
-    total = heroes_on_board if heroes_on_board is not None else sum(on_board.values())
-    if total < min_heroes_on_board:
-        return None
-
-    by_kind: dict[tuple[str, int], list[int]] = defaultdict(list)
+    # 所有星级已知、且未达游戏硬上限（4 星）的格子，按 (英雄, 星级) 归类。
+    # 这是「理论上可以合的对」，各项配置限制在此基础上再做筛除。
+    mergeable: dict[tuple[str, int], list[int]] = defaultdict(list)
     for index, slot in enumerate(slots):
         if slot is None:
             continue
         hero, star = slot
         if star is None:
             continue  # 只影响配对，上面的计数已经把它算进去了
+        if star >= DEFAULT_MAX_STAR:
+            continue  # 4 星不可合成——游戏硬规则，任何配置都绕不过去
+        mergeable[(hero, star)].append(index)
+
+    # 1. 棋盘僵局：各项配置限制全部让路。
+    if _board_is_stuck(
+        heroes_on_board if heroes_on_board is not None else sum(on_board.values()),
+        unlocked_slots,
+    ):
+        return _pick_pair(mergeable, rules.merge_priority)
+
+    # 2. 场面太薄就先别合。
+    total = heroes_on_board if heroes_on_board is not None else sum(on_board.values())
+    if total < rules.min_heroes_on_board:
+        return None
+
+    # 3. 逐对筛选各项配置限制。
+    allowed: dict[tuple[str, int], list[int]] = {}
+    for (hero, star), indexes in mergeable.items():
         # 合成会把星级 +1，因此「已经到达上限」就不能再合了。
-        if star >= caps.get(hero, DEFAULT_MAX_STAR):
+        if star >= rules.max_star_by_hero.get(hero, DEFAULT_MAX_STAR):
             continue
         # 合成会让该英雄少 2 个，且产出未必还是它——按最坏情况保证保留数量。
-        if on_board[hero] - _MERGE_CONSUMES < keeps.get(hero, default_min_keep):
+        if on_board[hero] - _MERGE_CONSUMES < rules.min_keep_by_hero.get(
+            hero, rules.default_min_keep
+        ):
             continue
-        by_kind[(hero, star)].append(index)
+        budget = rules.max_total_star_by_hero.get(hero, 0)
+        if budget and total_star[hero] >= budget:
+            continue
+        allowed[(hero, star)] = indexes
 
+    # 4. 剩下的先合低星。这里不看 merge_priority——它只服务于打破僵局；
+    #    常规局面下「先合低星」是更划算的通用策略。
     pairs = [
         (star, indexes[0], indexes[1])
-        for (_hero, star), indexes in by_kind.items()
+        for (_hero, star), indexes in allowed.items()
         if len(indexes) >= 2
     ]
     if not pairs:

@@ -393,7 +393,7 @@ class HeroStarCapWiringTests(unittest.TestCase):
         runner = AutomationRunner.build(RuntimeController())
 
         expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_max_star
-        self.assertEqual(runner._hero_max_star, expected)  # noqa: SLF001
+        self.assertEqual(runner._merge_rules.max_star_by_hero, expected)  # noqa: SLF001
 
 
 class HeroMinKeepWiringTests(unittest.TestCase):
@@ -446,7 +446,7 @@ class HeroMinKeepWiringTests(unittest.TestCase):
         runner = AutomationRunner.build(RuntimeController())
 
         expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_min_keep
-        self.assertEqual(runner._hero_min_keep, expected)  # noqa: SLF001
+        self.assertEqual(runner._merge_rules.min_keep_by_hero, expected)  # noqa: SLF001
 
 
 def _star(level: int):
@@ -558,7 +558,107 @@ class MinHeroesBeforeMergeWiringTests(unittest.TestCase):
         runner = AutomationRunner.build(RuntimeController())
 
         expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).min_heroes_before_merge
-        self.assertEqual(runner._min_heroes_before_merge, expected)  # noqa: SLF001
+        self.assertEqual(runner._merge_rules.min_heroes_on_board, expected)  # noqa: SLF001
+
+
+class ForcedMergeWiringTests(unittest.TestCase):
+    """棋盘僵局的强制合成必须真的接通——它依赖 `unlocked_slots` 才判得出来。
+
+    只传 `heroes_on_board` 而漏传 `unlocked_slots` 的话，僵局永远检测不到，
+    这条规则等于不存在，而策略层的单测照样全绿。
+    """
+
+    def _runner(self, **overrides):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        kwargs = dict(
+            hero_max_star={"安妮": 3},
+            hero_min_keep={"安妮": 1},
+            min_heroes_before_merge=6,
+            hero_merge_priority=("雪姬", "安妮"),
+        )
+        kwargs.update(overrides)
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            **kwargs,
+        )
+
+    def test_deadlocked_board_merges_despite_every_limit(self):
+        """七格坐满、只开了 7 格：星级上限、保留数量、总数门槛全部让路。"""
+        runner = self._runner()
+        slots = [("安妮", 3), ("安妮", 3)] + [("雪姬", 4)] * 5
+
+        pair = runner._merge_pair_from_slots(  # noqa: SLF001
+            slots, heroes_on_board=7, unlocked_slots=7
+        )
+
+        self.assertEqual(pair, (0, 1))
+
+    def test_same_board_with_room_left_respects_the_limits(self):
+        runner = self._runner()
+        slots = [("安妮", 3), ("安妮", 3)] + [("雪姬", 4)] * 5
+
+        pair = runner._merge_pair_from_slots(  # noqa: SLF001
+            slots, heroes_on_board=7, unlocked_slots=9
+        )
+
+        self.assertIsNone(pair, msg="还有两格空着，不是僵局，上限照常生效")
+
+    def test_priority_order_is_wired(self):
+        runner = self._runner()
+        slots = [("安妮", 1), ("安妮", 1), ("雪姬", 2), ("雪姬", 2)] + [("河豚", 4)] * 3
+
+        pair = runner._merge_pair_from_slots(  # noqa: SLF001
+            slots, heroes_on_board=7, unlocked_slots=7
+        )
+
+        self.assertEqual(pair, (2, 3), msg="雪姬排在安妮之前，即便安妮星级更低")
+
+    def test_find_merge_pair_passes_the_unlocked_count(self):
+        """整条链路：`_find_merge_pair` 必须把 unlocked_count 也传下去。"""
+        from wechat_helper.hero_detector import HeroIdentity
+
+        runner = self._runner()
+        runner._hero_detector = _StubHeroDetector(  # noqa: SLF001
+            [HeroIdentity(hero="安妮", score=0.9)] * 2
+            + [HeroIdentity(hero="雪姬", score=0.9)] * 5
+        )
+        runner._star_detector = _StubStarDetector(  # noqa: SLF001
+            [_star(3), _star(3)] + [_star(4)] * 5
+        )
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=7))  # noqa: SLF001
+
+        self.assertEqual(
+            pair, (0, 1), msg="棋盘坐满且未开满 12，应强制合成——说明 unlocked 传到了"
+        )
+
+    def test_build_reads_the_priority_from_the_real_config(self):
+        from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
+
+        runner = AutomationRunner.build(RuntimeController())
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertEqual(runner._merge_rules.merge_priority, config.hero_merge_priority)  # noqa: SLF001
+        self.assertEqual(
+            runner._merge_rules.max_total_star_by_hero,  # noqa: SLF001
+            config.hero_max_total_star,
+        )
 
 
 class UnknownStarKeepsIdentityTests(unittest.TestCase):

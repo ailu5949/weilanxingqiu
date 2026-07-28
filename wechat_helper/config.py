@@ -161,6 +161,19 @@ class RuntimeConfig:
     #: 「开局场面还很薄的时候急着合成」——合成会让场上少一个英雄，人少时
     #: 合掉一对，总输出反而更弱。
     min_heroes_before_merge: int
+    #: 按英雄「总星级上限」——该英雄各个体星级之和。0 或未列出表示不限制。
+    #:
+    #: 例：场上 3 个 3 星暴风 + 1 个 1 星暴风 = 10 星；配置暴风 10 星后，
+    #: 只要当前总星级 ≥ 10 就不再合成暴风（别的英雄合出来的暴风也一并保留）。
+    #: 与 `hero_max_star` 分工不同：那条限制**单个**能到几星，这条限制该英雄的
+    #: **整体投入**，可以「允许 4 星，但总共只占 10 星的份额」。
+    hero_max_total_star: dict[str, int]
+    #: 棋盘锁死时的强制合成顺序，排在前面的先合；未列出的英雄排在最后。
+    #:
+    #: 只在「棋盘坐满且格子没开满 12」时生效——那时不合成就再也召唤不了，
+    #: 而上面各项限制恰恰可能把所有合成都堵死，必须有一条能压过它们的规则。
+    #: 常规局面不看这个顺序，走「先合低星」。
+    hero_merge_priority: tuple[str, ...]
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -212,6 +225,8 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "hero_max_star",
     "hero_min_keep",
     "min_heroes_before_merge",
+    "hero_max_total_star",
+    "hero_merge_priority",
 )
 
 
@@ -312,6 +327,35 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
         raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
 
+    hero_max_total_star = data["hero_max_total_star"]
+    if not isinstance(hero_max_total_star, dict):
+        raise ConfigError("运行时配置中的 hero_max_total_star 必须是「英雄名: 总星级」的对象")
+    # 上界取「12 格全放 4 星」：再高的上限永远够不着，等于不限制，多半是写错了。
+    max_conceivable_total = BOARD_SLOT_COUNT * DEFAULT_MAX_STAR
+    for hero, total in hero_max_total_star.items():
+        if not isinstance(hero, str) or not hero.strip():
+            raise ConfigError("运行时配置中的 hero_max_total_star 存在空的英雄名")
+        if (
+            not isinstance(total, int)
+            or isinstance(total, bool)
+            or not (0 <= total <= max_conceivable_total)
+        ):
+            raise ConfigError(
+                f"运行时配置中的 hero_max_total_star[{hero}]={total!r} 必须是 "
+                f"0~{max_conceivable_total} 的整数（0 表示不限制）"
+            )
+
+    hero_merge_priority = data["hero_merge_priority"]
+    if not isinstance(hero_merge_priority, list) or not all(
+        isinstance(item, str) and item.strip() for item in hero_merge_priority
+    ):
+        raise ConfigError("运行时配置中的 hero_merge_priority 必须是英雄名字符串数组")
+    if len(set(hero_merge_priority)) != len(hero_merge_priority):
+        raise ConfigError(
+            "运行时配置中的 hero_merge_priority 存在重复的英雄名——"
+            "重复项永远轮不到，多半是漏删了"
+        )
+
     min_heroes_before_merge = data["min_heroes_before_merge"]
     if (
         not isinstance(min_heroes_before_merge, int)
@@ -396,6 +440,8 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         hero_max_star=dict(hero_max_star),
         hero_min_keep=dict(hero_min_keep),
         min_heroes_before_merge=min_heroes_before_merge,
+        hero_max_total_star=dict(hero_max_total_star),
+        hero_merge_priority=tuple(hero_merge_priority),
         **delay_bounds,
         **seconds_fields,
     )

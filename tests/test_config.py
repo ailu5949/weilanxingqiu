@@ -723,6 +723,83 @@ class MinHeroesBeforeMergeConfigTests(unittest.TestCase):
             _load_payload(payload)
 
 
+class HeroMaxTotalStarConfigTests(unittest.TestCase):
+    """英雄总星级上限：该英雄各个体星级之和到顶就不再合它。
+
+    场上 3 个 3 星暴风 + 1 个 1 星暴风 = 10 星。配置 10 星时不再合暴风。
+    与 `hero_max_star` 分工不同：那条限制单个能到几星，这条限制整体投入。
+    0 表示不限制。
+    """
+
+    def test_real_config_has_the_key(self):
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertIsInstance(config.hero_max_total_star, dict)
+
+    def test_reads_per_hero_budgets(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_total_star"] = {"暴风": 10}
+
+        self.assertEqual(_load_payload(payload).hero_max_total_star, {"暴风": 10})
+
+    def test_zero_is_allowed_and_means_no_budget(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_total_star"] = {"暴风": 0}
+
+        self.assertEqual(_load_payload(payload).hero_max_total_star, {"暴风": 0})
+
+    def test_negative_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_total_star"] = {"暴风": -1}
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_beyond_a_full_board_of_four_stars_is_rejected(self):
+        """12 格全放 4 星也只有 48 星，超过它的上限永远够不着，多半写错了。"""
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_total_star"] = {"暴风": 49}
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+
+class HeroMergePriorityConfigTests(unittest.TestCase):
+    """棋盘锁死时的强制合成顺序。"""
+
+    def test_real_config_has_the_key(self):
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertIsInstance(config.hero_merge_priority, tuple)
+
+    def test_reads_the_order(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_merge_priority"] = ["雪姬", "安妮"]
+
+        self.assertEqual(_load_payload(payload).hero_merge_priority, ("雪姬", "安妮"))
+
+    def test_empty_list_is_allowed(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_merge_priority"] = []
+
+        self.assertEqual(_load_payload(payload).hero_merge_priority, ())
+
+    def test_duplicate_hero_is_rejected(self):
+        """同一个英雄写两遍，第二次永远不会生效——多半是漏删了。"""
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_merge_priority"] = ["雪姬", "雪姬"]
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_non_string_entry_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_merge_priority"] = ["雪姬", 3]
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+
 class PostActionDelayRangeTests(unittest.TestCase):
     """点击后的等待改成一个区间，每次在区间内随机取值。
 

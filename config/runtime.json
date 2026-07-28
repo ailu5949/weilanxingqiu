@@ -34,5 +34,17 @@
     "河豚": 1,
     "雪姬": 1
   },
-  "min_heroes_before_merge": 6
+  "min_heroes_before_merge": 6,
+  "hero_max_total_star": {
+    "安妮": 0,
+    "暴风": 0,
+    "河豚": 0,
+    "雪姬": 0
+  },
+  "hero_merge_priority": [
+    "雪姬",
+    "暴风",
+    "安妮",
+    "河豚"
+  ]
 }

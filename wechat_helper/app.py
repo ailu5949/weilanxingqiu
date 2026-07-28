@@ -90,6 +90,8 @@ def preflight_check() -> dict:
     report["hero_max_star"] = dict(config.hero_max_star)
     report["hero_min_keep"] = dict(config.hero_min_keep)
     report["min_heroes_before_merge"] = config.min_heroes_before_merge
+    report["hero_max_total_star"] = dict(config.hero_max_total_star)
+    report["hero_merge_priority"] = tuple(config.hero_merge_priority)
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
@@ -305,6 +307,18 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "合成前场上英雄数下限："
         + (f"{floor} 个　← 少于这个数一律不合成，先把场面铺开" if floor else "不限制")
+    )
+    budgets = {h: v for h, v in report["hero_max_total_star"].items() if v}
+    print(
+        "英雄总星级上限："
+        + ("、".join(f"{h}={v}星" for h, v in sorted(budgets.items())) if budgets else "全部不限制")
+        + "　← 该英雄各个体星级之和，到顶就不再合它"
+    )
+    order = report["hero_merge_priority"]
+    print(
+        "棋盘锁死时的合成顺序："
+        + (" > ".join(order) if order else "未指定（按先合低星）")
+        + "　← 仅在坐满且格子未开满 12 时生效，此时上面各项限制全部让路"
     )
     low, high = report["post_action_delay_range_ms"]
     print(

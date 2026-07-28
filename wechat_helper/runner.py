@@ -35,7 +35,7 @@ from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
-from wechat_helper.policy.battle_policy import BattleSnapshot, find_merge_pair
+from wechat_helper.policy.battle_policy import BattleSnapshot, MergeRules, find_merge_pair
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
@@ -108,6 +108,8 @@ class AutomationRunner:
         hero_max_star: dict[str, int] | None = None,
         hero_min_keep: dict[str, int] | None = None,
         min_heroes_before_merge: int = 0,
+        hero_max_total_star: dict[str, int] | None = None,
+        hero_merge_priority: tuple[str, ...] = (),
     ) -> None:
         self._controller = controller
         self._tracker = tracker
@@ -117,12 +119,16 @@ class AutomationRunner:
         self._resource_detector = resource_detector
         self._hero_detector = hero_detector
         self._star_detector = star_detector
-        #: 按英雄的星级上限，直接透传给合成决策。空字典表示全部用默认上限。
-        self._hero_max_star = dict(hero_max_star or {})
-        #: 按英雄的在场保留数量，同样透传给合成决策。
-        self._hero_min_keep = dict(hero_min_keep or {})
-        #: 场上英雄总数门槛，低于它一律不合成。
-        self._min_heroes_before_merge = min_heroes_before_merge
+        #: 合成的全部配置规则，一次组装好透传给纯逻辑。
+        #: 装配成一个对象而不是散着传，是因为这些都来自配置、性质相同，
+        #: 而「当前局面」（在场几个、开了几格）来自识别层，两类不该混在一起。
+        self._merge_rules = MergeRules(
+            max_star_by_hero=dict(hero_max_star or {}),
+            min_keep_by_hero=dict(hero_min_keep or {}),
+            min_heroes_on_board=min_heroes_before_merge,
+            max_total_star_by_hero=dict(hero_max_total_star or {}),
+            merge_priority=tuple(hero_merge_priority),
+        )
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -263,6 +269,8 @@ class AutomationRunner:
             hero_max_star=config.hero_max_star,
             hero_min_keep=config.hero_min_keep,
             min_heroes_before_merge=config.min_heroes_before_merge,
+            hero_max_total_star=config.hero_max_total_star,
+            hero_merge_priority=config.hero_merge_priority,
         )
         # slot_point 与点击坐标必须同源：让 holder 跟着 runner 学到的实际尺寸走。
         original_sync = runner.sync_client_size
@@ -439,8 +447,11 @@ class AutomationRunner:
         # 场上英雄总数取自**棋盘格子状态**而非身份识别：格子状态判定实测
         # 60/60，身份识别则会漏；照身份数会数少，把合成白白挡下来。
         occupied = getattr(board, "occupied_count", None)
+        unlocked = getattr(board, "unlocked_count", None)
         return self._merge_pair_from_slots(
-            self._board_slots(frame, board), heroes_on_board=occupied
+            self._board_slots(frame, board),
+            heroes_on_board=occupied,
+            unlocked_slots=unlocked,
         )
 
     def _board_slots(self, frame: Image.Image, board) -> list[tuple[str, int | None] | None]:
@@ -474,6 +485,7 @@ class AutomationRunner:
         self,
         slots: list[tuple[str, int | None] | None],
         heroes_on_board: int | None = None,
+        unlocked_slots: int | None = None,
     ) -> tuple[int, int] | None:
         """把识别结果交给纯逻辑，**带上按英雄的星级上限与保留数量**。
 
@@ -484,10 +496,9 @@ class AutomationRunner:
         """
         return find_merge_pair(
             slots,
-            max_star_by_hero=self._hero_max_star,
-            min_keep_by_hero=self._hero_min_keep,
-            min_heroes_on_board=self._min_heroes_before_merge,
+            self._merge_rules,
             heroes_on_board=heroes_on_board,
+            unlocked_slots=unlocked_slots,
         )
 
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
