@@ -134,6 +134,7 @@ class AutomationRunner:
         from wechat_helper.actions import resolve_forbidden_actions
         from wechat_helper.team_workflow import (
             ACTION_BULK_INVITE,
+            ACTION_CLOSE_INVITE_DIALOG,
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
@@ -165,6 +166,7 @@ class AutomationRunner:
             ACTION_OPEN_INVITE_LIST,
             ACTION_PUBLISH_RECRUIT,
             ACTION_BULK_INVITE,
+            ACTION_CLOSE_INVITE_DIALOG,
             ACTION_START_BATTLE,
             ACTION_CLOSE_CHEST,
             ACTION_RETURN_TO_LOBBY,

@@ -32,7 +32,9 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
 from wechat_helper.team_workflow import (
+    ACTION_CLOSE_INVITE_DIALOG,
     ACTION_MERGE,
+    ACTION_OPEN_INVITE_LIST,
     ACTION_OPEN_UPGRADE,
     ACTION_SUMMON,
     TeamWorkflowEngine,
@@ -296,6 +298,72 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(engine.session.summon_count, 0)
 
 
+class InviteRoundTests(unittest.TestCase):
+    """发出邀请后必须**关掉弹窗**再等队友，等不到就整轮重来。
+
+    这条流程缺陷由用户在实机跑通后指出：邀请弹窗会盖住组队大厅，不关掉根本
+    看不见队友有没有进来——引擎会一直停在 `INVITE_DIALOG`，等到超时就暂停，
+    等于每次凑不齐人都要人工干预。
+
+    正确的一轮是：打开邀请 → 发布招募 → 一键邀请 → **关闭弹窗** → 在大厅
+    等队友 → 没人来就重开弹窗再邀请一轮。
+    """
+
+    def test_closes_the_dialog_after_both_invites(self):
+        engine, _, _ = _build_engine()
+        _publish_and_bulk_invite(engine)
+
+        intent = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertIsNotNone(intent, msg="发完邀请必须关掉弹窗，否则看不见队友")
+        self.assertEqual(intent.action, ACTION_CLOSE_INVITE_DIALOG)
+
+    def test_waits_in_the_lobby_without_reopening_the_dialog(self):
+        """回到大厅后先等队友，不能立刻又把邀请弹窗打开。"""
+        engine, controller, clock = _build_engine(invite_timeout_seconds=45.0)
+        _publish_and_bulk_invite(engine)
+
+        clock.advance(10.0)
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNone(intent)
+        self.assertIs(controller.state, RuntimeState.RUNNING, msg="等人不是异常")
+
+    def test_starts_a_new_invite_round_after_the_wait_expires(self):
+        """等不到人就整轮重来，而不是暂停等人工。"""
+        engine, controller, clock = _build_engine(invite_timeout_seconds=45.0)
+        _publish_and_bulk_invite(engine)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)  # 开始计时
+
+        clock.advance(45.1)
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+        self.assertIs(controller.state, RuntimeState.RUNNING, msg="重试不该暂停")
+        self.assertFalse(engine.session.recruit_published, msg="新一轮要能重新招募")
+        self.assertFalse(engine.session.bulk_invited)
+
+    def test_a_fresh_lobby_opens_the_invite_dialog_immediately(self):
+        """还没邀请过时不必等待，直接开邀请。"""
+        engine, _, _ = _build_engine()
+
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+    def test_a_teammate_joining_ends_the_waiting(self):
+        """队友进来后页面变成 TEAM_READY，等待自然结束，不该再邀请。"""
+        engine, _, clock = _build_engine(invite_timeout_seconds=45.0)
+        _publish_and_bulk_invite(engine)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        clock.advance(10.0)
+        engine.step("TEAM_READY", confidence=0.95, lobby=None)
+
+        self.assertTrue(engine.session.recruit_published, msg="不该被重置")
+
+
 class UnknownStateGraceTests(unittest.TestCase):
     """未知页面先等一会儿再暂停——页面切换本来就会经过未知画面。
 
@@ -445,11 +513,12 @@ class InviteDialogIdempotencyTests(unittest.TestCase):
         engine.notify_result(first, ActionOutcome.EXECUTED)
         second = engine.step("INVITE_DIALOG", confidence=0.95)
         engine.notify_result(second, ActionOutcome.EXECUTED)
-        third = engine.step("INVITE_DIALOG", confidence=0.95)  # 两个动作都已完成，进入等待
+        third = engine.step("INVITE_DIALOG", confidence=0.95)  # 两个动作都已完成
 
         self.assertEqual(first.action, "发布招募")
         self.assertEqual(second.action, "一键邀请")
-        self.assertIsNone(third)
+        # 发完邀请要关掉弹窗——弹窗盖住大厅就看不见队友有没有进来。
+        self.assertEqual(third.action, ACTION_CLOSE_INVITE_DIALOG)
         self.assertTrue(engine.session.recruit_published)
         self.assertTrue(engine.session.bulk_invited)
 
@@ -460,9 +529,10 @@ class InviteDialogIdempotencyTests(unittest.TestCase):
         second = engine.step("INVITE_DIALOG", confidence=0.95)
         engine.notify_result(second, ActionOutcome.EXECUTED)
 
+        # 停在弹窗上时反复产生的应当只有「关闭」，绝不重复招募或邀请。
         for _ in range(5):
             intent = engine.step("INVITE_DIALOG", confidence=0.95)
-            self.assertIsNone(intent)
+            self.assertEqual(intent.action, ACTION_CLOSE_INVITE_DIALOG)
 
 
 class ActionResultConfirmationTests(unittest.TestCase):
@@ -687,26 +757,35 @@ class BossChestTests(unittest.TestCase):
 
 
 class InviteTimeoutTests(unittest.TestCase):
-    def test_invite_timeout_pauses_controller_and_records_reason(self):
+    """等队友超时后**重来一轮**，而不是暂停。
+
+    旧行为是超时即 `pause_invite_timeout`，交由人工处理。实机跑下来这是错的：
+    凑不齐队友是常态，暂停意味着每次都要人来按 F8，自动化断在这里。重来的
+    代价只是再点几下——招募和邀请都不消耗任何东西，真正花挑战票的是后面的
+    「挑战」，那一步另有票券保护。等待发生在**大厅**而不是弹窗里，见
+    :class:`InviteRoundTests`。
+    """
+
+    def test_waiting_happens_in_the_lobby_and_retries_instead_of_pausing(self):
         engine, controller, clock = _build_engine(invite_timeout_seconds=10.0)
         _publish_and_bulk_invite(engine)
-        engine.step("INVITE_DIALOG", confidence=0.95)  # 开始等待
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)  # 关掉弹窗后开始等
 
         clock.advance(10.5)
-        intent = engine.step("INVITE_DIALOG", confidence=0.95)
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
 
-        self.assertIsNone(intent)
-        self.assertEqual(controller.state, RuntimeState.PAUSED)
-        self.assertEqual(controller.last_action, "pause_invite_timeout")
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+        self.assertEqual(controller.state, RuntimeState.RUNNING)
 
-    def test_waiting_within_timeout_does_not_pause(self):
+    def test_waiting_within_timeout_does_not_act(self):
         engine, controller, clock = _build_engine(invite_timeout_seconds=10.0)
         _publish_and_bulk_invite(engine)
-        engine.step("INVITE_DIALOG", confidence=0.95)  # 开始等待
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
 
         clock.advance(5.0)
-        engine.step("INVITE_DIALOG", confidence=0.95)
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
 
+        self.assertIsNone(intent)
         self.assertEqual(controller.state, RuntimeState.RUNNING)
 
 

@@ -74,6 +74,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable
+import logging
 import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
@@ -87,6 +88,8 @@ from wechat_helper.policy.team_policy import (
     decide_challenge,
 )
 from wechat_helper.runtime import RuntimeController
+
+logger = logging.getLogger(__name__)
 
 #: 首页状态下点击底部导航「领地」回到主城——误操作后的兜底恢复动作。
 #: 注意：领地页（MAIN_CITY）的同一格显示的是「返回」，点下去会退回首页，
@@ -103,6 +106,11 @@ ACTION_OPEN_INVITE_LIST = "组队邀请入口"
 ACTION_PUBLISH_RECRUIT = "发布招募"
 #: 邀请列表弹窗中点击"一键邀请"按钮。
 ACTION_BULK_INVITE = "一键邀请"
+#: 发完邀请后关掉邀请弹窗（右上角 ✕）。
+#:
+#: **必须关**：弹窗会盖住组队大厅，不关掉就看不见队友有没有进来——引擎会
+#: 一直停在 `INVITE_DIALOG`，永远等不到 `TEAM_READY`。
+ACTION_CLOSE_INVITE_DIALOG = "邀请弹窗关闭"
 #: 队友已加入、票券充足后点击底部"挑战"按钮发起战斗。
 ACTION_START_BATTLE = "挑战按钮"
 #: Boss 宝箱页点击宝箱区域外的空白处关闭——游戏自身的提示就是「点击空白处关闭」。
@@ -239,6 +247,8 @@ class TeamWorkflowEngine:
         self._state_version = 0
         self._waiting_since: float | None = None
         self._invite_timed_out = False
+        #: 已经重来过多少轮邀请，仅用于日志。
+        self._invite_rounds = 0
         #: 宝箱页上一次「进入或尝试关闭」的时刻，用于按间隔重试。
         self._chest_attempt_at: float | None = None
         #: 连续处于未知页面的起始时刻，用于宽限期判定。
@@ -273,6 +283,7 @@ class TeamWorkflowEngine:
         self.session.reset()
         self._waiting_since = None
         self._invite_timed_out = False
+        self._invite_rounds = 0
 
     def step(
         self,
@@ -370,7 +381,7 @@ class TeamWorkflowEngine:
         if state == "COOP_IDLE":
             return self._make_intent(ACTION_START_CHALLENGE, state, confidence)
         if state == "TEAM_LOBBY_EMPTY":
-            return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
+            return self._decide_team_lobby(state, confidence)
         if state == "INVITE_DIALOG":
             return self._decide_invite_dialog(state, confidence)
         if state == "TEAM_READY":
@@ -412,26 +423,51 @@ class TeamWorkflowEngine:
             self.session.summon_count += 1
 
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
+        """邀请弹窗：发布招募 → 一键邀请 → **关掉弹窗**。
+
+        关弹窗这一步不能省：弹窗盖住组队大厅，不关就看不见队友有没有进来，
+        引擎会一直停在本状态，永远等不到 `TEAM_READY`。
+        """
         if not self.session.recruit_published:
             return self._make_intent(ACTION_PUBLISH_RECRUIT, state, confidence)
 
         if not self.session.bulk_invited:
             return self._make_intent(ACTION_BULK_INVITE, state, confidence)
 
-        # 两个邀请动作均已完成：进入等待队友阶段，超时则暂停并记录。
+        return self._make_intent(ACTION_CLOSE_INVITE_DIALOG, state, confidence)
+
+    def _decide_team_lobby(self, state: str, confidence: float) -> ActionIntent | None:
+        """空组队大厅：没邀请过就开邀请；已邀请过就等队友，等不到再来一轮。
+
+        **等不到人是重来而不是暂停。** 凑不齐队友是常态，暂停意味着每次都要
+        人工干预，自动化就断在这里了。重来的代价只是再点几下，没有副作用——
+        招募与邀请都不消耗任何东西（真正消耗挑战票的是 `TEAM_READY` 里的
+        「挑战」，那一步另有票券保护）。
+        """
+        invited = self.session.recruit_published and self.session.bulk_invited
+        if not invited:
+            self._waiting_since = None
+            return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
+
         now = self._clock()
         if self._waiting_since is None:
             self._waiting_since = now
             return None
 
-        if self._invite_timed_out:
+        if now - self._waiting_since < self._invite_timeout_seconds:
             return None
 
-        elapsed = now - self._waiting_since
-        if elapsed >= self._invite_timeout_seconds:
-            self._invite_timed_out = True
-            self._controller.pause("pause_invite_timeout")
-        return None
+        # 等够了还没人来：清掉幂等标记，下一帧会重新打开邀请弹窗走一整轮。
+        self._invite_rounds += 1
+        self.session.recruit_published = False
+        self.session.bulk_invited = False
+        self._waiting_since = None
+        logger.info(
+            "等待 %.0f 秒仍无队友加入，开始第 %d 轮邀请",
+            self._invite_timeout_seconds,
+            self._invite_rounds + 1,
+        )
+        return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
 
     def _decide_team_ready(
         self, state: str, confidence: float, lobby: TeamLobbySnapshot | None

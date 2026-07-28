@@ -14,7 +14,7 @@
   "dry_run": false,
   "team_mode": "captain_recruit",
   "claim_double_reward": false,
-  "invite_timeout_seconds": 30.0,
+  "invite_timeout_seconds": 45.0,
   "chest_retry_seconds": 2.0,
   "action_cooldown_seconds": 0.5,
   "normalize_window_size": false,
