@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 
+from wechat_helper.actions import ActionOutcome
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
 from wechat_helper.policy.skill_policy import load_skill_priorities
@@ -17,6 +18,10 @@ from wechat_helper.window import (
     find_window_by_title,
     focus_window,
 )
+
+
+#: 表示「确实发出了输入或通过了全部门控」的结果——只有这类才需要等界面稳定。
+_EXECUTED_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
 
 def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str, int]:
@@ -202,10 +207,17 @@ def run_resident() -> int:
                             runner.check_client_size(frame.size)
                             size_checked = True
                         try:
-                            runner.tick(frame, time.monotonic() * 1000.0)
+                            report = runner.tick(frame, time.monotonic() * 1000.0)
                         except Exception as exc:  # noqa: BLE001 - 工作线程绝不能崩
                             controller.pause("pause_tick_error")
                             logging.exception("处理画面时发生异常：%s", exc)
+                        else:
+                            if report.outcome in _EXECUTED_OUTCOMES:
+                                # 点击会让画面进入切换过程，立刻抓下一帧只会拍到
+                                # 中间态——既浪费一次识别，又容易把过场误判成未知
+                                # 页面。实测点完「开始挑战」0.49 秒后截图，拍到的
+                                # 还是加载中的画面。等界面稳定再看，与人的节奏一致。
+                                time.sleep(runtime_config.post_action_delay_ms / 1000.0)
             time.sleep(runtime_config.capture_interval_ms / 1000.0)
 
     thread = threading.Thread(target=worker, name="game-worker", daemon=True)

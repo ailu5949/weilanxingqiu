@@ -75,6 +75,7 @@ def _build_engine(
     claim_double_reward: bool = False,
     skill_priorities=None,
     slot_point=None,
+    unknown_grace_seconds: float = 0.0,
 ) -> tuple[TeamWorkflowEngine, RuntimeController, _FakeClock]:
     controller = controller or _running_controller()
     clock = clock or _FakeClock()
@@ -87,6 +88,7 @@ def _build_engine(
         claim_double_reward=claim_double_reward,
         skill_priorities=skill_priorities if skill_priorities is not None else _PRIORITIES,
         slot_point=slot_point,
+        unknown_grace_seconds=unknown_grace_seconds,
     )
     return engine, controller, clock
 
@@ -292,6 +294,59 @@ class BattleTests(unittest.TestCase):
         engine.notify_result(intent, ActionOutcome.REJECTED_COOLDOWN)
 
         self.assertEqual(engine.session.summon_count, 0)
+
+
+class UnknownStateGraceTests(unittest.TestCase):
+    """未知页面先等一会儿再暂停——页面切换本来就会经过未知画面。
+
+    实机首次真点跑通后立刻撞上这一条：点完「开始挑战」进入加载页，该页面没有
+    签名，引擎当帧就暂停了，自动化到此为止。
+
+    「宁可暂停不盲点」的本意是**绝不在看不懂的画面上点击**，这一点没变——
+    宽限期内照样什么都不做。但把「不点击」升级成「停掉整个流程」是过度反应：
+    加载页、过场动画、弹窗淡入都会短暂地认不出来，每次都要人工按 F8 恢复，
+    等于没有自动化。
+
+    超时仍然暂停：长时间认不出说明确实遇到了没预料到的画面，那才是需要人的。
+    """
+
+    def test_a_brief_unknown_page_does_not_pause(self):
+        engine, controller, clock = _build_engine(unknown_grace_seconds=8.0)
+
+        intent = engine.step(UNKNOWN_STATE, confidence=0.0)
+
+        self.assertIsNone(intent, msg="未知页面绝不产生动作")
+        self.assertIs(controller.state, RuntimeState.RUNNING, msg="短暂未知不该停掉流程")
+
+    def test_pauses_once_the_grace_period_expires(self):
+        engine, controller, clock = _build_engine(unknown_grace_seconds=8.0)
+        engine.step(UNKNOWN_STATE, confidence=0.0)
+
+        clock.advance(8.1)
+        engine.step(UNKNOWN_STATE, confidence=0.0)
+
+        self.assertIs(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_unknown_state")
+
+    def test_recovering_to_a_known_page_clears_the_timer(self):
+        """加载完成后回到可识别页面，宽限计时必须重来，否则会误判为长期未知。"""
+        engine, controller, clock = _build_engine(unknown_grace_seconds=8.0)
+        engine.step(UNKNOWN_STATE, confidence=0.0)
+        clock.advance(7.0)
+
+        engine.step("MAIN_CITY", confidence=0.95)
+        clock.advance(7.0)
+        engine.step(UNKNOWN_STATE, confidence=0.0)
+
+        self.assertIs(controller.state, RuntimeState.RUNNING, msg="计时应从头算")
+
+    def test_zero_grace_pauses_immediately(self):
+        """宽限期设为 0 时恢复旧行为——用于排查时立刻停下看现场。"""
+        engine, controller, _ = _build_engine(unknown_grace_seconds=0.0)
+
+        engine.step(UNKNOWN_STATE, confidence=0.0)
+
+        self.assertIs(controller.state, RuntimeState.PAUSED)
 
 
 class TeamModeTests(unittest.TestCase):

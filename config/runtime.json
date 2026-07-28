@@ -18,5 +18,7 @@
   "chest_retry_seconds": 2.0,
   "action_cooldown_seconds": 0.5,
   "normalize_window_size": false,
-  "focus_game_window": true
+  "focus_game_window": true,
+  "unknown_grace_seconds": 8.0,
+  "post_action_delay_ms": 500
 }

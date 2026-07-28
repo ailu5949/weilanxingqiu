@@ -576,24 +576,18 @@ class ActionLogTests(unittest.TestCase):
 class BuildFactoryTests(unittest.TestCase):
     def test_build_reads_dry_run_and_window_title_from_runtime_config(self):
         controller = _running_controller()
-        runtime_config = RuntimeConfig(
+        # 从真实配置派生，只改本用例关心的字段——手抄一份字段清单已经三次
+        # 因新增配置项而让无关用例失败，报的还是「缺少必填字段」。
+        import dataclasses
+
+        from wechat_helper.config import load_runtime_config
+
+        runtime_config = dataclasses.replace(
+            load_runtime_config(),
             window_title="永远的蔚蓝星球",
-            client_size=(598, 1062),
-            start_hotkey="F8",
-            stop_hotkey="F9",
-            capture_interval_ms=150,
-            min_state_confidence=0.88,
-            cache_dir=Path("cache"),
-            save_error_screenshots=True,
-            max_error_screenshots=10,
             dry_run=True,
-            team_mode=TeamMode.CAPTAIN_RECRUIT,
-            claim_double_reward=False,
-            invite_timeout_seconds=30.0,
-            chest_retry_seconds=2.0,
-            action_cooldown_seconds=0.5,
-            normalize_window_size=False,
-            focus_game_window=False,
+            max_error_screenshots=10,
+            min_state_confidence=0.88,
         )
         window = _FakeWindow()
         clicker = _FakeClicker()

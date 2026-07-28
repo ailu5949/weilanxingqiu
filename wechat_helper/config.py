@@ -113,6 +113,18 @@ class RuntimeConfig:
     #: 切换可能被系统拒绝（Windows 不允许后台进程随意抢焦点），届时会如实
     #: 告警并提示手动点击，而不是假装已经切好。
     focus_game_window: bool
+    #: 页面认不出时，等待多久才暂停（秒）。
+    #:
+    #: 页面切换必然经过认不出的画面——加载页、过场动画、弹窗淡入。宽限期内
+    #: **照样不产生任何动作**（看不懂的画面上永远不点），只是不停掉流程。
+    #: 实测点完「开始挑战」后 0.49 秒截图，拍到的还是加载中的画面，当帧暂停
+    #: 就等于每换一次页都要人工按 F8 恢复。置 0 恢复「立刻暂停」的旧行为。
+    unknown_grace_seconds: float
+    #: 成功执行一个动作后等待多久再抓下一帧（毫秒）。
+    #:
+    #: 点击会让画面进入切换过程，立刻截图只会拍到中间态——既浪费一次识别，
+    #: 又容易把过场误判成未知页面。等界面稳定下来再看，和人的操作节奏一致。
+    post_action_delay_ms: int
 
 
 @dataclass(frozen=True)
@@ -151,6 +163,8 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "action_cooldown_seconds",
     "normalize_window_size",
     "focus_game_window",
+    "unknown_grace_seconds",
+    "post_action_delay_ms",
 )
 
 
@@ -247,6 +261,14 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not isinstance(focus_game_window, bool):
         raise ConfigError("运行时配置中的 focus_game_window 必须是布尔值")
 
+    unknown_grace_seconds = data["unknown_grace_seconds"]
+    if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
+        raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
+
+    post_action_delay_ms = data["post_action_delay_ms"]
+    if not isinstance(post_action_delay_ms, int) or isinstance(post_action_delay_ms, bool) or post_action_delay_ms < 0:
+        raise ConfigError("运行时配置中的 post_action_delay_ms 必须是非负整数（毫秒）")
+
     seconds_fields = {}
     for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
         value = data[field_name]
@@ -278,6 +300,8 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         claim_double_reward=claim_double_reward,
         normalize_window_size=normalize_window_size,
         focus_game_window=focus_game_window,
+        unknown_grace_seconds=float(unknown_grace_seconds),
+        post_action_delay_ms=post_action_delay_ms,
         **seconds_fields,
     )
 

@@ -108,7 +108,11 @@ def _build_runner(
     resource_detector: _FakeDetector | None = None,
     clicks: list | None = None,
 ) -> AutomationRunner:
-    engine = TeamWorkflowEngine(controller=controller, min_confidence=0.88)
+    # 宽限期置 0：这些用例要的是「未知页面立刻暂停」这一确定行为，
+    # 宽限期本身另有专门用例覆盖（tests/test_team_workflow.py）。
+    engine = TeamWorkflowEngine(
+        controller=controller, min_confidence=0.88, unknown_grace_seconds=0.0
+    )
     executor = ActionExecutor(
         controller=controller,
         click_points={

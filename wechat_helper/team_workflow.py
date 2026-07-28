@@ -134,6 +134,14 @@ ACTION_SUMMON = "召唤按钮"
 #: 在下一个页面状态里决定。
 ACTION_OPEN_UPGRADE = "强化按钮"
 
+#: 未知页面的默认宽限时长（秒）。
+#:
+#: 页面切换必然经过认不出的画面——加载页、过场动画、弹窗淡入。当帧就暂停
+#: 等于每换一次页都要人工恢复，自动化无从谈起。宽限期内**照样不产生任何
+#: 动作**，只是不停掉流程；超时才暂停，因为长时间认不出说明确实撞上了没
+#: 预料到的画面。取 8 秒：实测加载页停留 1~3 秒，留足余量。
+DEFAULT_UNKNOWN_GRACE_SECONDS = 8.0
+
 #: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
 #: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
 DEFAULT_INVITE_TIMEOUT_SECONDS = 30.0
@@ -210,6 +218,7 @@ class TeamWorkflowEngine:
         claim_double_reward: bool = False,
         skill_priorities: tuple[SkillPriority, ...] = (),
         slot_point: Callable[[int], tuple[int, int] | None] | None = None,
+        unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -222,6 +231,7 @@ class TeamWorkflowEngine:
         # 「格位下标 -> 客户区坐标」的换算留在装配层：引擎不该知道任何像素几何，
         # 但合成拖动的目标又必须是具体坐标，因此用回调把这件事交出去。
         self._slot_point = slot_point
+        self._unknown_grace_seconds = unknown_grace_seconds
 
         self.session = TeamSessionVariables()
 
@@ -231,6 +241,8 @@ class TeamWorkflowEngine:
         self._invite_timed_out = False
         #: 宝箱页上一次「进入或尝试关闭」的时刻，用于按间隔重试。
         self._chest_attempt_at: float | None = None
+        #: 连续处于未知页面的起始时刻，用于宽限期判定。
+        self._unknown_since: float | None = None
 
     @property
     def team_mode(self) -> TeamMode:
@@ -298,14 +310,36 @@ class TeamWorkflowEngine:
             self._state_version += 1
 
         if state == UNKNOWN_STATE:
-            self._controller.pause("pause_unknown_state")
-            return None
+            return self._handle_unknown_state()
+        self._unknown_since = None
 
         if confidence < self._min_confidence:
             self._controller.pause("pause_low_confidence")
             return None
 
         return self._decide(state, confidence, lobby, cards, battle)
+
+    def _handle_unknown_state(self) -> None:
+        """未知页面：宽限期内静静等待，超时才暂停。
+
+        **绝不产生动作这一点没有放松**——看不懂的画面上永远不点。放松的只是
+        「要不要停掉整个流程」：页面切换本来就会经过认不出的画面（加载页、
+        过场动画、弹窗淡入），当帧就暂停等于每次换页都要人工按键恢复。实机
+        首次真点跑通时正是这样卡住的：点完「开始挑战」进了加载页，立刻暂停。
+
+        超时仍然暂停：长时间认不出说明确实遇到了没预料到的画面，那才需要人。
+        """
+        if self._unknown_grace_seconds <= 0:
+            self._controller.pause("pause_unknown_state")
+            return None
+
+        now = self._clock()
+        if self._unknown_since is None:
+            self._unknown_since = now
+            return None
+        if now - self._unknown_since >= self._unknown_grace_seconds:
+            self._controller.pause("pause_unknown_state")
+        return None
 
     def _decide(
         self,

@@ -227,6 +227,7 @@ class AutomationRunner:
                 chest_retry_seconds=config.chest_retry_seconds,
                 skill_priorities=tuple(load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)),
                 slot_point=slot_point,
+                unknown_grace_seconds=config.unknown_grace_seconds,
             ),
             executor=ActionExecutor.build(
                 controller,
