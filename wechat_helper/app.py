@@ -87,6 +87,11 @@ def preflight_check() -> dict:
     report["dry_run"] = config.dry_run
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
+    report["hero_max_star"] = dict(config.hero_max_star)
+    report["post_action_delay_range_ms"] = (
+        config.post_action_delay_min_ms,
+        config.post_action_delay_max_ms,
+    )
 
     entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
     covered = Counter((e["英雄"], e["星级"]) for e in entries)
@@ -217,7 +222,10 @@ def run_resident() -> int:
                                 # 中间态——既浪费一次识别，又容易把过场误判成未知
                                 # 页面。实测点完「开始挑战」0.49 秒后截图，拍到的
                                 # 还是加载中的画面。等界面稳定再看，与人的节奏一致。
-                                time.sleep(runtime_config.post_action_delay_ms / 1000.0)
+                                # 等待时长在配置区间内随机：固定间隔本身就是
+                                # 「非人操作」的特征。随机化不影响任何判定——
+                                # 等待只是让界面稳定，等多等少都不改变决策。
+                                time.sleep(runtime_config.next_post_action_delay_seconds())
             time.sleep(runtime_config.capture_interval_ms / 1000.0)
 
     thread = threading.Thread(target=worker, name="game-worker", daemon=True)
@@ -278,6 +286,17 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"dry_run：{report['dry_run']}"
         + ("（只记日志，不发送真实点击）" if report["dry_run"] else "　⚠ 会发送真实鼠标点击")
+    )
+    caps = report["hero_max_star"]
+    print(
+        "英雄星级上限："
+        + ("、".join(f"{hero}={star}星" for hero, star in sorted(caps.items())) if caps else "全部默认 4 星")
+        + "　← 合成结果随机，不想要 4 星的英雄可在此设上限"
+    )
+    low, high = report["post_action_delay_range_ms"]
+    print(
+        f"点击后等待：{low}~{high} 毫秒随机"
+        + ("（两端相等 = 固定节奏）" if low == high else "　← 避免固定间隔的机械节奏")
     )
     if report["runner_ok"]:
         print("主循环装配：通过（识别、决策、执行三层均可加载）")

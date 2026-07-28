@@ -29,12 +29,17 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Sequence
 
-#: 可以合成的最高星级。4 星是终态，两个 4 星放在一起也不会合并。
-MAX_MERGEABLE_STAR = 3
+#: 英雄星级的默认上限。4 星是游戏里的终态，两个 4 星放在一起也不会合并。
+DEFAULT_MAX_STAR = 4
+
+#: 可以合成的最高星级（= 默认上限减一）。保留该名字是因为它表达的是
+#: 「几星还能往上合」，与 `DEFAULT_MAX_STAR`「最高能到几星」是同一件事的两种说法。
+MAX_MERGEABLE_STAR = DEFAULT_MAX_STAR - 1
 
 
 def find_merge_pair(
-    slots: Sequence[tuple[str, int] | None]
+    slots: Sequence[tuple[str, int] | None],
+    max_star_by_hero: dict[str, int] | None = None,
 ) -> tuple[int, int] | None:
     """在「每格是哪个英雄、几星」中找出一对可合成的格子下标。
 
@@ -43,13 +48,21 @@ def find_merge_pair(
     英雄的代价远高于漏掉一次合成（见 `star_detector` 的同一取舍）。
 
     有多对可选时**先合低星**：低星合成便宜、能滚雪球，高星留着等更多同伴。
+
+    `max_star_by_hero` 按英雄单独设定「最高合到几星」，未列出的英雄用
+    :data:`DEFAULT_MAX_STAR`。设成 3 表示该英雄停在 3 星、不再往 4 星合。
+    这条规则的用处在于**合成结果是随机的**：两个 3 星安妮不一定合出 4 星
+    安妮，也可能合出 4 星的别的英雄；不想要 4 星的英雄与其赌一把，不如把
+    资源留给真正想堆的那个。上限设成 1 等于该英雄完全不参与合成。
     """
+    caps = max_star_by_hero or {}
     by_kind: dict[tuple[str, int], list[int]] = defaultdict(list)
     for index, slot in enumerate(slots):
         if slot is None:
             continue
         hero, star = slot
-        if star > MAX_MERGEABLE_STAR:
+        # 合成会把星级 +1，因此「已经到达上限」就不能再合了。
+        if star >= caps.get(hero, DEFAULT_MAX_STAR):
             continue
         by_kind[(hero, star)].append(index)
 

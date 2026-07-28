@@ -341,6 +341,58 @@ class MergeWiringTests(unittest.TestCase):
         self.assertEqual(len(point), 2)
 
 
+class HeroStarCapWiringTests(unittest.TestCase):
+    """`hero_max_star` 必须真的传到合成决策里。
+
+    这是又一处「配置读得出来但没人用」的接缝：`RuntimeConfig` 里有字段、
+    校验也过，但 `_find_merge_pair` 调 `find_merge_pair(slots)` 时不带上限，
+    结果配置写了等于没写——而配置层与策略层各自的单测都是绿的。
+    """
+
+    def _runner_with_caps(self, caps):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            hero_max_star=caps,
+        )
+
+    def test_cap_blocks_the_merge_that_would_exceed_it(self):
+        runner = self._runner_with_caps({"安妮": 3})
+        slots = [("安妮", 3), ("安妮", 3)]
+
+        self.assertIsNone(runner._merge_pair_from_slots(slots))  # noqa: SLF001
+
+    def test_without_a_cap_the_same_slots_do_merge(self):
+        runner = self._runner_with_caps({})
+        slots = [("安妮", 3), ("安妮", 3)]
+
+        self.assertEqual(runner._merge_pair_from_slots(slots), (0, 1))  # noqa: SLF001
+
+    def test_build_reads_the_caps_from_the_real_config(self):
+        from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
+
+        runner = AutomationRunner.build(RuntimeController())
+
+        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_max_star
+        self.assertEqual(runner._hero_max_star, expected)  # noqa: SLF001
+
+
 class ScaleIndependenceTests(unittest.TestCase):
     """画面尺寸与模板取材尺度不一致时，必须自适应而不是失效。
 

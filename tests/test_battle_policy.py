@@ -47,6 +47,47 @@ class MergePairTests(unittest.TestCase):
         self.assertEqual(find_merge_pair(slots), (2, 3))
 
 
+class HeroStarCapTests(unittest.TestCase):
+    """按英雄单独设定「最高合到几星」。
+
+    战斗中的合成结果是随机的：两个 3 星安妮不一定合出 4 星安妮，也可能合出
+    4 星的别的英雄。对于不想要 4 星的英雄，与其赌一把，不如让它停在 3 星，
+    把资源留给真正想堆的英雄。
+
+    未设置的英雄沿用默认上限 4 星（即 1/2/3 星可合、4 星是终态），与原先
+    `MAX_MERGEABLE_STAR = 3` 的行为完全一致。
+    """
+
+    def test_hero_capped_at_three_does_not_merge_two_three_stars(self):
+        slots = [("安妮", 3), ("安妮", 3)]
+
+        self.assertIsNone(find_merge_pair(slots, max_star_by_hero={"安妮": 3}))
+
+    def test_capped_hero_still_merges_below_the_cap(self):
+        """上限 3 星只挡「合成 4 星」这一步，2 星合 3 星照常。"""
+        slots = [("安妮", 2), ("安妮", 2)]
+
+        self.assertEqual(find_merge_pair(slots, max_star_by_hero={"安妮": 3}), (0, 1))
+
+    def test_other_heroes_keep_the_default_cap(self):
+        """给安妮设上限不影响别的英雄。"""
+        slots = [("安妮", 3), ("安妮", 3), ("暴风", 3), ("暴风", 3)]
+
+        self.assertEqual(find_merge_pair(slots, max_star_by_hero={"安妮": 3}), (2, 3))
+
+    def test_no_cap_config_behaves_exactly_as_before(self):
+        slots = [("安妮", 3), ("安妮", 3)]
+
+        self.assertEqual(find_merge_pair(slots), (0, 1))
+        self.assertEqual(find_merge_pair(slots, max_star_by_hero={}), (0, 1))
+
+    def test_cap_of_one_stops_merging_entirely_for_that_hero(self):
+        """上限 1 星等于「这个英雄完全不参与合成」。"""
+        slots = [("安妮", 1), ("安妮", 1)]
+
+        self.assertIsNone(find_merge_pair(slots, max_star_by_hero={"安妮": 1}))
+
+
 def _snapshot(**overrides) -> BattleSnapshot:
     """构造一个「什么都买得起、盘上还有空位」的基准快照，测试只改关心的字段。"""
     defaults = dict(

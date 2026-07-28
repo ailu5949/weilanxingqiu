@@ -92,6 +92,18 @@ class _PayloadProxy(dict):
 _VALID_RUNTIME_PAYLOAD = _PayloadProxy(_valid_runtime_payload())
 
 
+def _load_payload(payload: dict):
+    """把配置载荷写到临时文件再走正常加载路径，确保校验逻辑真的被执行到。"""
+    import json
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / "runtime.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return load_runtime_config(path)
+
+
 class RuntimeConfigJsonTests(unittest.TestCase):
     """直接验证 config/runtime.json 文件本身的 UTF-8 可读性与取值。"""
 
@@ -577,6 +589,118 @@ class PriorityRegexCrossConsistencyTests(unittest.TestCase):
 
         self.assertEqual(validated, parsed)
         self.assertEqual(len(validated), 25)
+
+
+class HeroMaxStarConfigTests(unittest.TestCase):
+    """按英雄设定「最高合到几星」。
+
+    战斗中的合成结果是随机的：两个 3 星安妮不一定合出 4 星安妮，也可能合出
+    4 星的别的英雄。对于不想要 4 星的英雄，停在 3 星比赌一把更划算。
+    未列出的英雄沿用默认上限 4 星。
+    """
+
+    def test_real_config_has_the_key(self):
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertIsInstance(config.hero_max_star, dict)
+
+    def test_reads_per_hero_caps(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_star"] = {"安妮": 3}
+
+        config = _load_payload(payload)
+
+        self.assertEqual(config.hero_max_star, {"安妮": 3})
+
+    def test_empty_mapping_is_valid_and_means_all_default(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_star"] = {}
+
+        self.assertEqual(_load_payload(payload).hero_max_star, {})
+
+    def test_star_out_of_range_is_rejected(self):
+        for bad in (0, 5, -1):
+            with self.subTest(星级=bad):
+                payload = _VALID_RUNTIME_PAYLOAD.copy()
+                payload["hero_max_star"] = {"安妮": bad}
+                with self.assertRaises(ConfigError):
+                    _load_payload(payload)
+
+    def test_non_integer_star_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_max_star"] = {"安妮": "三星"}
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+
+class PostActionDelayRangeTests(unittest.TestCase):
+    """点击后的等待改成一个区间，每次在区间内随机取值。
+
+    固定 1000 毫秒意味着每两次点击之间的间隔完全一致，这种规律性本身就是
+    「非人操作」的特征。改成区间后节奏自然波动，且不影响任何判定逻辑——
+    等待只是让界面稳定下来，等多等少都不会改变决策。
+    """
+
+    def test_real_config_declares_a_range(self):
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertLess(config.post_action_delay_min_ms, config.post_action_delay_max_ms)
+
+    def test_min_greater_than_max_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["post_action_delay_min_ms"] = 1500
+        payload["post_action_delay_max_ms"] = 800
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_equal_bounds_are_allowed_for_a_fixed_delay(self):
+        """两端相等等于关掉波动，保留这条路便于排查问题时固定节奏。"""
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["post_action_delay_min_ms"] = 1000
+        payload["post_action_delay_max_ms"] = 1000
+
+        config = _load_payload(payload)
+
+        self.assertEqual(config.post_action_delay_min_ms, 1000)
+        self.assertEqual(config.post_action_delay_max_ms, 1000)
+
+    def test_negative_bound_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["post_action_delay_min_ms"] = -1
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_next_delay_stays_inside_the_range(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["post_action_delay_min_ms"] = 800
+        payload["post_action_delay_max_ms"] = 1600
+        config = _load_payload(payload)
+
+        samples = [config.next_post_action_delay_seconds() for _ in range(200)]
+
+        self.assertTrue(all(0.8 <= value <= 1.6 for value in samples), msg=f"越界：{samples}")
+
+    def test_next_delay_actually_varies(self):
+        """随机化的全部意义就在这里——每次都一样等于没改。"""
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["post_action_delay_min_ms"] = 800
+        payload["post_action_delay_max_ms"] = 1600
+        config = _load_payload(payload)
+
+        samples = {config.next_post_action_delay_seconds() for _ in range(50)}
+
+        self.assertGreater(len(samples), 10, msg=f"取值几乎不变：{sorted(samples)}")
+
+    def test_equal_bounds_give_a_fixed_delay(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["post_action_delay_min_ms"] = 1000
+        payload["post_action_delay_max_ms"] = 1000
+        config = _load_payload(payload)
+
+        self.assertEqual({config.next_post_action_delay_seconds() for _ in range(20)}, {1.0})
 
 
 if __name__ == "__main__":

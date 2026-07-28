@@ -23,8 +23,10 @@ from enum import Enum
 from pathlib import Path
 import json
 import logging
+import random
 import re
 
+from wechat_helper.policy.battle_policy import DEFAULT_MAX_STAR
 from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
 from wechat_helper.vision import Region
 
@@ -121,11 +123,32 @@ class RuntimeConfig:
     #: 实测点完「开始挑战」后 0.49 秒截图，拍到的还是加载中的画面，当帧暂停
     #: 就等于每换一次页都要人工按 F8 恢复。置 0 恢复「立刻暂停」的旧行为。
     unknown_grace_seconds: float
-    #: 成功执行一个动作后等待多久再抓下一帧（毫秒）。
+    #: 成功执行一个动作后等待多久再抓下一帧（毫秒），**每次在区间内随机取值**。
     #:
-    #: 点击会让画面进入切换过程，立刻截图只会拍到中间态——既浪费一次识别，
-    #: 又容易把过场误判成未知页面。等界面稳定下来再看，和人的操作节奏一致。
-    post_action_delay_ms: int
+    #: 等待本身的作用：点击会让画面进入切换过程，立刻截图只会拍到中间态——
+    #: 既浪费一次识别，又容易把过场误判成未知页面。等界面稳定下来再看，
+    #: 和人的操作节奏一致。
+    #:
+    #: 之所以是区间而不是定值：固定值意味着每两次点击的间隔完全一致，这种
+    #: 规律性本身就是「非人操作」的特征。随机化不影响任何判定——等待只是让
+    #: 界面稳定，等多等少都不改变决策，因此这是一处零风险的改动。
+    #: 两端取相等即可关掉波动（排查问题时想固定节奏很有用）。
+    post_action_delay_min_ms: int
+    post_action_delay_max_ms: int
+    #: 按英雄设定「最高合到几星」，未列出的英雄用 `battle_policy.DEFAULT_MAX_STAR`（4）。
+    #:
+    #: 战斗中的合成结果是随机的：两个 3 星安妮不一定合出 4 星安妮，也可能
+    #: 合出 4 星的别的英雄。对于不想要 4 星的英雄，把上限设成 3 让它停在
+    #: 3 星，比赌一把更划算——资源留给真正想堆的英雄。设成 1 等于该英雄
+    #: 完全不参与合成。
+    hero_max_star: dict[str, int]
+
+    def next_post_action_delay_seconds(self) -> float:
+        """取一次「点击后等待多久」（秒），在配置区间内随机。
+
+        两端相等时恒定返回该值，因此想固定节奏只需把 min/max 设成一样。
+        """
+        return random.randint(self.post_action_delay_min_ms, self.post_action_delay_max_ms) / 1000.0
 
 
 @dataclass(frozen=True)
@@ -165,7 +188,9 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "normalize_window_size",
     "focus_game_window",
     "unknown_grace_seconds",
-    "post_action_delay_ms",
+    "post_action_delay_min_ms",
+    "post_action_delay_max_ms",
+    "hero_max_star",
 )
 
 
@@ -266,9 +291,28 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
         raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
 
-    post_action_delay_ms = data["post_action_delay_ms"]
-    if not isinstance(post_action_delay_ms, int) or isinstance(post_action_delay_ms, bool) or post_action_delay_ms < 0:
-        raise ConfigError("运行时配置中的 post_action_delay_ms 必须是非负整数（毫秒）")
+    delay_bounds = {}
+    for field_name in ("post_action_delay_min_ms", "post_action_delay_max_ms"):
+        value = data[field_name]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(f"运行时配置中的 {field_name} 必须是非负整数（毫秒）")
+        delay_bounds[field_name] = value
+    if delay_bounds["post_action_delay_min_ms"] > delay_bounds["post_action_delay_max_ms"]:
+        raise ConfigError(
+            "运行时配置中的 post_action_delay_min_ms 不得大于 post_action_delay_max_ms"
+            "（两者相等表示固定延迟、不做波动）"
+        )
+
+    hero_max_star = data["hero_max_star"]
+    if not isinstance(hero_max_star, dict):
+        raise ConfigError("运行时配置中的 hero_max_star 必须是「英雄名: 星级」的对象")
+    for hero, star in hero_max_star.items():
+        if not isinstance(hero, str) or not hero.strip():
+            raise ConfigError("运行时配置中的 hero_max_star 存在空的英雄名")
+        if not isinstance(star, int) or isinstance(star, bool) or not (1 <= star <= DEFAULT_MAX_STAR):
+            raise ConfigError(
+                f"运行时配置中的 hero_max_star[{hero}]={star!r} 必须是 1~{DEFAULT_MAX_STAR} 的整数"
+            )
 
     seconds_fields = {}
     for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
@@ -302,7 +346,8 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         normalize_window_size=normalize_window_size,
         focus_game_window=focus_game_window,
         unknown_grace_seconds=float(unknown_grace_seconds),
-        post_action_delay_ms=post_action_delay_ms,
+        hero_max_star=dict(hero_max_star),
+        **delay_bounds,
         **seconds_fields,
     )
 

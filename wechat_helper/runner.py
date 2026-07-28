@@ -105,6 +105,7 @@ class AutomationRunner:
         unknown_capture_dir=None,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
+        hero_max_star: dict[str, int] | None = None,
     ) -> None:
         self._controller = controller
         self._tracker = tracker
@@ -114,6 +115,8 @@ class AutomationRunner:
         self._resource_detector = resource_detector
         self._hero_detector = hero_detector
         self._star_detector = star_detector
+        #: 按英雄的星级上限，直接透传给合成决策。空字典表示全部用默认上限。
+        self._hero_max_star = dict(hero_max_star or {})
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -251,6 +254,7 @@ class AutomationRunner:
                 drag=drag_client_point,
             ),
             point_source=point_source,
+            hero_max_star=config.hero_max_star,
         )
         # slot_point 与点击坐标必须同源：让 holder 跟着 runner 学到的实际尺寸走。
         original_sync = runner.sync_client_size
@@ -440,7 +444,18 @@ class AutomationRunner:
                 continue
             joint = self._star_detector.identify(frame, index)
             slots.append((joint.hero, joint.star) if joint is not None else None)
-        return find_merge_pair(slots)
+        return self._merge_pair_from_slots(slots)
+
+    def _merge_pair_from_slots(
+        self, slots: list[tuple[str, int] | None]
+    ) -> tuple[int, int] | None:
+        """把识别结果交给纯逻辑，**带上按英雄的星级上限**。
+
+        单独抽出来是因为这里是配置真正生效的地方：`hero_max_star` 读得出来
+        却没传下去的话，配置写了等于没写，而配置层与策略层各自的单测都会是
+        绿的（与之前「动作名对不上区域名」是同一类接缝问题）。
+        """
+        return find_merge_pair(slots, max_star_by_hero=self._hero_max_star)
 
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
         """把导致暂停的那一帧存盘，并按上限滚动清理。绝不因存盘失败而中断流程。"""
