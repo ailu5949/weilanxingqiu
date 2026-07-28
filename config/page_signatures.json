@@ -146,6 +146,28 @@
         }
       ]
     },
+    "UPGRADE_BONUS_SELECTION": {
+      "min_anchor_hits": 2,
+      "confirm_frames": 2,
+      "timeout_ms": 3000,
+      "anchors": [
+        {
+          "name": "满星标题",
+          "source_image": "测试/满星额外技能_安妮.png",
+          "region": [0.27, 0.188, 0.23, 0.028]
+        },
+        {
+          "name": "额外技能副标题",
+          "source_image": "测试/满星额外技能_安妮.png",
+          "region": [0.33, 0.221, 0.34, 0.021]
+        },
+        {
+          "name": "三卡下沿",
+          "source_image": "测试/满星额外技能_安妮.png",
+          "region": [0.03, 0.585, 0.94, 0.03]
+        }
+      ]
+    },
     "UPGRADE_SELECTION": {
       "min_anchor_hits": 2,
       "confirm_frames": 2,

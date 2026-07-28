@@ -38,6 +38,7 @@ from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, find_merge_pair
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,11 @@ logger = logging.getLogger(__name__)
 LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 
 #: 需要识别三张强化卡片的页面状态。
-UPGRADE_STATE = "UPGRADE_SELECTION"
+#:
+#: **直接取自引擎**而不是在这里另写一份：曾经这里写死了 `"UPGRADE_SELECTION"`，
+#: 引擎新增满星面板状态后两边就对不上了——引擎拿到的 `cards` 恒为 `None`，
+#: 每次弹出满星面板都直接暂停，而两边各自的单测全是绿的。
+UPGRADE_STATES = frozenset(_UPGRADE_STATES)
 
 #: 需要识别棋盘格位与银币/费用的页面状态。
 BATTLE_STATE = "BATTLE"
@@ -341,7 +346,7 @@ class AutomationRunner:
             logger.debug("组队大厅快照：%s", lobby)
 
         cards = None
-        if state == UPGRADE_STATE and self._card_detector is not None:
+        if state in UPGRADE_STATES and self._card_detector is not None:
             cards = self._card_detector.detect(frame)
             logger.debug("强化卡片：%s", [(c.skill_name, c.hero_name) for c in cards])
 

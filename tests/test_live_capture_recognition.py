@@ -61,6 +61,21 @@ BATTLE_OVERLAY_FRAMES = {
     "BOSS_CHEST": "用户游戏截图/Windows图8_宝箱奖励.png",
 }
 
+#: 英雄升到满星时弹出的**另一种**强化面板：标题是「恭喜获得满星XX！请选择1个
+#: 额外技能」，**没有刷新按钮**，也没有「当局剩余观看次数」。三张卡的位置与
+#: 常规面板一致。实机跑战斗时它每隔几波就出现一次。
+BONUS_UPGRADE_FRAMES = (
+    "用户游戏截图/测试/满星额外技能_安妮.png",  # 满星安妮
+    "用户游戏截图/测试/满星额外技能_雪姬.png",  # 满星雪姬
+)
+
+#: 常规强化面板（有刷新按钮）。与上面那组必须被区分开——面板上没有刷新按钮时
+#: 还去点刷新，等于点了个空位置，流程会原地卡住。
+PLAIN_UPGRADE_FRAMES = (
+    "用户游戏截图/Windows图7_强化选择.png",
+    "用户游戏截图/测试/强化面板_呼啸而至.png",
+)
+
 
 def _load(path: str) -> Image.Image:
     """按运行时的方式加载画面：不是参考尺度就等比缩放过去。"""
@@ -168,6 +183,30 @@ class BattlePageRecognitionTests(unittest.TestCase):
             with self.subTest(画面=path):
                 tracker = WorkflowStateTracker.build()
                 self.assertEqual(_confirm(tracker, _load(path)), expected)
+
+
+class BonusUpgradePageTests(unittest.TestCase):
+    """满星额外技能面板必须与常规强化面板区分开。
+
+    实机战斗中每隔几波会弹出「恭喜获得满星XX！请选择1个额外技能」，它与常规
+    强化面板长得很像（三张卡位置完全相同），但**没有刷新按钮**。实机日志里
+    它被判成 `UNKNOWN`，引擎压根进不了选卡分支，于是"弹出技能列表就没反应"。
+
+    两者必须分成两个状态而不是合并：面板上没有刷新按钮时若还去点刷新，点的是
+    一个空位置，什么都不会发生，流程照样原地卡住。
+    """
+
+    def test_bonus_panel_is_recognised(self):
+        for path in BONUS_UPGRADE_FRAMES:
+            with self.subTest(画面=path):
+                tracker = WorkflowStateTracker.build()
+                self.assertEqual(_confirm(tracker, _load(path)), "UPGRADE_BONUS_SELECTION")
+
+    def test_plain_panel_is_not_mistaken_for_the_bonus_one(self):
+        for path in PLAIN_UPGRADE_FRAMES:
+            with self.subTest(画面=path):
+                tracker = WorkflowStateTracker.build()
+                self.assertEqual(_confirm(tracker, _load(path)), "UPGRADE_SELECTION")
 
 
 if __name__ == "__main__":

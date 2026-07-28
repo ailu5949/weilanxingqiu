@@ -157,14 +157,45 @@ class UpgradeSelectionTests(unittest.TestCase):
 
         self.assertEqual(second.action, "强化卡片_左")
 
-    def test_unreadable_cards_produce_no_action_and_no_pause(self):
-        """识别不出三张卡时本帧不决策，等下一帧重试——不是异常，不该暂停。"""
+    def test_all_cards_unrecognised_falls_back_to_the_left_card(self):
+        """三张全认不出时选左侧第一张，并记下原因——不能干等。
+
+        原实现在这里静默返回 None，说法是"等下一帧重试"。但认不出最常见的
+        原因是模板库里没有这个技能，那是**永久**的，重试多少帧都一样。实机
+        日志里连续三次弹出强化面板都毫无反应，就是这么卡住的。
+
+        兜底选左侧第一张只需要位置，不需要知道卡片是什么技能。
+        """
         engine, controller, _clock = _build_engine()
 
-        intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=[])
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=[])
 
-        self.assertIsNone(intent)
+        self.assertEqual(intent.action, "强化卡片_左")
         self.assertEqual(controller.state, RuntimeState.RUNNING)
+        self.assertTrue(
+            any("认不出" in line for line in captured.output),
+            msg=f"兜底选卡必须说明原因，实际日志：{captured.output}",
+        )
+
+    def test_partial_recognition_chooses_among_the_recognised_cards(self):
+        """只认出部分卡时，在认得出的里面按优先级选，并记下哪几张没认出。"""
+        engine, controller, _clock = _build_engine()
+        # 中间那张认不出（模板缺失），左右两张认得出；右侧的风如刀刃优先级更高。
+        cards = [
+            SkillChoice(skill_name="身强体壮", hero_name="安妮", card_index=0),
+            SkillChoice(skill_name="风如刀刃", hero_name="暴风", card_index=2),
+        ]
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(intent.action, "强化卡片_右")
+        self.assertEqual(controller.state, RuntimeState.RUNNING)
+        self.assertTrue(
+            any("认不出" in line for line in captured.output),
+            msg=f"漏认的卡必须记下来，实际日志：{captured.output}",
+        )
 
     def test_missing_cards_snapshot_pauses(self):
         """调用方没提供卡片快照说明接线漏了，暂停而非静默空转。"""
@@ -175,6 +206,46 @@ class UpgradeSelectionTests(unittest.TestCase):
         self.assertIsNone(intent)
         self.assertEqual(controller.state, RuntimeState.PAUSED)
         self.assertEqual(controller.last_action, "pause_upgrade_snapshot_missing")
+
+
+class BonusUpgradeSelectionTests(unittest.TestCase):
+    """满星额外技能面板：选卡规则与常规面板相同，但**没有刷新按钮**。
+
+    英雄升到满星时弹出「恭喜获得满星XX！请选择1个额外技能」，三张卡的位置与
+    常规面板完全一致，唯独没有刷新按钮。因此在这个面板上绝不能产生刷新意图——
+    那会点在一个空位置上，什么都不会发生，流程原地卡住。
+    """
+
+    def test_selects_by_priority_like_the_plain_panel(self):
+        engine, _controller, _clock = _build_engine()
+        cards = _cards(("剧毒旋风", "暴风"), ("身强体壮", "安妮"), ("风如刀刃", "暴风"))
+
+        intent = engine.step("UPGRADE_BONUS_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(intent.action, "强化卡片_右", msg="风如刀刃优先级更高，应选右侧")
+
+    def test_never_refreshes_because_there_is_no_refresh_button(self):
+        engine, _controller, _clock = _build_engine()
+        # 三张都不在优先级表里——常规面板此时会刷新，满星面板必须直接选左一。
+        cards = _cards(("身强体壮", "安妮"), ("冰核变大", "雪姬"), ("冰霜核心", "雪姬"))
+
+        intent = engine.step("UPGRADE_BONUS_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(intent.action, "强化卡片_左")
+        self.assertFalse(
+            engine.session.upgrade_refresh_used, msg="满星面板不该消耗本局的刷新机会"
+        )
+
+    def test_bonus_panel_does_not_consume_the_plain_panel_refresh(self):
+        """满星面板走过一轮之后，常规面板该有的那次刷新机会必须还在。"""
+        engine, _controller, _clock = _build_engine()
+        no_match = _cards(("身强体壮", "安妮"), ("冰核变大", "雪姬"), ("冰霜核心", "雪姬"))
+        bonus = engine.step("UPGRADE_BONUS_SELECTION", confidence=0.95, cards=no_match)
+        engine.notify_result(bonus, ActionOutcome.EXECUTED)
+
+        plain = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=no_match)
+
+        self.assertEqual(plain.action, "刷新按钮")
 
 
 def _battle(**overrides) -> BattleSnapshot:

@@ -76,7 +76,23 @@ def choose_skill(
     cards: Iterable[SkillChoice],
     priorities: Iterable[SkillPriority],
     refresh_used: bool,
+    *,
+    can_refresh: bool = True,
 ) -> SkillDecision:
+    """在三张卡里按优先级选一张；都不在表里时刷新一次，刷新过就选左侧第一张。
+
+    `cards` **允许少于三张**：识别层认不出某一格时会把它略过（缺失的格子不会
+    出现在列表里），此时就在认得出的那些里面选。缺卡确实可能漏掉一个更优的
+    技能，但比"这一帧不决策"强得多——认不出的常见原因是模板库里没有这个技能，
+    那是永久的，重试多少帧都一样。传入空列表时走兜底，选左侧第一张（`card_index`
+    为 0）：那一步只需要位置，不需要知道卡片是什么技能。
+
+    `can_refresh=False` 用于**满星额外技能面板**——它和常规强化面板长得几乎
+    一样，但没有刷新按钮。此时无匹配直接选左侧第一张，绝不产生刷新决策：点在
+    一个不存在的按钮上什么都不会发生，流程会原地卡住。注意它与 `refresh_used`
+    含义不同（一个是"没有这个按钮"，一个是"本局已经用掉了"），因此不会占用
+    本局的刷新机会。
+    """
     card_list = list(cards)
     priority_map = {
         (item.skill_name, item.hero_name): item.rank
@@ -90,6 +106,11 @@ def choose_skill(
     if ranked_cards:
         _, card_index = min(ranked_cards)
         return SkillDecision("select", card_index, refresh_used)
-    if not refresh_used:
+    # 一张都没认出来时不刷新：刷新是"这三张我都不想要"才该用的手段，而这里
+    # 是**不知道**它们是什么。换一批同样读不出的卡毫无意义，白白花掉本局唯一
+    # 一次刷新机会。认得出至少一张、只是都不在优先级表里，才谈得上刷新。
+    if card_list and can_refresh and not refresh_used:
         return SkillDecision("refresh", None, True)
-    return SkillDecision("select", 0, True)
+    # 兜底选左侧第一张。这里回填的 refresh_used 必须是传进来的原值——满星面板
+    # 压根没有刷新按钮，不能因为走了兜底就把本局那次刷新机会记成已用掉。
+    return SkillDecision("select", 0, refresh_used)

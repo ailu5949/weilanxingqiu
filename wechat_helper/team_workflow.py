@@ -142,6 +142,23 @@ ACTION_SUMMON = "召唤按钮"
 #: 在下一个页面状态里决定。
 ACTION_OPEN_UPGRADE = "强化按钮"
 
+#: 需要三选一选卡的页面状态 → 该面板上**有没有刷新按钮**。
+#:
+#: 两种面板三张卡的位置完全一样，只有标题和刷新按钮不同：
+#:
+#: - `UPGRADE_SELECTION`：常规强化，标题「请选择」，右下有刷新按钮；
+#: - `UPGRADE_BONUS_SELECTION`：英雄升满星时的「恭喜获得满星XX！请选择1个
+#:   额外技能」，**没有刷新按钮**——在这里产生刷新意图等于点了个空位置，
+#:   什么都不会发生，流程会原地卡住。
+#:
+#: `runner` 必须按这份集合决定"要不要跑卡片识别"，不能各自写死状态名：
+#: 曾经 `runner` 只认 `UPGRADE_SELECTION`，新增满星面板后引擎拿到的 `cards`
+#: 恒为 `None`，每次弹出满星面板就直接暂停，而引擎自己的单测全是绿的。
+UPGRADE_STATES: dict[str, bool] = {
+    "UPGRADE_SELECTION": True,
+    "UPGRADE_BONUS_SELECTION": False,
+}
+
 #: 未知页面的默认宽限时长（秒）。
 #:
 #: 页面切换必然经过认不出的画面——加载页、过场动画、弹窗淡入。当帧就暂停
@@ -393,8 +410,10 @@ class TeamWorkflowEngine:
             return self._decide_battle(state, confidence, battle)
         if state == "BOSS_CHEST":
             return self._decide_boss_chest(state, confidence)
-        if state == "UPGRADE_SELECTION":
-            return self._decide_upgrade(state, confidence, cards)
+        if state in UPGRADE_STATES:
+            return self._decide_upgrade(
+                state, confidence, cards, can_refresh=UPGRADE_STATES[state]
+            )
         if state == "VICTORY_RESULT":
             return self._decide_victory(state, confidence)
         # 其余状态（失败结算等）交由后续任务处理。
@@ -570,27 +589,72 @@ class TeamWorkflowEngine:
         )
 
     def _decide_upgrade(
-        self, state: str, confidence: float, cards: list[SkillChoice] | None
+        self,
+        state: str,
+        confidence: float,
+        cards: list[SkillChoice] | None,
+        *,
+        can_refresh: bool,
     ) -> ActionIntent | None:
         """强化选卡：按 `技能/技能选择优先级.txt` 选，与卡片位置无关。
 
         三张都不在配置中时每局刷新一次；刷新后仍无匹配则选左侧第一张
         （规则见计划正文「强化技能选择」）。
+
+        **认不出的卡不阻断决策**：识别层只交出认得出的那些，这里就在它们里面
+        选；一张都认不出时走兜底选左侧第一张。原实现在认不出时静默返回 None
+        等下一帧，但认不出的常见原因是模板库里没有这个技能——那是永久的，
+        重试多少帧都一样，结果就是实机上"弹出技能列表就没反应"。
+
+        漏认的卡一律记 WARNING：它既是本次选卡可能不最优的原因，也是"该给
+        模板库补哪张卡"的线索，不该静静吞掉。
         """
         if cards is None:
             # 调用方没接上卡片识别，说明接线漏了——暂停而不是静默空转。
             self._controller.pause("pause_upgrade_snapshot_missing")
             return None
-        if not cards:
-            # 识别器认不出三张卡时返回空列表；等下一帧重试，这不是异常。
-            return None
 
-        decision = choose_skill(cards, self._skill_priorities, self.session.upgrade_refresh_used)
+        self._log_unrecognised_cards(state, cards)
+
+        decision = choose_skill(
+            cards,
+            self._skill_priorities,
+            self.session.upgrade_refresh_used,
+            can_refresh=can_refresh,
+        )
         if decision.action == "refresh":
             return self._make_intent(ACTION_REFRESH_UPGRADE, state, confidence)
 
         index = decision.card_index or 0
         return self._make_intent(ACTION_UPGRADE_CARDS[index], state, confidence)
+
+    def _log_unrecognised_cards(self, state: str, cards: list[SkillChoice]) -> None:
+        """把认不出的卡位记下来，附上认得出的那几张，方便按图索骥补模板。"""
+        recognised = {card.card_index for card in cards}
+        missing = [
+            ACTION_UPGRADE_CARDS[index]
+            for index in range(len(ACTION_UPGRADE_CARDS))
+            if index not in recognised
+        ]
+        if not missing:
+            return
+
+        known = "、".join(f"{c.skill_name}_{c.hero_name}" for c in cards) or "无"
+        if cards:
+            logger.warning(
+                "强化面板（%s）有 %d 张卡认不出：%s；只在认得出的里面选（%s）。"
+                "多半是模板库缺这些技能，建议补到 技能/提取卡片/",
+                state,
+                len(missing),
+                "、".join(missing),
+                known,
+            )
+        else:
+            logger.warning(
+                "强化面板（%s）三张卡全认不出，兜底选左侧第一张。"
+                "多半是模板库缺这些技能，建议补到 技能/提取卡片/",
+                state,
+            )
 
     def _decide_victory(self, state: str, confidence: float) -> ActionIntent | None:
         """胜利结算：可选先领双倍奖励，然后点「返回」回大厅。

@@ -40,6 +40,8 @@ _EXPECTED_STATE_FILES = (
     ("TEAM_READY", "Windows图5_匹配成功.png"),
     ("BATTLE", "Windows图6_战斗页面.png"),
     ("UPGRADE_SELECTION", "Windows图7_强化选择.png"),
+    # 英雄升满星时弹出的另一种强化面板：标题不同、且没有刷新按钮。
+    ("UPGRADE_BONUS_SELECTION", "测试/满星额外技能_安妮.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 首页：关掉任何子页面都会回到这里，是误操作后的兜底恢复起点。

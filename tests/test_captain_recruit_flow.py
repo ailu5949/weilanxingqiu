@@ -23,6 +23,8 @@ from PIL import Image
 from wechat_helper.actions import ActionExecutor, ActionOutcome
 from wechat_helper.config import DEFAULT_REGIONS_CONFIG_PATH, load_regions_config
 from wechat_helper.lobby_detector import DEFAULT_SCREENSHOT_ROOT, TeamLobbyDetector
+from wechat_helper.config import DEFAULT_SKILL_PRIORITY_PATH
+from wechat_helper.policy.skill_policy import SkillChoice, load_skill_priorities
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import (
     ACTION_BULK_INVITE,
@@ -76,6 +78,44 @@ class ActionNamingConsistencyTests(unittest.TestCase):
         missing = [action for action in CAPTAIN_RECRUIT_ACTIONS if action not in regions]
 
         self.assertEqual(missing, [], msg=f"这些动作在 config/regions.json 中没有同名区域：{missing}")
+
+
+class UpgradeStateWiringTests(unittest.TestCase):
+    """引擎会选卡的每个页面状态，`runner` 都必须为它跑卡片识别。
+
+    这是同一类「各自单测全绿、接起来却不动」的接缝问题：`runner` 里写死了
+    `state == "UPGRADE_SELECTION"` 才调用识别器，新增的满星面板状态不在其中，
+    引擎拿到的 `cards` 恒为 `None`，于是每次弹出满星面板都直接暂停
+    （`pause_upgrade_snapshot_missing`）——而引擎本身的单测是全绿的。
+
+    改成从引擎导出这份状态集合，两边不可能再各写各的。
+    """
+
+    def test_runner_detects_cards_for_every_upgrade_state(self):
+        from wechat_helper.runner import UPGRADE_STATES as RUNNER_STATES
+        from wechat_helper.team_workflow import UPGRADE_STATES as ENGINE_STATES
+
+        self.assertEqual(set(RUNNER_STATES), set(ENGINE_STATES))
+
+    @staticmethod
+    def _engine() -> TeamWorkflowEngine:
+        return TeamWorkflowEngine(
+            controller=RuntimeController(),
+            min_confidence=0.88,
+            skill_priorities=load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH),
+        )
+
+    def test_engine_handles_every_declared_upgrade_state(self):
+        """声明了的状态必须真的走选卡分支，不能只是个没人用的常量。"""
+        from wechat_helper.team_workflow import UPGRADE_STATES
+
+        cards = [SkillChoice(skill_name="风如刀刃", hero_name="暴风", card_index=2)]
+        for state in UPGRADE_STATES:
+            with self.subTest(状态=state):
+                engine = self._engine()
+                intent = engine.step(state, confidence=0.95, cards=cards)
+                self.assertIsNotNone(intent, msg=f"状态「{state}」没有走选卡分支")
+                self.assertEqual(intent.action, "强化卡片_右")
 
 
 class TeamReadyToChallengeTests(unittest.TestCase):

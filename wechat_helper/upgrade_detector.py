@@ -13,8 +13,13 @@
 **比对必须容许平移**：标题是细文字，几个像素的垂直偏移就会摧毁归一化互相关。
 因此把标题模板放进一个略高的搜索条里滑动取最高分，而不是两张同尺寸图直接比。
 
-**认不出就返回空列表**，不硬凑三张卡：识别不到时若返回占位结果，策略层会
-对着幻觉做决策；返回空则调用方能明确知道「这一帧没有可用信息」。
+**认不出的格子直接略过，认得出的照常交出**，绝不硬凑：返回占位结果会让策略层
+对着幻觉做决策，而"一张认不出就整体作废"则会在模板缺失时永久卡死——那不是
+等下一帧能好转的情况。`card_index` 始终是真实位置，因此少交一张不会让点击错位。
+
+**认错比认不出更危险**，所以除了绝对阈值还要求最高分明显领先次高分
+（见 :data:`DEFAULT_MIN_MARGIN`）：认不出会走兜底选左侧第一张，认错则会拿着
+错误的技能名去查优先级，选出一张本不该选的卡。
 """
 from __future__ import annotations
 
@@ -44,6 +49,17 @@ SEARCH_BOTTOM = 0.20
 #: 识别阈值。低于此分视为「这一格不是已知技能卡」。实测正确匹配 0.970~1.000。
 DEFAULT_MATCH_THRESHOLD = 0.75
 
+#: 最高分必须领先次高分的最小差距，否则视为认不出。
+#:
+#: 光有绝对阈值挡不住「标题相近的技能」。实机截图里「冰核变大」当时没有模板，
+#: 却以 0.764 匹配上了「冰核增幅」——前两字相同、卡面背景一致，绝对分已经
+#: 过线（阈值 0.75），但只比次高的 0.720 高 0.044。而真正匹配上的卡，实测
+#: 领先次高分都在 0.156 以上，两者之间有干净的间隔。
+#:
+#: 认错比认不出危险得多：认不出会走兜底（选左侧第一张），认错则会拿着错误的
+#: 技能名去查优先级，选出一张本不该选的卡。
+DEFAULT_MIN_MARGIN = 0.10
+
 
 @dataclass(frozen=True)
 class _CardTemplate:
@@ -72,6 +88,7 @@ class UpgradeCardDetector:
         templates: tuple[_CardTemplate, ...],
         regions: dict[str, Region],
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        min_margin: float = DEFAULT_MIN_MARGIN,
     ) -> None:
         if not templates:
             raise ValueError("没有可用的技能卡模板")
@@ -81,6 +98,7 @@ class UpgradeCardDetector:
         self._templates = templates
         self._regions = dict(regions)
         self._threshold = threshold
+        self._min_margin = min_margin
 
     @classmethod
     def build(
@@ -89,6 +107,7 @@ class UpgradeCardDetector:
         *,
         regions: dict[str, Region] | None = None,
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        min_margin: float = DEFAULT_MIN_MARGIN,
     ) -> "UpgradeCardDetector":
         """加载全部技能卡模板。
 
@@ -121,21 +140,27 @@ class UpgradeCardDetector:
             templates=tuple(templates),
             regions=regions if regions is not None else load_regions_config(),
             threshold=threshold,
+            min_margin=min_margin,
         )
 
     def detect(self, frame: Image.Image) -> list[SkillChoice]:
-        """识别三张卡片；任一张认不出就返回空列表。
+        """识别三张卡片，**只交出认得出的那些**，`card_index` 仍是真实位置。
 
-        之所以「一张认不出就整体作废」而不是返回部分结果：强化选卡只在三张
-        都识别成功时才有完整信息，缺一张就可能把本该选的高优先级技能漏掉，
-        转而选了次优的那张。宁可这一帧不决策，等下一帧重试。
+        原实现是「任一张认不出就返回空列表」，理由是缺一张就可能把本该选的
+        高优先级技能漏掉，转而选了次优的那张。这个担心成立，但代价被低估了：
+        认不出的常见原因是**模板库里没有这个技能**，而这是永久的——"等下一帧
+        重试"永远等不到好结果。实机日志里连续三次弹出强化面板都毫无反应，
+        就是这么来的。漏选一张次优技能，和整局再也不强化，不是一个量级。
+
+        三张全认不出时返回空列表。调用方据此走兜底（选左侧第一张）——那一步
+        只需要位置，不需要知道卡片是什么技能。
         """
         rgb = np.asarray(frame.convert("RGB"))
         cards: list[SkillChoice] = []
         for index, region_name in enumerate(CARD_REGION_NAMES):
             hit = self._match(rgb, self._regions[region_name])
             if hit is None:
-                return []
+                continue  # 这一格认不出，其余格照常识别
             skill_name, hero_name = hit
             cards.append(
                 SkillChoice(skill_name=skill_name, hero_name=hero_name, card_index=index)
@@ -143,6 +168,7 @@ class UpgradeCardDetector:
         return cards
 
     def _match(self, rgb: np.ndarray, region: Region) -> tuple[str, str] | None:
+        """返回该格的技能，认不出（分数不够或领先幅度不够）时返回 ``None``。"""
         height, width = rgb.shape[:2]
         left, top, right, bottom = region.to_pixels(width, height)
         if left < 0 or top < 0 or right > width or bottom > height or right <= left or bottom <= top:
@@ -152,6 +178,9 @@ class UpgradeCardDetector:
 
         best: tuple[str, str] | None = None
         best_score = 0.0
+        # 记录**不同技能**中的次高分。同一技能的多个模板不算竞争对手，否则
+        # 将来给同一技能补第二张模板，反而会把它自己的领先幅度压没。
+        runner_up = 0.0
         for template in self._templates:
             if (
                 template.image.shape[0] > search.shape[0]
@@ -161,6 +190,18 @@ class UpgradeCardDetector:
             score = float(
                 cv2.matchTemplate(search, template.image, cv2.TM_CCOEFF_NORMED).max()
             )
+            candidate = (template.skill_name, template.hero_name)
             if score > best_score:
-                best, best_score = (template.skill_name, template.hero_name), score
-        return best if best_score >= self._threshold else None
+                if best is not None and best != candidate:
+                    runner_up = best_score
+                best, best_score = candidate, score
+            elif best != candidate and score > runner_up:
+                runner_up = score
+
+        if best is None or best_score < self._threshold:
+            return None
+        if best_score - runner_up < self._min_margin:
+            # 领先幅度不足，说明画面上这张卡与库里两个技能都只是"有点像"，
+            # 多半是个还没入库的新技能。宁可认不出，也不要认错。
+            return None
+        return best
