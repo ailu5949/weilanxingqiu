@@ -16,7 +16,9 @@
 - `kick_button_visible`：「请离」按钮是否出现（静态按钮，整块取模板）；
 - `challenge_button_enabled`：挑战按钮是否在位。
 
-**票券数量尚未实现**：读「挑战」按钮上的票券数字需要数字识别
+**票券数量读左上角的「29/30」**，斜杠左边才是拥有量；「挑战」按钮上的「1」
+是每次消耗量，不是余额。早期版本因为数字识别未接入而恒返回 None，导致队友
+进来后必然停在 pause_ticket_unknown——保护变成了死锁。
 （`TextRecognizer`，见计划 Task 7），在此之前一律返回 ``None`` 表示
 「未识别」，绝不猜一个数——`decide_challenge` 会据此暂停
 （`PAUSE_TICKET_UNKNOWN`），宁可停也不误消耗挑战票。
@@ -84,10 +86,13 @@ class TeamLobbyDetector:
         matcher: TemplateMatcher,
         regions: dict[str, Region],
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        recognizer=None,
     ) -> None:
         self._matcher = matcher
         self._regions = dict(regions)
         self._threshold = threshold
+        #: 数字识别器，用于读左上角的拥有票数；为 None 时票数一律「未识别」。
+        self._recognizer = recognizer
 
     @classmethod
     def build(
@@ -96,6 +101,7 @@ class TeamLobbyDetector:
         regions: dict[str, Region],
         screenshot_root: str | Path = DEFAULT_SCREENSHOT_ROOT,
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        recognizer=None,
     ) -> "TeamLobbyDetector":
         """从参考截图裁剪模板并组装检测器。
 
@@ -116,7 +122,13 @@ class TeamLobbyDetector:
             with Image.open(image_path) as source:
                 frame = source.convert("RGB")
             matcher.register(signal.name, frame.crop(crop_region.to_pixels(*frame.size)))
-        return cls(matcher=matcher, regions=regions, threshold=threshold)
+        if recognizer is None:
+            from wechat_helper.text_recognizer import TextRecognizer
+
+            recognizer = TextRecognizer.build()
+        return cls(
+            matcher=matcher, regions=regions, threshold=threshold, recognizer=recognizer
+        )
 
     def detect(self, frame: Image.Image) -> TeamLobbySnapshot:
         """把一帧组队大厅画面转成 `TeamLobbySnapshot`。"""
@@ -125,9 +137,21 @@ class TeamLobbyDetector:
             teammate_card_visible=self._hit("队友卡片", "队友区域", frame, left_edge_only=True),
             kick_button_visible=self._hit("请离按钮", "请离按钮", frame),
             challenge_button_enabled=self._hit("挑战按钮", "挑战按钮", frame),
-            # 票券数字待 TextRecognizer 接入前一律「未识别」，绝不臆测。
-            challenge_tickets=None,
+            challenge_tickets=self._read_tickets(frame),
         )
+
+    def _read_tickets(self, frame: Image.Image) -> int | None:
+        """读左上角的拥有票数。读不出时如实返回 ``None``，绝不臆测。
+
+        **读的是「29/30」里斜杠左边的那个数**——「挑战」按钮上的「1」是每次
+        消耗量，不是余额；拿它当票数会把 30 张票当成 1 张，一局就停。
+
+        识别器缺席时同样返回 ``None``：宁可让上层如实暂停，也不能凭空给一个
+        数——票券判断的下游动作会真的消耗挑战票。
+        """
+        if self._recognizer is None or "挑战票券" not in self._regions:
+            return None
+        return self._recognizer.read_int(frame, self._regions["挑战票券"])
 
     def _hit(
         self, name: str, region_name: str, frame: Image.Image, *, left_edge_only: bool = False

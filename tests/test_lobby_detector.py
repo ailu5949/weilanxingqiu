@@ -56,22 +56,25 @@ class EmptyLobbyTests(unittest.TestCase):
         self.assertFalse(is_teammate_joined(snapshot))
 
 
-class TicketRecognitionNotImplementedTests(unittest.TestCase):
-    """票券数字尚未接入 OCR：必须如实返回「未识别」，不能猜一个数。
+class TicketDrivenChallengeTests(unittest.TestCase):
+    """票券读得出来之后，队友已加入的大厅应当放行挑战。
 
-    `decide_challenge` 会因此暂停（`PAUSE_TICKET_UNKNOWN`），这是有意的——
-    确认不了「票券大于零」就不许挑战，宁可停也不消耗挑战票。
+    这两条原先断言的是相反的行为——「票券未接入所以必然暂停」。那在数字识别
+    没接进来时是如实描述，但实机一跑就暴露成死锁：队友明明进来了，却因为
+    票数永远读不出而停在 `pause_ticket_unknown`，每局都要人工干预。
+
+    票券保护的本意是「确认不了余额就不消耗」，不是「永远确认不了」。
     """
 
-    def test_ticket_count_is_reported_as_unknown(self):
+    def test_ticket_count_is_read_from_the_lobby(self):
         snapshot = _detector().detect(Image.open(JOINED_LOBBY))
 
-        self.assertIsNone(snapshot.challenge_tickets)
+        self.assertEqual(snapshot.challenge_tickets, 29)
 
-    def test_joined_lobby_still_pauses_because_ticket_is_unknown(self):
+    def test_joined_lobby_with_tickets_is_allowed_to_challenge(self):
         snapshot = _detector().detect(Image.open(JOINED_LOBBY))
 
-        self.assertEqual(decide_challenge(snapshot), ChallengeDecision.PAUSE_TICKET_UNKNOWN)
+        self.assertEqual(decide_challenge(snapshot), ChallengeDecision.CHALLENGE)
 
 
 class NicknameIndependenceTests(unittest.TestCase):
@@ -99,3 +102,42 @@ class NicknameIndependenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChallengeTicketTests(unittest.TestCase):
+    """票券数量必须真的读出来，不能永远返回「未识别」。
+
+    这是实机跑通组队流程后撞上的第一堵墙：队友已经进来、页面已是
+    `TEAM_READY`，却因为 `challenge_tickets` 恒为 ``None`` 而暂停在
+    `pause_ticket_unknown`。票券保护本身是对的——读不出就绝不消耗——但
+    「读不出」当时是写死的，保护变成了死锁。
+
+    票数显示在左上角的「29/30」，**斜杠左边才是拥有量**；「挑战」按钮上那个
+    「1」是每次的消耗量，不是余额，读错了会把 30 张票当成 1 张。
+    """
+
+    def test_reads_the_owned_ticket_count(self):
+        detector = _detector()
+        with Image.open("用户游戏截图/Windows图5_匹配成功.png") as source:
+            frame = source.convert("RGB")
+
+        snapshot = detector.detect(frame)
+
+        self.assertEqual(snapshot.challenge_tickets, 29)
+
+    def test_reads_the_count_from_a_real_capture_after_rescaling(self):
+        """实机画面尺寸不同，走 runner 的等比缩放后同样要读得出。"""
+        from wechat_helper.runner import REFERENCE_CLIENT_SIZE
+
+        detector = _detector()
+        with Image.open("用户游戏截图/等待邀请界面.png") as source:
+            frame = source.convert("RGB").resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+
+        self.assertEqual(detector.detect(frame).challenge_tickets, 26)
+
+    def test_unreadable_ticket_area_yields_none_rather_than_a_guess(self):
+        """读不出就如实返回 None——票券保护靠的正是这个诚实。"""
+        detector = _detector()
+        blank = Image.new("RGB", (598, 1116), (12, 12, 14))
+
+        self.assertIsNone(detector.detect(blank).challenge_tickets)
