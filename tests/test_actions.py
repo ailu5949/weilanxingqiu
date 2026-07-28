@@ -26,6 +26,7 @@ from PIL import Image
 
 from wechat_helper.actions import (
     FORBIDDEN_CLICK_ACTIONS,
+    resolve_forbidden_actions,
     ActionExecutor,
     ActionIntent,
     ActionKind,
@@ -304,6 +305,49 @@ class UnregisteredActionTests(unittest.TestCase):
         self.assertEqual(env["clicker"].calls, [])
 
 
+class OptionalDoubleRewardTests(unittest.TestCase):
+    """「双倍奖励」是**可配置**的禁令，不是永久禁令。
+
+    默认关闭（胜利结算只点返回），但用户有时确实想领双倍，因此由
+    `config/runtime.json` 的 `claim_double_reward` 决定。与之相对，
+    「请离」会把队友踢出队伍，任何配置下都不允许点。
+    """
+
+    def test_double_reward_is_forbidden_by_default(self):
+        self.assertIn("双倍奖励按钮", resolve_forbidden_actions(claim_double_reward=False))
+
+    def test_double_reward_is_allowed_when_switched_on(self):
+        self.assertNotIn("双倍奖励按钮", resolve_forbidden_actions(claim_double_reward=True))
+
+    def test_kick_stays_forbidden_even_when_double_reward_is_on(self):
+        """开启双倍奖励不得连带放开「请离」——两者的危险性完全不同。"""
+        self.assertIn("请离按钮", resolve_forbidden_actions(claim_double_reward=True))
+
+    def test_executor_accepts_double_reward_click_point_when_allowed(self):
+        controller = _running_controller()
+        clicks: list = []
+
+        executor = ActionExecutor(
+            controller=controller,
+            click_points={"双倍奖励按钮": (10, 20)},
+            forbidden_actions=resolve_forbidden_actions(claim_double_reward=True),
+            window_title="永远的蔚蓝星球",
+            find_window=lambda title: 100,
+            is_window_foreground=lambda hwnd: True,
+            click=lambda hwnd, x, y: clicks.append((x, y)),
+            dry_run=False,
+            min_confidence=0.5,
+        )
+        executor.confirm_state("VICTORY_RESULT", version=1)
+
+        outcome = executor.execute(
+            _click_intent(action="双倍奖励按钮", state="VICTORY_RESULT", version=1)
+        )
+
+        self.assertEqual(outcome, ActionOutcome.EXECUTED)
+        self.assertEqual(clicks, [(10, 20)])
+
+
 class ForbiddenActionTests(unittest.TestCase):
     """绝对禁止点击的按钮：即便所有门控都放行，也必须被拦下。
 
@@ -544,6 +588,10 @@ class BuildFactoryTests(unittest.TestCase):
             max_error_screenshots=10,
             dry_run=True,
             team_mode=TeamMode.CAPTAIN_RECRUIT,
+            claim_double_reward=False,
+            invite_timeout_seconds=30.0,
+            chest_retry_seconds=2.0,
+            action_cooldown_seconds=0.5,
         )
         window = _FakeWindow()
         clicker = _FakeClicker()

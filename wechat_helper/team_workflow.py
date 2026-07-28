@@ -56,7 +56,11 @@
 5. `BOSS_CHEST` 状态下不判断奖励是否还在滚动，也不点宝箱本身：宝箱会自动
    拾取并自动滚动、2~3 秒后自停，届时点宝箱外空白处即可关闭。滚动期间点击
    无害（只是关不掉），因此按固定间隔重试比做多帧差分简单，且少一处误判源；
-6. 每局（引擎观测到状态重新回到 `MAIN_CITY`，或调用方显式调用
+6. 胜利结算只点「返回」，绝不点同页的「双倍奖励」（后者会额外消耗次数，
+   已列入 `actions.FORBIDDEN_CLICK_ACTIONS`）；离开 `VICTORY_RESULT` 即视为
+   一局结束，自动重置本局会话变量，使下一局能重新发布招募与发起挑战；
+7. 每局（引擎观测到状态重新回到 `MAIN_CITY`，离开 `VICTORY_RESULT`，
+   或调用方显式调用
    :meth:`TeamWorkflowEngine.reset_session`）必须重置
    `recruit_published`/`bulk_invited`/`challenge_started`/`summon_count`/
    `slot_unlocked`/`upgrade_refresh_used` 与英雄棋盘快照占位 `board_snapshot`。
@@ -101,6 +105,14 @@ ACTION_BULK_INVITE = "一键邀请"
 ACTION_START_BATTLE = "挑战按钮"
 #: Boss 宝箱页点击宝箱区域外的空白处关闭——游戏自身的提示就是「点击空白处关闭」。
 ACTION_CLOSE_CHEST = "宝箱关闭空白区"
+#: 胜利结算页点击"返回"回到组队大厅。
+#:
+#: 同页还有「双倍奖励」按钮，它会额外消耗次数，属于
+#: `actions.FORBIDDEN_CLICK_ACTIONS`，本引擎绝不产生指向它的意图。
+ACTION_RETURN_TO_LOBBY = "返回按钮"
+#: 胜利结算页点击"双倍奖励"。**默认不点**，由 `config/runtime.json` 的
+#: `claim_double_reward` 开启——它会额外消耗每日次数，是否领取由用户决定。
+ACTION_CLAIM_DOUBLE_REWARD = "双倍奖励按钮"
 
 #: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
 #: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
@@ -128,6 +140,7 @@ class TeamSessionVariables:
     recruit_published: bool = False
     bulk_invited: bool = False
     challenge_started: bool = False
+    double_reward_claimed: bool = False
     summon_count: int = 0
     slot_unlocked: bool = False
     upgrade_refresh_used: bool = False
@@ -138,6 +151,7 @@ class TeamSessionVariables:
         self.recruit_published = False
         self.bulk_invited = False
         self.challenge_started = False
+        self.double_reward_claimed = False
         self.summon_count = 0
         self.slot_unlocked = False
         self.upgrade_refresh_used = False
@@ -158,10 +172,10 @@ class TeamWorkflowEngine:
         TEAM_READY        --队友已加入且票券>0，点击「挑战」(一次)--> BATTLE
         TEAM_READY        --票券不足/未识别-->        （暂停，绝不消耗挑战票）
         BOSS_CHEST        --等待后点空白处，未关掉则重试--> BATTLE
+        VICTORY_RESULT    --点击「返回」-->            TEAM_LOBBY_EMPTY（新的一局）
 
-    其余页面状态（`BATTLE`/`UPGRADE_SELECTION`/`VICTORY_RESULT` 等）超出本
-    任务范围，`step` 对它们一律返回 ``None``（不产生任何点击意图），留给后续
-    任务扩展。
+    其余页面状态（`BATTLE`/`UPGRADE_SELECTION` 等）超出本任务范围，`step` 对
+    它们一律返回 ``None``（不产生任何点击意图），留给后续任务扩展。
     """
 
     def __init__(
@@ -173,6 +187,7 @@ class TeamWorkflowEngine:
         chest_retry_seconds: float = DEFAULT_CHEST_RETRY_SECONDS,
         min_confidence: float = 0.88,
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
+        claim_double_reward: bool = False,
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -180,6 +195,7 @@ class TeamWorkflowEngine:
         self._chest_retry_seconds = chest_retry_seconds
         self._min_confidence = min_confidence
         self._team_mode = team_mode
+        self._claim_double_reward = claim_double_reward
 
         self.session = TeamSessionVariables()
 
@@ -242,6 +258,10 @@ class TeamWorkflowEngine:
             if self._current_state == "BOSS_CHEST":
                 # 离开宝箱页：下一次开箱是新的一轮，等待重新计时。
                 self._chest_attempt_at = None
+            if self._current_state == "VICTORY_RESULT":
+                # 胜利结算结束即一局结束，回到组队大厅就是新的一局：本局的
+                # 幂等标记必须清零，否则下一局不会再发布招募、也不会再挑战。
+                self.reset_session()
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
                 # 流程重新回到主城，视为开启新的一局，清空上一局的幂等标记
                 # 与会话变量（发布招募/一键邀请等不应带入新的一局）。
@@ -285,6 +305,8 @@ class TeamWorkflowEngine:
             return self._decide_team_ready(state, confidence, lobby)
         if state == "BOSS_CHEST":
             return self._decide_boss_chest(state, confidence)
+        if state == "VICTORY_RESULT":
+            return self._decide_victory(state, confidence)
         # 其余状态（BATTLE/UPGRADE_SELECTION/...）交由后续任务处理。
         return None
 
@@ -304,6 +326,8 @@ class TeamWorkflowEngine:
             self.session.bulk_invited = True
         elif intent.action == ACTION_START_BATTLE:
             self.session.challenge_started = True
+        elif intent.action == ACTION_CLAIM_DOUBLE_REWARD:
+            self.session.double_reward_claimed = True
 
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
         if not self.session.recruit_published:
@@ -349,6 +373,18 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_ticket_unknown")
         # ChallengeDecision.WAIT：队友未到齐或挑战按钮尚不可用，继续等待。
         return None
+
+    def _decide_victory(self, state: str, confidence: float) -> ActionIntent | None:
+        """胜利结算：可选先领双倍奖励，然后点「返回」回大厅。
+
+        双倍奖励默认不领（会额外消耗每日次数），由 `claim_double_reward` 开启；
+        开启时本局只领一次，同样要等 `notify_result` 回填成功才置位，动作被
+        门控拒绝时下一帧会重试。
+        """
+        if self._claim_double_reward and not self.session.double_reward_claimed:
+            return self._make_intent(ACTION_CLAIM_DOUBLE_REWARD, state, confidence)
+        # 点不动就下一帧重试，重复点击由执行器冷却兜底。
+        return self._make_intent(ACTION_RETURN_TO_LOBBY, state, confidence)
 
     def _decide_boss_chest(self, state: str, confidence: float) -> ActionIntent | None:
         """宝箱页：等一段时间后点空白处关闭，没关掉就再等一轮重试。

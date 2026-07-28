@@ -65,6 +65,7 @@ def _build_engine(
     invite_timeout_seconds: float = 30.0,
     min_confidence: float = 0.88,
     team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
+    claim_double_reward: bool = False,
 ) -> tuple[TeamWorkflowEngine, RuntimeController, _FakeClock]:
     controller = controller or _running_controller()
     clock = clock or _FakeClock()
@@ -74,6 +75,7 @@ def _build_engine(
         invite_timeout_seconds=invite_timeout_seconds,
         min_confidence=min_confidence,
         team_mode=team_mode,
+        claim_double_reward=claim_double_reward,
     )
     return engine, controller, clock
 
@@ -256,6 +258,104 @@ class ActionResultConfirmationTests(unittest.TestCase):
 
         self.assertEqual(retry.action, "一键邀请")
         self.assertFalse(engine.session.bulk_invited)
+
+
+class VictoryResultTests(unittest.TestCase):
+    """胜利结算：只点「返回」，绝不点「双倍奖励」；返回后是新的一局。"""
+
+    def test_victory_produces_return_intent(self):
+        engine, _controller, _clock = _build_engine()
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(intent.action, "返回按钮")
+        self.assertEqual(intent.kind, ActionKind.CLICK)
+
+    def test_never_produces_double_reward_intent(self):
+        """双倍奖励会额外消耗次数，胜利页只能点返回。"""
+        engine, _controller, _clock = _build_engine()
+
+        actions = {engine.step("VICTORY_RESULT", confidence=0.95).action for _ in range(3)}
+
+        self.assertEqual(actions, {"返回按钮"})
+
+    def test_leaving_victory_starts_a_fresh_round(self):
+        """胜利返回后回到组队大厅即为新的一局，本局幂等标记必须清零。
+
+        否则下一局不会再发布招募——发布招募的标记还停留在上一局的「已发布」。
+        """
+        engine, _controller, _clock = _build_engine()
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+        second = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(second, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.session.recruit_published)
+        self.assertTrue(engine.session.bulk_invited)
+
+        engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertFalse(engine.session.recruit_published)
+        self.assertFalse(engine.session.bulk_invited)
+        self.assertFalse(engine.session.challenge_started)
+
+    def test_new_round_publishes_recruit_again(self):
+        engine, _controller, _clock = _build_engine()
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+        intent = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertEqual(intent.action, "发布招募")
+
+
+class DoubleRewardSwitchTests(unittest.TestCase):
+    """双倍奖励是可配置开关：默认不领，开启后本局领一次。"""
+
+    def test_default_only_clicks_return(self):
+        engine, _controller, _clock = _build_engine()
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(intent.action, "返回按钮")
+
+    def test_claims_double_reward_first_when_switched_on(self):
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(intent.action, "双倍奖励按钮")
+
+    def test_returns_after_double_reward_is_claimed(self):
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+        first = engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        second = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(second.action, "返回按钮")
+
+    def test_retries_double_reward_when_the_click_was_rejected(self):
+        """和其它幂等动作一致：没确认成功就不置位，下一帧重试。"""
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+        first = engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.REJECTED_WINDOW_LOST_FOCUS)
+
+        retry = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(retry.action, "双倍奖励按钮")
+
+    def test_new_round_can_claim_again(self):
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+        first = engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(intent.action, "双倍奖励按钮")
 
 
 class BossChestTests(unittest.TestCase):

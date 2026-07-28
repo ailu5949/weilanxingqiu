@@ -86,17 +86,37 @@ class ActionOutcome(Enum):
     ERROR = "error"
 
 
-#: 绝对禁止自动点击的动作，无论门控是否放行、无论调用方是谁。
+#: **任何配置下都禁止**自动点击的动作。
 #:
-#: - `请离按钮`：会把已加入的队友踢出队伍，不属于自动流程；
-#: - `双倍奖励按钮`：胜利结算只点「返回」，双倍奖励会额外消耗次数
-#:   （见计划正文「失败结算默认暂停…胜利结算只点击『返回』」）。
+#: `请离按钮` 会把已加入的队友踢出队伍，不属于自动流程的任何一步，且后果
+#: 不可撤销，因此不提供开关。
+ALWAYS_FORBIDDEN_CLICK_ACTIONS = frozenset({"请离按钮"})
+
+#: **默认禁止、但可由配置显式开启**的动作。
 #:
-#: 之所以做成执行器层面的硬性禁令、而不是靠调用方自觉不产生这些意图：
-#: `config/regions.json` 曾把 `胜利按钮`/`失败按钮` 两个名字无害的区域
-#: 标定在「双倍奖励」按钮上，一旦有人把区域表整体当作点击点表登记，
-#: 就会在结算页误点。禁令与坐标表分离，可以拦住这类命名误导。
-FORBIDDEN_CLICK_ACTIONS = frozenset({"请离按钮", "双倍奖励按钮"})
+#: `双倍奖励按钮` 会额外消耗每日次数，默认不点（胜利结算只点「返回」）；
+#: 但用户有时确实想领双倍，因此由 `config/runtime.json` 的
+#: `claim_double_reward` 决定，见 :func:`resolve_forbidden_actions`。
+OPTIONAL_CLICK_ACTIONS = frozenset({"双倍奖励按钮"})
+
+#: 默认（未开启任何可选动作时）的禁止清单。
+#:
+#: 之所以要有禁令这层、而不是只靠调用方自觉不产生这些意图：
+#: `config/regions.json` 曾把 `胜利按钮`/`失败按钮` 两个名字无害的区域标定在
+#: 「双倍奖励」按钮上，一旦有人把区域表整体当作点击点表登记，就会在结算页误点。
+#: 禁令与坐标表分离，可以拦住这类命名误导。
+FORBIDDEN_CLICK_ACTIONS = ALWAYS_FORBIDDEN_CLICK_ACTIONS | OPTIONAL_CLICK_ACTIONS
+
+
+def resolve_forbidden_actions(*, claim_double_reward: bool) -> frozenset[str]:
+    """按配置算出本次运行实际生效的禁止清单。
+
+    开启「领取双倍奖励」只放开双倍奖励这一项，`请离` 在任何配置下都仍然禁止——
+    两者的危险性完全不同，不能因为放开一个就连带放开另一个。
+    """
+    if claim_double_reward:
+        return ALWAYS_FORBIDDEN_CLICK_ACTIONS
+    return FORBIDDEN_CLICK_ACTIONS
 
 
 @dataclass(frozen=True)
@@ -209,10 +229,11 @@ class ActionExecutor:
         dry_run: bool = True,
         min_confidence: float,
         cooldown_seconds: float = 0.5,
+        forbidden_actions: frozenset[str] = FORBIDDEN_CLICK_ACTIONS,
         save_error_screenshots: bool = False,
         on_error: Callable[[ActionIntent, BaseException, int | None], None] | None = None,
     ) -> None:
-        forbidden = FORBIDDEN_CLICK_ACTIONS & click_points.keys()
+        forbidden = forbidden_actions & click_points.keys()
         if forbidden:
             # 启动即失败，而不是等到结算页真的点下去才发现配置写错了。
             raise ValueError(
@@ -232,6 +253,7 @@ class ActionExecutor:
         self._dry_run = dry_run
         self._min_confidence = min_confidence
         self._cooldown_seconds = cooldown_seconds
+        self._forbidden_actions = forbidden_actions
         self._save_error_screenshots = save_error_screenshots
         self._on_error = on_error
 
@@ -270,6 +292,10 @@ class ActionExecutor:
             # 复用页面状态判定阈值作为动作置信度门槛的默认值，调用方仍可用
             # **overrides 显式覆盖（例如为某个动作单独设置更高的阈值）。
             min_confidence=config.min_state_confidence,
+            forbidden_actions=resolve_forbidden_actions(
+                claim_double_reward=config.claim_double_reward
+            ),
+            cooldown_seconds=config.action_cooldown_seconds,
         )
         if config.save_error_screenshots and "on_error" not in overrides:
             params["on_error"] = make_error_screenshot_hook(
@@ -336,7 +362,7 @@ class ActionExecutor:
         """
         # 硬性禁令排在所有门控之前：它与运行状态、页面、置信度都无关，
         # 且要保证日志记下的是「禁止动作」这个真实原因。
-        if intent.action in FORBIDDEN_CLICK_ACTIONS:
+        if intent.action in self._forbidden_actions:
             detail = f"动作「{intent.action}」属于禁止自动点击的按钮"
             return ActionOutcome.REJECTED_FORBIDDEN_ACTION, detail, None
 

@@ -81,6 +81,10 @@ _VALID_RUNTIME_PAYLOAD = {
     "max_error_screenshots": 100,
     "dry_run": True,
     "team_mode": "captain_recruit",
+    "claim_double_reward": False,
+    "invite_timeout_seconds": 30.0,
+    "chest_retry_seconds": 2.0,
+    "action_cooldown_seconds": 0.5,
 }
 
 

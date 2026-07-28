@@ -91,12 +91,15 @@ class AutomationRunner:
         from wechat_helper.config import load_regions_config, load_runtime_config
         from wechat_helper.lobby_detector import TeamLobbyDetector
         from wechat_helper.workflow import WorkflowStateTracker
-        from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
+        from wechat_helper.actions import resolve_forbidden_actions
         from wechat_helper.team_workflow import (
             ACTION_BULK_INVITE,
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_INVITE_LIST,
+            ACTION_CLAIM_DOUBLE_REWARD,
+            ACTION_CLOSE_CHEST,
             ACTION_PUBLISH_RECRUIT,
+            ACTION_RETURN_TO_LOBBY,
             ACTION_RETURN_TO_TERRITORY,
             ACTION_START_BATTLE,
             ACTION_START_CHALLENGE,
@@ -114,10 +117,14 @@ class AutomationRunner:
             ACTION_PUBLISH_RECRUIT,
             ACTION_BULK_INVITE,
             ACTION_START_BATTLE,
+            ACTION_CLOSE_CHEST,
+            ACTION_RETURN_TO_LOBBY,
+            ACTION_CLAIM_DOUBLE_REWARD,
         )
+        forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
         click_points = {}
         for action in clickable:
-            if action in FORBIDDEN_CLICK_ACTIONS:  # 双保险，执行器还会再校验一次
+            if action in forbidden:  # 双保险，执行器还会再校验一次
                 continue
             left, top, right, bottom = regions[action].to_pixels(width, height)
             click_points[action] = ((left + right) // 2, (top + bottom) // 2)
@@ -130,6 +137,9 @@ class AutomationRunner:
                 controller=controller,
                 min_confidence=config.min_state_confidence,
                 team_mode=config.team_mode,
+                claim_double_reward=config.claim_double_reward,
+                invite_timeout_seconds=config.invite_timeout_seconds,
+                chest_retry_seconds=config.chest_retry_seconds,
             ),
             executor=ActionExecutor.build(controller, click_points, runtime_config=config),
         )

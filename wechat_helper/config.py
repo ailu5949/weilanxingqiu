@@ -62,7 +62,13 @@ class TeamMode(Enum):
 
 @dataclass(frozen=True)
 class RuntimeConfig:
-    """运行时配置：窗口信息、热键、截图、置信度与组队路线参数。"""
+    """运行时配置：窗口信息、热键、截图、置信度、组队路线与各项行为开关。
+
+    **所有面向用户的可调参数都集中在这里**，不散落到各模块的默认值中——
+    将来做可视化界面时，UI 只需绑定这一个数据类即可枚举出全部可配置项。
+    各检测器内部的算法阈值（模板匹配分数线等）不属于此列：那些是实现细节，
+    调错会直接让识别失效，不应暴露给使用者。
+    """
 
     window_title: str
     client_size: tuple[int, int]
@@ -75,6 +81,15 @@ class RuntimeConfig:
     max_error_screenshots: int
     dry_run: bool
     team_mode: TeamMode
+    #: 胜利结算是否领取双倍奖励。默认 False——它会额外消耗每日次数，
+    #: 且可能需要观看广告，属于用户自行决定的行为。
+    claim_double_reward: bool
+    #: 发出邀请后等待队友的上限（秒），超时暂停交由人工处理。
+    invite_timeout_seconds: float
+    #: 宝箱页两次「点空白处关闭」之间的间隔（秒）。
+    chest_retry_seconds: float
+    #: 同一动作两次点击之间的最小间隔（秒），防止连点。
+    action_cooldown_seconds: float
 
 
 @dataclass(frozen=True)
@@ -107,6 +122,10 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "max_error_screenshots",
     "dry_run",
     "team_mode",
+    "claim_double_reward",
+    "invite_timeout_seconds",
+    "chest_retry_seconds",
+    "action_cooldown_seconds",
 )
 
 
@@ -191,6 +210,17 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not isinstance(dry_run, bool):
         raise ConfigError("运行时配置中的 dry_run 必须是布尔值")
 
+    claim_double_reward = data["claim_double_reward"]
+    if not isinstance(claim_double_reward, bool):
+        raise ConfigError("运行时配置中的 claim_double_reward 必须是布尔值")
+
+    seconds_fields = {}
+    for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
+        value = data[field_name]
+        if not _is_number(value) or float(value) <= 0:
+            raise ConfigError(f"运行时配置中的 {field_name} 必须是正数（秒）")
+        seconds_fields[field_name] = float(value)
+
     supported_modes = [mode.value for mode in TeamMode]
     try:
         team_mode = TeamMode(data["team_mode"])
@@ -212,6 +242,8 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         max_error_screenshots=max_error_screenshots,
         dry_run=dry_run,
         team_mode=team_mode,
+        claim_double_reward=claim_double_reward,
+        **seconds_fields,
     )
 
 
