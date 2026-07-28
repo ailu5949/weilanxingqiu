@@ -634,6 +634,55 @@ class HeroMaxStarConfigTests(unittest.TestCase):
             _load_payload(payload)
 
 
+class HeroMinKeepConfigTests(unittest.TestCase):
+    """在场最少保留几个。
+
+    合成消耗 2 个、产出 1 个，且产出的可能是别的英雄——只有两个雪姬时把它们
+    合掉，场上可能一个雪姬都不剩。默认每个英雄保留 1 个，设 0 表示不必保留。
+    """
+
+    def test_real_config_has_the_key(self):
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertIsInstance(config.hero_min_keep, dict)
+
+    def test_reads_per_hero_reservations(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_min_keep"] = {"雪姬": 1, "暴风": 0}
+
+        config = _load_payload(payload)
+
+        self.assertEqual(config.hero_min_keep, {"雪姬": 1, "暴风": 0})
+
+    def test_zero_is_allowed(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_min_keep"] = {"雪姬": 0}
+
+        self.assertEqual(_load_payload(payload).hero_min_keep, {"雪姬": 0})
+
+    def test_negative_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_min_keep"] = {"雪姬": -1}
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_more_than_the_board_can_hold_is_rejected(self):
+        """棋盘一共 12 格，保留数超过它等于「这个英雄永远不能合成」，多半是写错了。"""
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_min_keep"] = {"雪姬": 13}
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_non_integer_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["hero_min_keep"] = {"雪姬": "一个"}
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+
 class PostActionDelayRangeTests(unittest.TestCase):
     """点击后的等待改成一个区间，每次在区间内随机取值。
 

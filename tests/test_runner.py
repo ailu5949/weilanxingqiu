@@ -370,6 +370,9 @@ class HeroStarCapWiringTests(unittest.TestCase):
                 min_confidence=0.88,
             ),
             hero_max_star=caps,
+            # 关掉「最少保留几个」，隔离验证星级上限本身；保留规则由
+            # HeroMinKeepWiringTests 单独覆盖。
+            hero_min_keep={"安妮": 0, "暴风": 0},
         )
 
     def test_cap_blocks_the_merge_that_would_exceed_it(self):
@@ -391,6 +394,111 @@ class HeroStarCapWiringTests(unittest.TestCase):
 
         expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_max_star
         self.assertEqual(runner._hero_max_star, expected)  # noqa: SLF001
+
+
+class HeroMinKeepWiringTests(unittest.TestCase):
+    """`hero_min_keep` 同样必须真的传到合成决策里。"""
+
+    def _runner_with_keeps(self, keeps):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            hero_min_keep=keeps,
+        )
+
+    def test_reservation_blocks_the_last_pair(self):
+        runner = self._runner_with_keeps({"雪姬": 1})
+        slots = [("雪姬", 1), ("雪姬", 1)]
+
+        self.assertIsNone(runner._merge_pair_from_slots(slots))  # noqa: SLF001
+
+    def test_three_on_board_may_merge(self):
+        runner = self._runner_with_keeps({"雪姬": 1})
+        slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
+
+        self.assertEqual(runner._merge_pair_from_slots(slots), (0, 1))  # noqa: SLF001
+
+    def test_zero_lifts_the_reservation(self):
+        runner = self._runner_with_keeps({"雪姬": 0})
+        slots = [("雪姬", 1), ("雪姬", 1)]
+
+        self.assertEqual(runner._merge_pair_from_slots(slots), (0, 1))  # noqa: SLF001
+
+    def test_build_reads_the_reservations_from_the_real_config(self):
+        from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
+
+        runner = AutomationRunner.build(RuntimeController())
+
+        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_min_keep
+        self.assertEqual(runner._hero_min_keep, expected)  # noqa: SLF001
+
+
+def _star(level: int):
+    from wechat_helper.star_detector import StarLevel
+
+    return StarLevel(star=level, score=0.95, margin=0.2)
+
+
+class _StubHeroDetector:
+    def __init__(self, identities):
+        self._identities = identities
+
+    def identify_board(self, frame, board):
+        return self._identities
+
+
+class _StubStarDetector:
+    def __init__(self, stars):
+        self._stars = stars
+
+    def detect_board(self, frame, board, identities):
+        return self._stars
+
+    def identify(self, frame, index):
+        return None
+
+
+class UnknownStarKeepsIdentityTests(unittest.TestCase):
+    """星级认不出时，**英雄身份不能跟着一起丢掉**。
+
+    「在场最少保留几个」是按数量判的。原实现在星级为 `None` 时直接
+    `slots.append(None)`，把已经认出来的英雄身份也扔了——三个雪姬里有一个
+    星级没认出来，就会被数成两个，于是本该允许的合成被无谓地拒掉。
+    星级未知率实测约 12.5%，三个里有一个未知的概率约三分之一，不是边角情况。
+    """
+
+    def test_slot_with_known_hero_but_unknown_star_is_reported(self):
+        from wechat_helper.hero_detector import HeroIdentity
+
+        runner = AutomationRunner(
+            controller=_running_controller(),
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=_FakeDetector(),
+            executor=_FakeDetector(),
+            hero_detector=_StubHeroDetector([HeroIdentity(hero="雪姬", score=0.9)] * 3),
+            star_detector=_StubStarDetector([_star(1), _star(1), None]),
+        )
+
+        slots = runner._board_slots(_frame(), board=None)  # noqa: SLF001
+
+        self.assertEqual(slots, [("雪姬", 1), ("雪姬", 1), ("雪姬", None)])
 
 
 class ScaleIndependenceTests(unittest.TestCase):

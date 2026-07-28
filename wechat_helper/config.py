@@ -26,7 +26,11 @@ import logging
 import random
 import re
 
-from wechat_helper.policy.battle_policy import DEFAULT_MAX_STAR
+from wechat_helper.policy.battle_policy import (
+    BOARD_SLOT_COUNT,
+    DEFAULT_MAX_STAR,
+    DEFAULT_MIN_KEEP,
+)
 from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
 from wechat_helper.vision import Region
 
@@ -142,6 +146,14 @@ class RuntimeConfig:
     #: 3 星，比赌一把更划算——资源留给真正想堆的英雄。设成 1 等于该英雄
     #: 完全不参与合成。
     hero_max_star: dict[str, int]
+    #: 按英雄设定「在场最少保留几个」，未列出的英雄用
+    #: `battle_policy.DEFAULT_MIN_KEEP`（1）。
+    #:
+    #: 同样源于「合成结果随机」：合成消耗 2 个、产出 1 个，而产出的可能是
+    #: 别的英雄。手上只有两个雪姬时把它们合掉，场上很可能一个雪姬都不剩。
+    #: 因此判据按最坏情况算——`在场数量 - 2 >= 保留数` 才允许合成，也就是说
+    #: 默认（保留 1 个）下同种英雄要有 3 个才谈得上合。设成 0 表示不必保留。
+    hero_min_keep: dict[str, int]
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -191,6 +203,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "post_action_delay_min_ms",
     "post_action_delay_max_ms",
     "hero_max_star",
+    "hero_min_keep",
 )
 
 
@@ -314,6 +327,21 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
                 f"运行时配置中的 hero_max_star[{hero}]={star!r} 必须是 1~{DEFAULT_MAX_STAR} 的整数"
             )
 
+    hero_min_keep = data["hero_min_keep"]
+    if not isinstance(hero_min_keep, dict):
+        raise ConfigError("运行时配置中的 hero_min_keep 必须是「英雄名: 保留数量」的对象")
+    for hero, keep in hero_min_keep.items():
+        if not isinstance(hero, str) or not hero.strip():
+            raise ConfigError("运行时配置中的 hero_min_keep 存在空的英雄名")
+        # 上界取棋盘总格数：保留数超过它，该英雄永远凑不够「多出两个」，
+        # 等于把它彻底排除在合成之外——那是 hero_max_star 该表达的意思，
+        # 出现在这里几乎一定是写错了，报错比默默不合成更有用。
+        if not isinstance(keep, int) or isinstance(keep, bool) or not (0 <= keep <= BOARD_SLOT_COUNT):
+            raise ConfigError(
+                f"运行时配置中的 hero_min_keep[{hero}]={keep!r} 必须是 0~{BOARD_SLOT_COUNT} 的整数"
+                "（0 表示不必保留）"
+            )
+
     seconds_fields = {}
     for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
         value = data[field_name]
@@ -347,6 +375,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         focus_game_window=focus_game_window,
         unknown_grace_seconds=float(unknown_grace_seconds),
         hero_max_star=dict(hero_max_star),
+        hero_min_keep=dict(hero_min_keep),
         **delay_bounds,
         **seconds_fields,
     )

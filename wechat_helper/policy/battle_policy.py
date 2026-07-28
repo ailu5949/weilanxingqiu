@@ -36,16 +36,42 @@ DEFAULT_MAX_STAR = 4
 #: 「几星还能往上合」，与 `DEFAULT_MAX_STAR`「最高能到几星」是同一件事的两种说法。
 MAX_MERGEABLE_STAR = DEFAULT_MAX_STAR - 1
 
+#: 每个英雄在场上默认最少保留几个。
+#:
+#: 合成消耗 **2 个**、产出 **1 个**，而产出的**可能是别的英雄**。手上只有
+#: 两个雪姬时把它们合掉，很可能场上就一个雪姬都不剩了。默认保留 1 个，
+#: 意味着同种英雄要有 3 个才谈得上合成（3 - 2 = 1，仍保得住）。
+#: 设成 0 表示该英雄不必保留。
+DEFAULT_MIN_KEEP = 1
+
+#: 己方棋盘的候选格位总数，也就是场上最多能有几个英雄。
+#:
+#: 与 `board_detector.CANDIDATE_SLOTS` 的长度必须一致，由
+#: `tests/test_battle_policy.py` 锁住。之所以在纯逻辑层另立一个常量而不是
+#: 直接引用：`board_detector` 要拉 OpenCV 与 numpy，而本模块（以及引用它的
+#: `config`）刻意保持零重依赖，配置校验不该为一个数字把整套视觉库拖进来。
+BOARD_SLOT_COUNT = 12
+
+#: 一次合成消耗的英雄数量。判据里出现的那个 2 就是它，单独命名以免被当成魔数。
+_MERGE_CONSUMES = 2
+
 
 def find_merge_pair(
-    slots: Sequence[tuple[str, int] | None],
+    slots: Sequence[tuple[str, int | None] | None],
     max_star_by_hero: dict[str, int] | None = None,
+    min_keep_by_hero: dict[str, int] | None = None,
+    default_min_keep: int = DEFAULT_MIN_KEEP,
 ) -> tuple[int, int] | None:
     """在「每格是哪个英雄、几星」中找出一对可合成的格子下标。
 
-    `slots` 的元素为 ``(英雄, 星级)``，``None`` 表示该格没有英雄**或**星级
-    没认出来。两者在这里同等对待：星级不确定的格子一律不参与合成——拖错
-    英雄的代价远高于漏掉一次合成（见 `star_detector` 的同一取舍）。
+    `slots` 的元素有三种：
+
+    - ``None``——该格空着，或者连英雄是谁都没认出来；
+    - ``(英雄, None)``——认出了英雄但**星级没认出来**。它**不参与配对**
+      （拖错英雄的代价远高于漏掉一次合成，见 `star_detector` 的同一取舍），
+      但**照样算进「在场几个」**：星级未知率实测约 12.5%，若不计入，三个
+      雪姬里有一个星级没认出来就会被当成两个，白白拒掉一次合法合成；
+    - ``(英雄, 星级)``——信息齐全，正常参与。
 
     有多对可选时**先合低星**：低星合成便宜、能滚雪球，高星留着等更多同伴。
 
@@ -54,15 +80,34 @@ def find_merge_pair(
     这条规则的用处在于**合成结果是随机的**：两个 3 星安妮不一定合出 4 星
     安妮，也可能合出 4 星的别的英雄；不想要 4 星的英雄与其赌一把，不如把
     资源留给真正想堆的那个。上限设成 1 等于该英雄完全不参与合成。
+
+    `min_keep_by_hero` 按英雄设定「在场最少保留几个」，未列出的用
+    `default_min_keep`（默认 :data:`DEFAULT_MIN_KEEP`，即 1）。同样因为合成
+    结果随机——想保证场上始终留得住 N 个某英雄，只能按最坏情况算：合成会
+    让它少 2 个而产出未必是它，因此要求 ``在场数量 - 2 >= N`` 才允许合。
+    设成 0 表示不必保留。
     """
     caps = max_star_by_hero or {}
+    keeps = min_keep_by_hero or {}
+
+    # 在场数量按**英雄**统计，与星级无关——星级没认出来的格子也要算进去。
+    on_board: dict[str, int] = defaultdict(int)
+    for slot in slots:
+        if slot is not None:
+            on_board[slot[0]] += 1
+
     by_kind: dict[tuple[str, int], list[int]] = defaultdict(list)
     for index, slot in enumerate(slots):
         if slot is None:
             continue
         hero, star = slot
+        if star is None:
+            continue  # 只影响配对，上面的计数已经把它算进去了
         # 合成会把星级 +1，因此「已经到达上限」就不能再合了。
         if star >= caps.get(hero, DEFAULT_MAX_STAR):
+            continue
+        # 合成会让该英雄少 2 个，且产出未必还是它——按最坏情况保证保留数量。
+        if on_board[hero] - _MERGE_CONSUMES < keeps.get(hero, default_min_keep):
             continue
         by_kind[(hero, star)].append(index)
 

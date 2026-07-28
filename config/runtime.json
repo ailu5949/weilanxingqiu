@@ -22,5 +22,16 @@
   "unknown_grace_seconds": 20.0,
   "post_action_delay_min_ms": 800,
   "post_action_delay_max_ms": 1600,
-  "hero_max_star": {}
+  "hero_max_star": {
+    "安妮": 3,
+    "暴风": 3,
+    "河豚": 3,
+    "雪姬": 4
+  },
+  "hero_min_keep": {
+    "安妮": 1,
+    "暴风": 1,
+    "河豚": 1,
+    "雪姬": 1
+  }
 }

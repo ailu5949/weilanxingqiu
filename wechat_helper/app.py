@@ -88,6 +88,7 @@ def preflight_check() -> dict:
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
     report["hero_max_star"] = dict(config.hero_max_star)
+    report["hero_min_keep"] = dict(config.hero_min_keep)
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
@@ -292,6 +293,12 @@ def main(argv: list[str] | None = None) -> int:
         "英雄星级上限："
         + ("、".join(f"{hero}={star}星" for hero, star in sorted(caps.items())) if caps else "全部默认 4 星")
         + "　← 合成结果随机，不想要 4 星的英雄可在此设上限"
+    )
+    keeps = report["hero_min_keep"]
+    print(
+        "在场最少保留："
+        + ("、".join(f"{hero}={n}个" for hero, n in sorted(keeps.items())) if keeps else "全部默认 1 个")
+        + "　← 合成消耗 2 个产出 1 个且可能变成别的英雄，故需 保留数+2 个才会合"
     )
     low, high = report["post_action_delay_range_ms"]
     print(
