@@ -33,6 +33,7 @@ from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
+from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import TeamWorkflowEngine
@@ -44,6 +45,9 @@ LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 
 #: 需要识别三张强化卡片的页面状态。
 UPGRADE_STATE = "UPGRADE_SELECTION"
+
+#: 需要识别棋盘格位与银币/费用的页面状态。
+BATTLE_STATE = "BATTLE"
 
 #: 表示「本次执行确实发送了输入或通过了全部门控」的结果。
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
@@ -74,12 +78,16 @@ class AutomationRunner:
         engine: TeamWorkflowEngine,
         executor: ActionExecutor,
         card_detector=None,
+        board_detector=None,
+        resource_detector=None,
         lobby_states: frozenset[str] = LOBBY_STATES,
     ) -> None:
         self._controller = controller
         self._tracker = tracker
         self._detector = detector
         self._card_detector = card_detector
+        self._board_detector = board_detector
+        self._resource_detector = resource_detector
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -110,13 +118,17 @@ class AutomationRunner:
             ACTION_CLAIM_DOUBLE_REWARD,
             ACTION_CLOSE_CHEST,
             ACTION_PUBLISH_RECRUIT,
+            ACTION_OPEN_UPGRADE,
             ACTION_REFRESH_UPGRADE,
+            ACTION_SUMMON,
             ACTION_UPGRADE_CARDS,
             ACTION_RETURN_TO_LOBBY,
             ACTION_RETURN_TO_TERRITORY,
             ACTION_START_BATTLE,
             ACTION_START_CHALLENGE,
         )
+        from wechat_helper.board_detector import BoardDetector
+        from wechat_helper.resource_detector import ResourceDetector
 
         config = runtime_config if runtime_config is not None else load_runtime_config()
         regions = regions if regions is not None else load_regions_config()
@@ -134,6 +146,8 @@ class AutomationRunner:
             ACTION_RETURN_TO_LOBBY,
             ACTION_CLAIM_DOUBLE_REWARD,
             ACTION_REFRESH_UPGRADE,
+            ACTION_SUMMON,
+            ACTION_OPEN_UPGRADE,
             *ACTION_UPGRADE_CARDS,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
@@ -149,6 +163,8 @@ class AutomationRunner:
             tracker=WorkflowStateTracker.build(),
             detector=TeamLobbyDetector.build(regions=regions),
             card_detector=UpgradeCardDetector.build(regions=regions),
+            board_detector=BoardDetector.build(),
+            resource_detector=ResourceDetector.build(regions=regions),
             engine=TeamWorkflowEngine(
                 controller=controller,
                 min_confidence=config.min_state_confidence,
@@ -209,7 +225,9 @@ class AutomationRunner:
             cards = self._card_detector.detect(frame)
             logger.debug("强化卡片：%s", [(c.skill_name, c.hero_name) for c in cards])
 
-        intent = self._engine.step(state, detection.confidence, lobby, cards)
+        battle = self._detect_battle(frame) if state == BATTLE_STATE else None
+
+        intent = self._engine.step(state, detection.confidence, lobby, cards, battle)
         if intent is None:
             return TickReport(
                 state=state,
@@ -230,6 +248,41 @@ class AutomationRunner:
             intent=intent,
             outcome=outcome,
             lobby=lobby,
+        )
+
+    def _detect_battle(self, frame: Image.Image) -> BattleSnapshot | None:
+        """把棋盘与资源两次识别合成一份战斗快照，供 `battle_policy` 决策。
+
+        返回 ``None`` 表示没接上识别器，引擎会据此暂停（接线 bug 必须暴露）。
+
+        **`merge_available` 目前恒为 ``False``**：判断有没有可合成组合要先认出
+        每个格子上英雄的星级，而星级识别尚未实现（见 `docs/待解决问题.md`）。
+        这意味着当前实机跑起来只会召唤和强化、不会合成——这是已知功能缺口，
+        不是 bug；等星级识别补齐后，这里换成真实判断即可，引擎侧的 `merge`
+        分支已经就位。
+        """
+        if self._board_detector is None or self._resource_detector is None:
+            return None
+
+        board = self._board_detector.detect(frame)
+        resources = self._resource_detector.detect(frame)
+        logger.debug(
+            "棋盘：已解锁 %s / 占用 %s；召唤 %s、强化 %s",
+            board.unlocked_count,
+            board.occupied_count,
+            "可" if resources.can_afford_summon else "不可",
+            "可" if resources.can_afford_upgrade else "不可",
+        )
+        return BattleSnapshot(
+            # 一格一个英雄，因此「英雄数」与「占用格数」取同一个值。
+            hero_count=board.occupied_count,
+            unlocked_slots=board.unlocked_count,
+            occupied_slots=board.occupied_count,
+            merge_available=False,
+            can_afford_summon=resources.can_afford_summon,
+            can_afford_upgrade=resources.can_afford_upgrade,
+            summon_cost=resources.summon_cost,
+            upgrade_cost=resources.upgrade_cost,
         )
 
     def _log_state_change(self, state: str, confidence: float) -> None:

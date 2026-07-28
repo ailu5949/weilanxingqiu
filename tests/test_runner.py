@@ -63,17 +63,48 @@ def _running_controller() -> RuntimeController:
     return controller
 
 
+def _board(occupied: int = 3, unlocked: int = 7):
+    """构造一个只有 `unlocked_count`/`occupied_count` 有意义的假棋盘快照。"""
+    from wechat_helper.board_detector import BoardSnapshot, SlotState
+
+    slots = (
+        (SlotState.OCCUPIED,) * occupied
+        + (SlotState.EMPTY,) * (unlocked - occupied)
+        + (SlotState.LOCKED,) * (12 - unlocked)
+    )
+    return BoardSnapshot(slots=slots)
+
+
+def _resources(summon: bool = True, upgrade: bool = True, summon_cost=30, upgrade_cost=100):
+    from wechat_helper.resource_detector import ResourceSnapshot
+
+    return ResourceSnapshot(
+        can_afford_summon=summon,
+        can_afford_upgrade=upgrade,
+        coins=500,
+        summon_cost=summon_cost,
+        upgrade_cost=upgrade_cost,
+    )
+
+
 def _build_runner(
     *,
     controller: RuntimeController,
     tracker: _FakeTracker,
     detector: _FakeDetector | None = None,
+    board_detector: _FakeDetector | None = None,
+    resource_detector: _FakeDetector | None = None,
     clicks: list | None = None,
 ) -> AutomationRunner:
     engine = TeamWorkflowEngine(controller=controller, min_confidence=0.88)
     executor = ActionExecutor(
         controller=controller,
-        click_points={"主城合作模式入口": (100, 200), "挑战按钮": (150, 900)},
+        click_points={
+            "主城合作模式入口": (100, 200),
+            "挑战按钮": (150, 900),
+            "召唤按钮": (390, 1010),
+            "强化按钮": (200, 1010),
+        },
         window_title="永远的蔚蓝星球",
         find_window=lambda title: 100,
         is_window_foreground=lambda hwnd: True,
@@ -86,6 +117,8 @@ def _build_runner(
         controller=controller,
         tracker=tracker,
         detector=detector or _FakeDetector(),
+        board_detector=board_detector or _FakeDetector(_board()),
+        resource_detector=resource_detector or _FakeDetector(_resources()),
         engine=engine,
         executor=executor,
     )
@@ -158,6 +191,71 @@ class TickWiringTests(unittest.TestCase):
         self.assertEqual(tracker.observed, [], msg="暂停时不应继续做识别")
 
 
+class BattleWiringTests(unittest.TestCase):
+    """BATTLE 页面：棋盘 + 资源两个识别结果合成 `BattleSnapshot` 喂给引擎。"""
+
+    def test_battle_detectors_are_only_used_on_the_battle_state(self):
+        controller = _running_controller()
+        board, resources = _FakeDetector(_board()), _FakeDetector(_resources())
+        runner = _build_runner(
+            controller=controller,
+            tracker=_FakeTracker("MAIN_CITY"),
+            board_detector=board,
+            resource_detector=resources,
+        )
+
+        runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual((board.calls, resources.calls), (0, 0))
+
+    def test_summon_is_clicked_through_the_whole_chain(self):
+        controller = _running_controller()
+        clicks: list = []
+        runner = _build_runner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            board_detector=_FakeDetector(_board(occupied=3, unlocked=7)),
+            resource_detector=_FakeDetector(_resources(summon_cost=30, upgrade_cost=100)),
+            clicks=clicks,
+        )
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(report.intent.action, "召唤按钮")
+        self.assertEqual(report.outcome, ActionOutcome.EXECUTED)
+        self.assertEqual(clicks, [(390, 1010)])
+
+    def test_upgrade_panel_is_opened_when_summoning_costs_more(self):
+        controller = _running_controller()
+        clicks: list = []
+        runner = _build_runner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            board_detector=_FakeDetector(_board(occupied=3, unlocked=7)),
+            resource_detector=_FakeDetector(_resources(summon_cost=110, upgrade_cost=100)),
+            clicks=clicks,
+        )
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(report.intent.action, "强化按钮")
+        self.assertEqual(clicks, [(200, 1010)])
+
+    def test_full_board_stops_summoning(self):
+        """已解锁格子全被占满时不能再召唤，应转为强化。"""
+        controller = _running_controller()
+        runner = _build_runner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            board_detector=_FakeDetector(_board(occupied=7, unlocked=7)),
+            resource_detector=_FakeDetector(_resources(summon_cost=30, upgrade_cost=100)),
+        )
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(report.intent.action, "强化按钮")
+
+
 class LoggingTests(unittest.TestCase):
     """关键环节必须留下日志——否则实机运行时无法判断程序为什么停。"""
 
@@ -214,13 +312,20 @@ class ProductionWiringTests(unittest.TestCase):
 
     def test_build_registers_click_points_for_every_captain_recruit_action(self):
         from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
-        from wechat_helper.team_workflow import ACTION_ENTER_COOP_MODE, ACTION_START_BATTLE
+        from wechat_helper.team_workflow import (
+            ACTION_ENTER_COOP_MODE,
+            ACTION_OPEN_UPGRADE,
+            ACTION_START_BATTLE,
+            ACTION_SUMMON,
+        )
 
         runner = AutomationRunner.build(RuntimeController())
 
         registered = runner._executor._click_points  # noqa: SLF001 - 断言装配结果
         self.assertIn(ACTION_ENTER_COOP_MODE, registered)
         self.assertIn(ACTION_START_BATTLE, registered)
+        self.assertIn(ACTION_SUMMON, registered)
+        self.assertIn(ACTION_OPEN_UPGRADE, registered)
         self.assertEqual(
             FORBIDDEN_CLICK_ACTIONS & registered.keys(),
             set(),

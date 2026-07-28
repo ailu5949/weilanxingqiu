@@ -79,6 +79,7 @@ import time
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
+from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority, choose_skill
 from wechat_helper.policy.team_policy import (
     ChallengeDecision,
@@ -120,6 +121,12 @@ ACTION_CLAIM_DOUBLE_REWARD = "双倍奖励按钮"
 ACTION_UPGRADE_CARDS = ("强化卡片_左", "强化卡片_中", "强化卡片_右")
 #: 三张卡都不在优先级配置中时点击"刷新"，每局只允许一次。
 ACTION_REFRESH_UPGRADE = "刷新按钮"
+#: 战斗中点击"召唤"，在随机空格位上放置一个新英雄。
+ACTION_SUMMON = "召唤按钮"
+#: 战斗中点击"强化"，打开三选一的强化弹窗（即 `UPGRADE_SELECTION` 页面）。
+#: 注意它只是**打开面板**，选哪张卡由 :meth:`TeamWorkflowEngine._decide_upgrade`
+#: 在下一个页面状态里决定。
+ACTION_OPEN_UPGRADE = "强化按钮"
 
 #: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
 #: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
@@ -251,6 +258,7 @@ class TeamWorkflowEngine:
         confidence: float,
         lobby: TeamLobbySnapshot | None = None,
         cards: list[SkillChoice] | None = None,
+        battle: BattleSnapshot | None = None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -287,7 +295,7 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_low_confidence")
             return None
 
-        return self._decide(state, confidence, lobby, cards)
+        return self._decide(state, confidence, lobby, cards, battle)
 
     def _decide(
         self,
@@ -295,9 +303,10 @@ class TeamWorkflowEngine:
         confidence: float,
         lobby: TeamLobbySnapshot | None = None,
         cards: list[SkillChoice] | None = None,
+        battle: BattleSnapshot | None = None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
-        return self._decide_captain_recruit(state, confidence, lobby, cards)
+        return self._decide_captain_recruit(state, confidence, lobby, cards, battle)
 
     def _decide_captain_recruit(
         self,
@@ -305,6 +314,7 @@ class TeamWorkflowEngine:
         confidence: float,
         lobby: TeamLobbySnapshot | None,
         cards: list[SkillChoice] | None = None,
+        battle: BattleSnapshot | None = None,
     ) -> ActionIntent | None:
         """`TeamMode.CAPTAIN_RECRUIT`：自己当队长，招募野区队友。"""
         if state == "HOME":
@@ -321,13 +331,15 @@ class TeamWorkflowEngine:
             return self._decide_invite_dialog(state, confidence)
         if state == "TEAM_READY":
             return self._decide_team_ready(state, confidence, lobby)
+        if state == "BATTLE":
+            return self._decide_battle(state, confidence, battle)
         if state == "BOSS_CHEST":
             return self._decide_boss_chest(state, confidence)
         if state == "UPGRADE_SELECTION":
             return self._decide_upgrade(state, confidence, cards)
         if state == "VICTORY_RESULT":
             return self._decide_victory(state, confidence)
-        # 其余状态（BATTLE/UPGRADE_SELECTION/...）交由后续任务处理。
+        # 其余状态（失败结算等）交由后续任务处理。
         return None
 
     def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
@@ -351,6 +363,9 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_REFRESH_UPGRADE:
             # 每局只能刷新一次；与其它幂等标记一样，确认成功后才置位。
             self.session.upgrade_refresh_used = True
+        elif intent.action == ACTION_SUMMON:
+            # 每召唤 5 次随机解锁 1 格；只统计确认成功的召唤，被拒绝的不算。
+            self.session.summon_count += 1
 
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
         if not self.session.recruit_published:
@@ -395,6 +410,33 @@ class TeamWorkflowEngine:
         elif decision is ChallengeDecision.PAUSE_TICKET_UNKNOWN:
             self._controller.pause("pause_ticket_unknown")
         # ChallengeDecision.WAIT：队友未到齐或挑战按钮尚不可用，继续等待。
+        return None
+
+    def _decide_battle(
+        self, state: str, confidence: float, battle: BattleSnapshot | None
+    ) -> ActionIntent | None:
+        """战斗中：把 `battle_policy` 的决策翻译成「召唤」或「打开强化面板」。
+
+        `wait`（钱不够）返回 ``None`` 继续等下一帧——这是正常的战斗节奏，不是
+        异常，绝不能暂停整个流程；而 `battle` 缺失说明调用方没接上棋盘/资源
+        识别，那是接线 bug，必须暂停暴露出来（与强化选卡的处理一致）。
+
+        `merge` 目前一律暂停：合成要先认出英雄星级，而星级识别尚未实现（方法
+        已验证但缺样本，见 `docs/待解决问题.md`）。宁可停下等人工，也不能在
+        「明明可以合成」时假装看不见、继续召唤把棋盘占满。
+        """
+        if battle is None:
+            self._controller.pause("pause_battle_snapshot_missing")
+            return None
+
+        action = choose_battle_action(battle)
+        if action == "summon":
+            return self._make_intent(ACTION_SUMMON, state, confidence)
+        if action == "upgrade":
+            return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
+        if action == "merge":
+            self._controller.pause("pause_merge_not_implemented")
+        # "wait"：银币不足，继续攒钱，不产生任何动作。
         return None
 
     def _decide_upgrade(

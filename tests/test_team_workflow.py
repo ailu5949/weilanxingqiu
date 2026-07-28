@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """``wechat_helper.team_workflow`` 的单元测试。
 
 覆盖 Task 5 的范围：主城 → 合作模式待机 → 组队大厅（空）→ 邀请列表 →
@@ -29,8 +29,13 @@ from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
-from wechat_helper.team_workflow import TeamWorkflowEngine
+from wechat_helper.team_workflow import (
+    ACTION_OPEN_UPGRADE,
+    ACTION_SUMMON,
+    TeamWorkflowEngine,
+)
 
 
 class _FakeClock:
@@ -163,6 +168,98 @@ class UpgradeSelectionTests(unittest.TestCase):
         self.assertIsNone(intent)
         self.assertEqual(controller.state, RuntimeState.PAUSED)
         self.assertEqual(controller.last_action, "pause_upgrade_snapshot_missing")
+
+
+def _battle(**overrides) -> BattleSnapshot:
+    """基准战斗快照：什么都买得起、盘上有空位、无可合成组合。"""
+    defaults = dict(
+        hero_count=3,
+        unlocked_slots=7,
+        occupied_slots=3,
+        merge_available=False,
+        can_afford_summon=True,
+        can_afford_upgrade=True,
+        summon_cost=90,
+        upgrade_cost=100,
+    )
+    defaults.update(overrides)
+    return BattleSnapshot(**defaults)
+
+
+class BattleTests(unittest.TestCase):
+    """BATTLE 页面：把 `battle_policy` 的决策翻译成召唤/强化点击意图。"""
+
+    def test_summons_when_policy_chooses_summon(self):
+        engine, _, _ = _build_engine()
+
+        intent = engine.step(
+            "BATTLE", confidence=0.95, battle=_battle(summon_cost=30, upgrade_cost=100)
+        )
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_SUMMON)
+
+    def test_opens_upgrade_panel_when_policy_chooses_upgrade(self):
+        engine, _, _ = _build_engine()
+
+        intent = engine.step(
+            "BATTLE", confidence=0.95, battle=_battle(summon_cost=110, upgrade_cost=100)
+        )
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_OPEN_UPGRADE)
+
+    def test_returns_no_intent_when_nothing_is_affordable(self):
+        engine, controller, _ = _build_engine()
+
+        intent = engine.step(
+            "BATTLE",
+            confidence=0.95,
+            battle=_battle(can_afford_summon=False, can_afford_upgrade=False),
+        )
+
+        self.assertIsNone(intent)
+        # 钱不够只是等着攒钱，属于正常战斗节奏，绝不能暂停整个流程。
+        self.assertIs(controller.state, RuntimeState.RUNNING)
+
+    def test_pauses_when_battle_snapshot_is_missing(self):
+        """没接上棋盘/资源识别是接线 bug，必须暂停暴露，不能静默空转。"""
+        engine, controller, _ = _build_engine()
+
+        intent = engine.step("BATTLE", confidence=0.95)
+
+        self.assertIsNone(intent)
+        self.assertIs(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_battle_snapshot_missing")
+
+    def test_pauses_when_a_merge_is_available_because_merging_is_unimplemented(self):
+        """合成依赖尚未实现的星级识别；识别到可合成却不会合成时暂停而非绕过。"""
+        engine, controller, _ = _build_engine()
+
+        intent = engine.step("BATTLE", confidence=0.95, battle=_battle(merge_available=True))
+
+        self.assertIsNone(intent)
+        self.assertIs(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_merge_not_implemented")
+
+    def test_summon_count_increases_only_after_a_confirmed_execution(self):
+        engine, _, _ = _build_engine()
+        snapshot = _battle(summon_cost=30, upgrade_cost=100)
+
+        intent = engine.step("BATTLE", confidence=0.95, battle=snapshot)
+        self.assertEqual(engine.session.summon_count, 0)
+
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertEqual(engine.session.summon_count, 1)
+
+    def test_summon_count_does_not_increase_when_the_click_is_rejected(self):
+        engine, _, _ = _build_engine()
+        snapshot = _battle(summon_cost=30, upgrade_cost=100)
+
+        intent = engine.step("BATTLE", confidence=0.95, battle=snapshot)
+        engine.notify_result(intent, ActionOutcome.REJECTED_COOLDOWN)
+
+        self.assertEqual(engine.session.summon_count, 0)
 
 
 class TeamModeTests(unittest.TestCase):
