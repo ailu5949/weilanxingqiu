@@ -39,6 +39,7 @@
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -149,6 +150,21 @@ class ActionIntent:
     drag_from: tuple[int, int] | None = None
     drag_to: tuple[int, int] | None = None
     wait_seconds: float = 0.0
+
+
+#: 动作日志最多保留多少条。
+#:
+#: 这是个**常驻**程序，无界增长的列表就是内存泄漏。实测跑 3000 帧后进程多出
+#: 6353 个存活对象、850 KB 内存；按 150 毫秒一帧折算约 6.8 MB/小时，通宵挂机
+#: 会累积到几十兆。更麻烦的是存活对象数一直涨，GC 每次都要多扫一遍，程序会
+#: 越跑越慢。
+#:
+#: 日志条目持有 `ActionIntent` 的引用，因此这条上限同时挡住了两处增长——
+#: 意图对象本身也跟着一起释放了。
+#:
+#: 取 200：生产代码只读最近一条（`runner` 取 `log[-1].detail` 说明这次为什么
+#: 被拒），留两百条足够人工回看一段时间内发生了什么，也就几十 KB。
+MAX_ACTION_LOG_ENTRIES = 200
 
 
 @dataclass(frozen=True)
@@ -265,7 +281,9 @@ class ActionExecutor:
         self._confirmed_state = UNKNOWN_STATE
         self._confirmed_version = -1
         self._last_action_time: dict[str, float] = {}
-        self._log: list[ActionLogEntry] = []
+        # 用定长队列而不是列表：满了自动丢最旧的一条，不需要任何清理逻辑，
+        # 也不可能忘记清理。
+        self._log: deque[ActionLogEntry] = deque(maxlen=MAX_ACTION_LOG_ENTRIES)
 
     @classmethod
     def build(

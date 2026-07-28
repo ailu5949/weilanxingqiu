@@ -645,3 +645,81 @@ class ErrorScreenshotHookTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActionLogIsBoundedTests(unittest.TestCase):
+    """动作日志必须有上限——常驻程序里无界增长就是内存泄漏。
+
+    实测：跑 3000 帧后进程多出 6353 个存活对象、850 KB 内存，两处增长点
+    （`team_workflow._make_intent` 与 `actions` 的日志追加）其实是同一个根因——
+    日志条目持有 `ActionIntent` 的引用，日志不清理，意图对象也就永远不释放。
+
+    按 150 毫秒一帧折算约 6.8 MB/小时，通宵挂机会累积到几十兆；更麻烦的是存活
+    对象数一直涨，GC 每次都要多扫一遍，程序会越跑越慢。
+
+    生产代码只读最近一条（`runner` 取 `log[-1].detail`），保留全部历史没有用处。
+    """
+
+    def _executor(self, **overrides):
+        params = dict(
+            controller=_running_controller(),
+            click_points={"主城合作模式入口": (10, 20)},
+            window_title="永远的蔚蓝星球",
+            find_window=lambda title: 1,
+            is_window_foreground=lambda hwnd: True,
+            click=lambda hwnd, x, y: None,
+            dry_run=True,
+            min_confidence=0.5,
+            cooldown_seconds=0.0,
+        )
+        params.update(overrides)
+        return ActionExecutor(**params)
+
+    def test_log_stops_growing_past_the_cap(self):
+        from wechat_helper.actions import MAX_ACTION_LOG_ENTRIES
+
+        executor = self._executor()
+        executor.confirm_state("MAIN_CITY", 1)
+
+        for _ in range(MAX_ACTION_LOG_ENTRIES + 500):
+            executor.execute(
+                ActionIntent(
+                    action="主城合作模式入口",
+                    kind=ActionKind.CLICK,
+                    state="MAIN_CITY",
+                    state_version=1,
+                    confidence=0.9,
+                )
+            )
+
+        self.assertEqual(len(executor.log), MAX_ACTION_LOG_ENTRIES)
+
+    def test_the_most_recent_entry_is_kept(self):
+        """裁掉的必须是旧的——`runner` 靠 `log[-1]` 说明这次为什么被拒。"""
+        from wechat_helper.actions import MAX_ACTION_LOG_ENTRIES
+
+        executor = self._executor()
+        executor.confirm_state("MAIN_CITY", 1)
+        for _ in range(MAX_ACTION_LOG_ENTRIES + 10):
+            executor.execute(
+                ActionIntent(
+                    action="主城合作模式入口",
+                    kind=ActionKind.CLICK,
+                    state="MAIN_CITY",
+                    state_version=1,
+                    confidence=0.9,
+                )
+            )
+
+        # 换一个会被拒的意图，它必须出现在末尾
+        executor.execute(
+            ActionIntent(
+                action="没登记坐标的动作",
+                kind=ActionKind.CLICK,
+                state="MAIN_CITY",
+                state_version=1,
+                confidence=0.9,
+            )
+        )
+
+        self.assertEqual(executor.log[-1].intent.action, "没登记坐标的动作")

@@ -1069,17 +1069,26 @@ class DailyBattleLimitTests(unittest.TestCase):
 
         self.assertEqual(progress.recorded, 0)
 
-    def test_stops_before_starting_a_battle_once_the_limit_is_reached(self):
+    def test_pauses_once_the_limit_is_reached(self):
+        """打满了就暂停。
+
+        暂停之后主循环不会再截图（只在 RUNNING 时抓帧），因此不会继续产生
+        缓存文件，也不会再点击。
+        """
         progress = _FakeDailyProgress(reached=True)
         engine, controller = self._engine(progress)
         lobby = self._lobby()
 
-        with self.assertLogs("wechat_helper", level="INFO"):
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
             intent = engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
 
         self.assertIsNone(intent, msg="打满了就不该再点挑战，哪怕票还有")
         self.assertEqual(controller.state, RuntimeState.PAUSED)
         self.assertEqual(controller.last_action, "pause_daily_limit_reached")
+        self.assertTrue(
+            any("上限" in line for line in captured.output),
+            msg=f"暂停必须说明原因，实际：{captured.output}",
+        )
 
     def test_challenges_normally_below_the_limit(self):
         progress = _FakeDailyProgress(reached=False)

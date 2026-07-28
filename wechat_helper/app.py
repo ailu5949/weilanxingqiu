@@ -9,6 +9,7 @@ from wechat_helper.actions import ActionOutcome
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
 from wechat_helper.policy.skill_policy import load_skill_priorities
+from wechat_helper.capture_loop import CaptureLoopStep
 from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController, RuntimeState, START_HOTKEY, STOP_HOTKEY
 from wechat_helper.window import (
@@ -175,45 +176,43 @@ def run_resident() -> int:
     size_checked = False
     foreground_keeper = ForegroundKeeper()
 
-    def worker() -> None:
+    def _first_frame_check(frame) -> None:
+        """首帧自检客户区尺寸——尺寸不符会让所有相对坐标整体偏移。"""
         nonlocal size_checked
+        if not size_checked:
+            runner.check_client_size(frame.size)
+            size_checked = True
+
+    def _capture(hwnd):
+        if not size_checked and runtime_config.normalize_window_size:
+            _normalize_window(hwnd, runtime_config.client_size)
+        # `capture_client` 是上下文管理器；这里取出图像交给 CaptureLoopStep，
+        # 由它在用完后关闭（见其 `finally` 分支）。
+        with capture_client(hwnd) as frame:
+            return frame.copy()
+
+    step = CaptureLoopStep(
+        controller=controller,
+        find_window=find_window_by_title,
+        capture=_capture,
+        tick=runner.tick,
+        ensure_foreground=foreground_keeper.ensure,
+        window_title=runtime_config.window_title,
+        focus_game_window=runtime_config.focus_game_window,
+        on_frame=_first_frame_check,
+    )
+
+    def worker() -> None:
         while not stop_event.is_set():
-            if controller.state is RuntimeState.RUNNING:
-                hwnd = find_window_by_title(runtime_config.window_title)
-                if hwnd is None:
-                    controller.pause("pause_game_window_not_found")
-                else:
-                    if runtime_config.focus_game_window:
-                        # **每帧都确认前台，掉了就切回来。** 原先是「启动时切
-                        # 一次」的一次性闩锁：切成功之后就再也不管，使用者中途
-                        # 切到别的窗口，之后每个动作都被前台门控拒绝，日志如实
-                        # 说了「窗口不在前台」，但程序不会自己切回来。提示是
-                        # 对的，只提示不恢复等于把程序能做的事推给了人。
-                        #
-                        # 已在前台时什么都不做，不反复抢焦点；告警每轮只发一次。
-                        foreground_keeper.ensure(hwnd)
-                    if not size_checked and runtime_config.normalize_window_size:
-                        _normalize_window(hwnd, runtime_config.client_size)
-                    with capture_client(hwnd) as frame:
-                        if not size_checked:
-                            # 只在首帧自检一次：尺寸不符会让所有相对坐标整体偏移。
-                            runner.check_client_size(frame.size)
-                            size_checked = True
-                        try:
-                            report = runner.tick(frame, time.monotonic() * 1000.0)
-                        except Exception as exc:  # noqa: BLE001 - 工作线程绝不能崩
-                            controller.pause("pause_tick_error")
-                            logging.exception("处理画面时发生异常：%s", exc)
-                        else:
-                            if report.outcome in _EXECUTED_OUTCOMES:
-                                # 点击会让画面进入切换过程，立刻抓下一帧只会拍到
-                                # 中间态——既浪费一次识别，又容易把过场误判成未知
-                                # 页面。实测点完「开始挑战」0.49 秒后截图，拍到的
-                                # 还是加载中的画面。等界面稳定再看，与人的节奏一致。
-                                # 等待时长在配置区间内随机：固定间隔本身就是
-                                # 「非人操作」的特征。随机化不影响任何判定——
-                                # 等待只是让界面稳定，等多等少都不改变决策。
-                                time.sleep(runtime_config.next_post_action_delay_seconds())
+            report = step.run_once()
+            if report is not None and report.outcome in _EXECUTED_OUTCOMES:
+                # 点击会让画面进入切换过程，立刻抓下一帧只会拍到中间态——既浪费
+                # 一次识别，又容易把过场误判成未知页面。实测点完「开始挑战」
+                # 0.49 秒后截图，拍到的还是加载中的画面。
+                #
+                # 等待时长在配置区间内随机：固定间隔本身就是「非人操作」的特征。
+                # 随机化不影响任何判定——等待只是让界面稳定，等多等少都不改变决策。
+                time.sleep(runtime_config.next_post_action_delay_seconds())
             time.sleep(runtime_config.capture_interval_ms / 1000.0)
 
     thread = threading.Thread(target=worker, name="game-worker", daemon=True)
@@ -297,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     print("  ④ 其余候选先合低星")
     print(
         f"今日局数：{report['daily_progress']}"
-        "　← 打满就停（票券还有也不打），跨天自动清零"
+        "　← 打满就暂停（票券还有也不打，暂停后不再截图），跨天自动清零"
     )
     low, high = report["post_action_delay_range_ms"]
     print(

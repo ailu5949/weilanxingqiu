@@ -523,6 +523,9 @@ class TeamWorkflowEngine:
                 self.daily_progress.describe(),
                 lobby.challenge_tickets if lobby is not None else "未知",
             )
+            # 暂停即可：主循环只在 RUNNING 时截图，暂停后不会再产生任何画面
+            # 与缓存文件，也不会再点击。留在暂停而不是退出，是为了让使用者能
+            # 看到状态、需要时按 F8 继续（例如手动确认要不要超额再打几局）。
             self._controller.pause("pause_daily_limit_reached")
             return None
 
