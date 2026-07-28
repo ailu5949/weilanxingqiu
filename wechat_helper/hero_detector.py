@@ -45,8 +45,8 @@ from wechat_helper.vision import Region
 
 #: 单格英雄模板目录（每个英雄一个子目录），与 `assets.catalog` 使用同一份素材。
 DEFAULT_HERO_ROOT = Path(__file__).resolve().parent.parent / "英雄"
-#: 非英雄目录：棋盘参考图与尚未细分的候选素材。
-_NON_HERO_DIRS = frozenset({"棋盘+英雄", "提取候选"})
+#: `英雄/` 下不是英雄模板的子目录（棋盘参考图供测试与标定使用，不含单格模板）。
+_NON_HERO_DIRS = frozenset({"棋盘+英雄"})
 
 #: 搜索窗口相对格子四周各扩这一比例——模板可能比格子本身还大。
 SEARCH_PADDING = 0.35
