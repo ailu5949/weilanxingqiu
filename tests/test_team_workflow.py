@@ -29,6 +29,7 @@ from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 
@@ -66,6 +67,7 @@ def _build_engine(
     min_confidence: float = 0.88,
     team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
     claim_double_reward: bool = False,
+    skill_priorities=None,
 ) -> tuple[TeamWorkflowEngine, RuntimeController, _FakeClock]:
     controller = controller or _running_controller()
     clock = clock or _FakeClock()
@@ -76,8 +78,91 @@ def _build_engine(
         min_confidence=min_confidence,
         team_mode=team_mode,
         claim_double_reward=claim_double_reward,
+        skill_priorities=skill_priorities if skill_priorities is not None else _PRIORITIES,
     )
     return engine, controller, clock
+
+
+#: 测试用优先级：风如刀刃(02) 高于 剧毒旋风(06)；身强体壮不在列表。
+_PRIORITIES = (
+    SkillPriority(rank=2, skill_name="风如刀刃", hero_name="暴风"),
+    SkillPriority(rank=6, skill_name="剧毒旋风", hero_name="暴风"),
+)
+
+
+def _cards(*specs) -> list[SkillChoice]:
+    return [
+        SkillChoice(skill_name=skill, hero_name=hero, card_index=index)
+        for index, (skill, hero) in enumerate(specs)
+    ]
+
+
+class UpgradeSelectionTests(unittest.TestCase):
+    """强化选卡：按优先级选，与卡片位置无关；无匹配时每局刷新一次。"""
+
+    def test_selects_the_highest_priority_card_by_position(self):
+        engine, _controller, _clock = _build_engine()
+        cards = _cards(("剧毒旋风", "暴风"), ("身强体壮", "安妮"), ("风如刀刃", "暴风"))
+
+        intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(intent.action, "强化卡片_右", msg="风如刀刃排 02，应选右侧")
+
+    def test_selects_left_card_when_it_has_the_best_priority(self):
+        engine, _controller, _clock = _build_engine()
+        cards = _cards(("风如刀刃", "暴风"), ("身强体壮", "安妮"), ("剧毒旋风", "暴风"))
+
+        intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(intent.action, "强化卡片_左")
+
+    def test_refreshes_once_when_no_card_is_configured(self):
+        engine, _controller, _clock = _build_engine()
+        cards = _cards(("身强体壮", "安妮"), ("大力熊掌", "安妮"), ("熊熊烈火", "安妮"))
+
+        intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(intent.action, "刷新按钮")
+
+    def test_refresh_flag_only_set_after_the_click_succeeds(self):
+        engine, _controller, _clock = _build_engine()
+        cards = _cards(("身强体壮", "安妮"), ("大力熊掌", "安妮"), ("熊熊烈火", "安妮"))
+        intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+        self.assertFalse(engine.session.upgrade_refresh_used)
+
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertTrue(engine.session.upgrade_refresh_used)
+
+    def test_picks_left_card_after_refresh_still_has_no_match(self):
+        """每局只刷新一次；刷新后仍无配置技能时选左侧第一张。"""
+        engine, _controller, _clock = _build_engine()
+        cards = _cards(("身强体壮", "安妮"), ("大力熊掌", "安妮"), ("熊熊烈火", "安妮"))
+        first = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        second = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=cards)
+
+        self.assertEqual(second.action, "强化卡片_左")
+
+    def test_unreadable_cards_produce_no_action_and_no_pause(self):
+        """识别不出三张卡时本帧不决策，等下一帧重试——不是异常，不该暂停。"""
+        engine, controller, _clock = _build_engine()
+
+        intent = engine.step("UPGRADE_SELECTION", confidence=0.95, cards=[])
+
+        self.assertIsNone(intent)
+        self.assertEqual(controller.state, RuntimeState.RUNNING)
+
+    def test_missing_cards_snapshot_pauses(self):
+        """调用方没提供卡片快照说明接线漏了，暂停而非静默空转。"""
+        engine, controller, _clock = _build_engine()
+
+        intent = engine.step("UPGRADE_SELECTION", confidence=0.95)
+
+        self.assertIsNone(intent)
+        self.assertEqual(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_upgrade_snapshot_missing")
 
 
 class TeamModeTests(unittest.TestCase):

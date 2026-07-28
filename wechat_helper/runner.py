@@ -42,6 +42,9 @@ logger = logging.getLogger(__name__)
 #: 需要组队大厅画面快照的页面状态；其余状态不必做这次模板匹配。
 LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 
+#: 需要识别三张强化卡片的页面状态。
+UPGRADE_STATE = "UPGRADE_SELECTION"
+
 #: 表示「本次执行确实发送了输入或通过了全部门控」的结果。
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
@@ -70,11 +73,13 @@ class AutomationRunner:
         detector,
         engine: TeamWorkflowEngine,
         executor: ActionExecutor,
+        card_detector=None,
         lobby_states: frozenset[str] = LOBBY_STATES,
     ) -> None:
         self._controller = controller
         self._tracker = tracker
         self._detector = detector
+        self._card_detector = card_detector
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -88,8 +93,14 @@ class AutomationRunner:
         一一对应（见 `tests/test_captain_recruit_flow.py` 的一致性校验）。
         禁止点击的动作不会进入点击点表，由 `ActionExecutor` 在构造时把关。
         """
-        from wechat_helper.config import load_regions_config, load_runtime_config
+        from wechat_helper.config import (
+            DEFAULT_SKILL_PRIORITY_PATH,
+            load_regions_config,
+            load_runtime_config,
+        )
         from wechat_helper.lobby_detector import TeamLobbyDetector
+        from wechat_helper.policy.skill_policy import load_skill_priorities
+        from wechat_helper.upgrade_detector import UpgradeCardDetector
         from wechat_helper.workflow import WorkflowStateTracker
         from wechat_helper.actions import resolve_forbidden_actions
         from wechat_helper.team_workflow import (
@@ -99,6 +110,8 @@ class AutomationRunner:
             ACTION_CLAIM_DOUBLE_REWARD,
             ACTION_CLOSE_CHEST,
             ACTION_PUBLISH_RECRUIT,
+            ACTION_REFRESH_UPGRADE,
+            ACTION_UPGRADE_CARDS,
             ACTION_RETURN_TO_LOBBY,
             ACTION_RETURN_TO_TERRITORY,
             ACTION_START_BATTLE,
@@ -120,6 +133,8 @@ class AutomationRunner:
             ACTION_CLOSE_CHEST,
             ACTION_RETURN_TO_LOBBY,
             ACTION_CLAIM_DOUBLE_REWARD,
+            ACTION_REFRESH_UPGRADE,
+            *ACTION_UPGRADE_CARDS,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
         click_points = {}
@@ -133,6 +148,7 @@ class AutomationRunner:
             controller=controller,
             tracker=WorkflowStateTracker.build(),
             detector=TeamLobbyDetector.build(regions=regions),
+            card_detector=UpgradeCardDetector.build(regions=regions),
             engine=TeamWorkflowEngine(
                 controller=controller,
                 min_confidence=config.min_state_confidence,
@@ -140,6 +156,7 @@ class AutomationRunner:
                 claim_double_reward=config.claim_double_reward,
                 invite_timeout_seconds=config.invite_timeout_seconds,
                 chest_retry_seconds=config.chest_retry_seconds,
+                skill_priorities=tuple(load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)),
             ),
             executor=ActionExecutor.build(controller, click_points, runtime_config=config),
         )
@@ -187,7 +204,12 @@ class AutomationRunner:
         if lobby is not None:
             logger.debug("组队大厅快照：%s", lobby)
 
-        intent = self._engine.step(state, detection.confidence, lobby)
+        cards = None
+        if state == UPGRADE_STATE and self._card_detector is not None:
+            cards = self._card_detector.detect(frame)
+            logger.debug("强化卡片：%s", [(c.skill_name, c.hero_name) for c in cards])
+
+        intent = self._engine.step(state, detection.confidence, lobby, cards)
         if intent is None:
             return TickReport(
                 state=state,

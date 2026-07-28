@@ -79,6 +79,7 @@ import time
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
+from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority, choose_skill
 from wechat_helper.policy.team_policy import (
     ChallengeDecision,
     TeamLobbySnapshot,
@@ -113,6 +114,12 @@ ACTION_RETURN_TO_LOBBY = "返回按钮"
 #: 胜利结算页点击"双倍奖励"。**默认不点**，由 `config/runtime.json` 的
 #: `claim_double_reward` 开启——它会额外消耗每日次数，是否领取由用户决定。
 ACTION_CLAIM_DOUBLE_REWARD = "双倍奖励按钮"
+#: 强化弹窗中三张卡片的点击动作，下标 0/1/2 对应左/中/右。
+#: **卡片位置不代表技能身份**——选哪张由 `policy.skill_policy` 按优先级决定，
+#: 这里只是把「选中第 N 张」翻译成对应位置的点击。
+ACTION_UPGRADE_CARDS = ("强化卡片_左", "强化卡片_中", "强化卡片_右")
+#: 三张卡都不在优先级配置中时点击"刷新"，每局只允许一次。
+ACTION_REFRESH_UPGRADE = "刷新按钮"
 
 #: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
 #: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
@@ -188,6 +195,7 @@ class TeamWorkflowEngine:
         min_confidence: float = 0.88,
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
         claim_double_reward: bool = False,
+        skill_priorities: tuple[SkillPriority, ...] = (),
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -196,6 +204,7 @@ class TeamWorkflowEngine:
         self._min_confidence = min_confidence
         self._team_mode = team_mode
         self._claim_double_reward = claim_double_reward
+        self._skill_priorities = tuple(skill_priorities)
 
         self.session = TeamSessionVariables()
 
@@ -241,6 +250,7 @@ class TeamWorkflowEngine:
         state: str,
         confidence: float,
         lobby: TeamLobbySnapshot | None = None,
+        cards: list[SkillChoice] | None = None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -277,16 +287,24 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_low_confidence")
             return None
 
-        return self._decide(state, confidence, lobby)
+        return self._decide(state, confidence, lobby, cards)
 
     def _decide(
-        self, state: str, confidence: float, lobby: TeamLobbySnapshot | None = None
+        self,
+        state: str,
+        confidence: float,
+        lobby: TeamLobbySnapshot | None = None,
+        cards: list[SkillChoice] | None = None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
-        return self._decide_captain_recruit(state, confidence, lobby)
+        return self._decide_captain_recruit(state, confidence, lobby, cards)
 
     def _decide_captain_recruit(
-        self, state: str, confidence: float, lobby: TeamLobbySnapshot | None
+        self,
+        state: str,
+        confidence: float,
+        lobby: TeamLobbySnapshot | None,
+        cards: list[SkillChoice] | None = None,
     ) -> ActionIntent | None:
         """`TeamMode.CAPTAIN_RECRUIT`：自己当队长，招募野区队友。"""
         if state == "HOME":
@@ -305,6 +323,8 @@ class TeamWorkflowEngine:
             return self._decide_team_ready(state, confidence, lobby)
         if state == "BOSS_CHEST":
             return self._decide_boss_chest(state, confidence)
+        if state == "UPGRADE_SELECTION":
+            return self._decide_upgrade(state, confidence, cards)
         if state == "VICTORY_RESULT":
             return self._decide_victory(state, confidence)
         # 其余状态（BATTLE/UPGRADE_SELECTION/...）交由后续任务处理。
@@ -328,6 +348,9 @@ class TeamWorkflowEngine:
             self.session.challenge_started = True
         elif intent.action == ACTION_CLAIM_DOUBLE_REWARD:
             self.session.double_reward_claimed = True
+        elif intent.action == ACTION_REFRESH_UPGRADE:
+            # 每局只能刷新一次；与其它幂等标记一样，确认成功后才置位。
+            self.session.upgrade_refresh_used = True
 
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
         if not self.session.recruit_published:
@@ -373,6 +396,29 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_ticket_unknown")
         # ChallengeDecision.WAIT：队友未到齐或挑战按钮尚不可用，继续等待。
         return None
+
+    def _decide_upgrade(
+        self, state: str, confidence: float, cards: list[SkillChoice] | None
+    ) -> ActionIntent | None:
+        """强化选卡：按 `技能/技能选择优先级.txt` 选，与卡片位置无关。
+
+        三张都不在配置中时每局刷新一次；刷新后仍无匹配则选左侧第一张
+        （规则见计划正文「强化技能选择」）。
+        """
+        if cards is None:
+            # 调用方没接上卡片识别，说明接线漏了——暂停而不是静默空转。
+            self._controller.pause("pause_upgrade_snapshot_missing")
+            return None
+        if not cards:
+            # 识别器认不出三张卡时返回空列表；等下一帧重试，这不是异常。
+            return None
+
+        decision = choose_skill(cards, self._skill_priorities, self.session.upgrade_refresh_used)
+        if decision.action == "refresh":
+            return self._make_intent(ACTION_REFRESH_UPGRADE, state, confidence)
+
+        index = decision.card_index or 0
+        return self._make_intent(ACTION_UPGRADE_CARDS[index], state, confidence)
 
     def _decide_victory(self, state: str, confidence: float) -> ActionIntent | None:
         """胜利结算：可选先领双倍奖励，然后点「返回」回大厅。
