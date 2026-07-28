@@ -424,17 +424,30 @@ class SkillPriorityStartupValidationTests(unittest.TestCase):
 
         self.assertEqual(len(priorities), 25)
 
-    def test_duplicate_rank_raises_config_error(self):
+    def test_repeated_numbers_are_allowed_because_order_decides(self):
+        """序号只是标签，重复不再是错误——优先级由行的先后顺序决定。
+
+        原先要求序号唯一，导致 25 条里往前挪一条就得把后面全部重编，实际
+        用起来很难受。改为按行序之后，调整优先级就是上下移动整行。
+        """
         with tempfile.TemporaryDirectory() as tmp_dir:
-            bad_path = Path(tmp_dir) / "priorities.txt"
-            bad_path.write_text(
-                "01 千刃横飞_暴风\n01 风如刀刃_暴风\n",
-                encoding="utf-8",
-            )
+            path = Path(tmp_dir) / "priorities.txt"
+            path.write_text("01 千刃横飞_暴风\n01 风如刀刃_暴风\n", encoding="utf-8")
+
+            priorities = validate_skill_priorities(path)
+
+        self.assertEqual([p.skill_name for p in priorities], ["千刃横飞", "风如刀刃"])
+
+    def test_descending_numbers_raise_because_they_mislead(self):
+        """写了序号却不是升序，几乎一定是误以为改数字能调顺序，必须报错。"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "priorities.txt"
+            path.write_text("05 千刃横飞_暴风\n02 风如刀刃_暴风\n", encoding="utf-8")
 
             with self.assertRaises(ConfigError) as ctx:
-                validate_skill_priorities(bad_path)
-            self.assertIn("重复序号", str(ctx.exception))
+                validate_skill_priorities(path)
+
+        self.assertIn("行的先后顺序", str(ctx.exception))
 
     def test_missing_hero_name_raises_config_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

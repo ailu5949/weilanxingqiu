@@ -363,7 +363,7 @@ def build_capture_config(runtime_config: RuntimeConfig, *, save_frames: bool = F
 # 跳过）。两者一旦分歧会出现“校验通过但解析结果不一致”的隐患，一致性由
 # tests/test_config.py::PriorityRegexCrossConsistencyTests 交叉校验，
 # 修改任一处正则时必须同步跑该测试。
-_STRICT_PRIORITY_LINE_PATTERN = re.compile(r"^(\d+)\s+(.+?)_(.+?)\s*$")
+_STRICT_PRIORITY_LINE_PATTERN = re.compile(r"^(?:(\d+)\s+)?([^_\s]+)_([^_\s]+)$")
 
 
 def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) -> list[SkillPriority]:
@@ -371,10 +371,13 @@ def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) ->
 
     校验规则：
 
-    - 以数字开头的行视为优先级条目，必须满足「序号 技能名称_英雄名称」格式，
-      否则判定为非法格式（含缺失英雄名/技能名称的情形）；
-    - 非数字开头的行视为说明文字（标题、刷新规则等），直接跳过；
-    - 序号不允许重复。
+    - 条目格式为「技能名称_英雄名称」，行首序号可选；
+    - 空行、`#` 注释、含冒号或括号的说明文字直接跳过；
+    - **序号不再要求唯一，也不参与排序**——优先级由行的先后顺序决定，序号
+      只是阅读时的标签。这样调整优先级只需上下移动那一行，不必重编后面
+      所有序号（原先 25 条里往前挪一条就要全表重编）；
+    - 但若写了序号却**不是升序**，会报错。因为那几乎一定是误解：改了数字
+      以为生效，实际决定顺序的是行序。宁可明确报错，也不要让人以为改对了。
 
     校验通过后复用 :func:`wechat_helper.policy.skill_policy.load_skill_priorities`
     完成实际解析，避免重复实现解析逻辑。
@@ -385,23 +388,33 @@ def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) ->
     except FileNotFoundError as exc:
         raise ConfigError(f"技能优先级文件不存在：{priority_path}") from exc
 
-    seen_ranks: set[int] = set()
+    from wechat_helper.policy.skill_policy import _COMMENT_PUNCTUATION
+
+    numbers: list[int] = []
     for raw_line in raw_text.splitlines():
         line = raw_line.strip()
-        if not line or not line[0].isdigit():
-            continue  # 空行或说明文字（标题、刷新规则等），跳过
+        if not line or line.startswith("#") or _COMMENT_PUNCTUATION.search(line):
+            continue  # 空行、注释或带标点的说明文字（标题、刷新规则等），跳过
+        if not line[0].isdigit() and "_" not in line:
+            continue  # 既不以序号开头也不含下划线，是整行说明而非条目
+        # 反过来，**以数字开头或含下划线就必须是合法条目**——否则像
+        # 「01 千刃横飞」这种漏写英雄名的行会被静默跳过，配了却不生效。
 
         match = _STRICT_PRIORITY_LINE_PATTERN.match(line)
         if not match:
-            raise ConfigError(f"技能优先级文件格式非法，应为“序号 技能名称_英雄名称”：{line!r}")
+            raise ConfigError(
+                f"技能优先级文件格式非法，应为“技能名称_英雄名称”（行首序号可选）：{line!r}"
+            )
 
-        rank_text, skill_name, hero_name = match.groups()
-        if not skill_name.strip() or not hero_name.strip():
-            raise ConfigError(f"技能优先级文件缺失技能名称或英雄名称：{line!r}")
+        rank_text, _skill_name, _hero_name = match.groups()
+        if rank_text is not None:
+            numbers.append(int(rank_text))
 
-        rank = int(rank_text)
-        if rank in seen_ranks:
-            raise ConfigError(f"技能优先级文件存在重复序号：{rank}")
-        seen_ranks.add(rank)
+    if numbers != sorted(numbers):
+        raise ConfigError(
+            "技能优先级文件的序号不是升序。优先级由**行的先后顺序**决定，序号只是标签——"
+            "调整优先级请上下移动整行，而不是改数字。当前序号顺序："
+            f"{numbers}"
+        )
 
     return load_skill_priorities(priority_path)
