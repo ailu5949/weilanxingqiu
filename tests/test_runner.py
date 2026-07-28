@@ -23,6 +23,7 @@ from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE, PageDetectionResult
+from wechat_helper.policy.battle_policy import HeroMergeRule, MergeRules
 from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import TeamWorkflowEngine
@@ -369,10 +370,15 @@ class HeroStarCapWiringTests(unittest.TestCase):
                 dry_run=True,
                 min_confidence=0.88,
             ),
-            hero_max_star=caps,
-            # 关掉「最少保留几个」，隔离验证星级上限本身；保留规则由
-            # HeroMinKeepWiringTests 单独覆盖。
-            hero_min_keep={"安妮": 0, "暴风": 0},
+            merge_rules=MergeRules(
+                heroes={
+                    hero: HeroMergeRule(max_star=cap, min_keep=0)
+                    for hero, cap in caps.items()
+                },
+                # 关掉「最少保留几个」，隔离验证星级上限本身；保留规则由
+                # HeroMinKeepWiringTests 单独覆盖。
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
         )
 
     def test_cap_blocks_the_merge_that_would_exceed_it(self):
@@ -392,8 +398,11 @@ class HeroStarCapWiringTests(unittest.TestCase):
 
         runner = AutomationRunner.build(RuntimeController())
 
-        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_max_star
-        self.assertEqual(runner._merge_rules.max_star_by_hero, expected)  # noqa: SLF001
+        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).merge_rules
+        self.assertEqual(
+            {h: r.max_star for h, r in runner._merge_rules.heroes.items()},  # noqa: SLF001
+            {h: r.max_star for h, r in expected.heroes.items()},
+        )
 
 
 class HeroMinKeepWiringTests(unittest.TestCase):
@@ -419,7 +428,11 @@ class HeroMinKeepWiringTests(unittest.TestCase):
                 dry_run=True,
                 min_confidence=0.88,
             ),
-            hero_min_keep=keeps,
+            merge_rules=MergeRules(
+                heroes={
+                    hero: HeroMergeRule(min_keep=keep) for hero, keep in keeps.items()
+                }
+            ),
         )
 
     def test_reservation_blocks_the_last_pair(self):
@@ -445,8 +458,11 @@ class HeroMinKeepWiringTests(unittest.TestCase):
 
         runner = AutomationRunner.build(RuntimeController())
 
-        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).hero_min_keep
-        self.assertEqual(runner._merge_rules.min_keep_by_hero, expected)  # noqa: SLF001
+        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).merge_rules
+        self.assertEqual(
+            {h: r.min_keep for h, r in runner._merge_rules.heroes.items()},  # noqa: SLF001
+            {h: r.min_keep for h, r in expected.heroes.items()},
+        )
 
 
 def _star(level: int):
@@ -498,8 +514,11 @@ class MinHeroesBeforeMergeWiringTests(unittest.TestCase):
                 dry_run=True,
                 min_confidence=0.88,
             ),
-            hero_min_keep={"雪姬": 0},
-            min_heroes_before_merge=threshold,
+            merge_rules=MergeRules(
+                heroes={"雪姬": HeroMergeRule(min_keep=0)},
+                default_hero=HeroMergeRule(min_keep=0),
+                min_heroes_on_board=threshold,
+            ),
         )
 
     def test_threshold_blocks_merging_on_a_thin_board(self):
@@ -557,8 +576,8 @@ class MinHeroesBeforeMergeWiringTests(unittest.TestCase):
 
         runner = AutomationRunner.build(RuntimeController())
 
-        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).min_heroes_before_merge
-        self.assertEqual(runner._merge_rules.min_heroes_on_board, expected)  # noqa: SLF001
+        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).merge_rules
+        self.assertEqual(runner._merge_rules.min_heroes_on_board, expected.min_heroes_on_board)  # noqa: SLF001
 
 
 class ForcedMergeWiringTests(unittest.TestCase):
@@ -574,10 +593,11 @@ class ForcedMergeWiringTests(unittest.TestCase):
 
         controller = _running_controller()
         kwargs = dict(
-            hero_max_star={"安妮": 3},
-            hero_min_keep={"安妮": 1},
-            min_heroes_before_merge=6,
-            hero_merge_priority=("雪姬", "安妮"),
+            merge_rules=MergeRules(
+                heroes={"安妮": HeroMergeRule(max_star=3, min_keep=1)},
+                min_heroes_on_board=6,
+                merge_priority=("雪姬", "安妮"),
+            )
         )
         kwargs.update(overrides)
         return AutomationRunner(
@@ -654,11 +674,11 @@ class ForcedMergeWiringTests(unittest.TestCase):
         runner = AutomationRunner.build(RuntimeController())
         config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
 
-        self.assertEqual(runner._merge_rules.merge_priority, config.hero_merge_priority)  # noqa: SLF001
         self.assertEqual(
-            runner._merge_rules.max_total_star_by_hero,  # noqa: SLF001
-            config.hero_max_total_star,
+            runner._merge_rules.merge_priority,  # noqa: SLF001
+            config.merge_rules.merge_priority,
         )
+        self.assertEqual(runner._merge_rules, config.merge_rules)  # noqa: SLF001
 
 
 class UnknownStarKeepsIdentityTests(unittest.TestCase):

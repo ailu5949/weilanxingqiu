@@ -30,7 +30,8 @@ from wechat_helper.policy.battle_policy import (
     BOARD_SLOT_COUNT,
     DEFAULT_MAX_STAR,
     DEFAULT_MIN_HEROES_ON_BOARD,
-    DEFAULT_MIN_KEEP,
+    HeroMergeRule,
+    MergeRules,
 )
 from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
 from wechat_helper.vision import Region
@@ -140,40 +141,13 @@ class RuntimeConfig:
     #: 两端取相等即可关掉波动（排查问题时想固定节奏很有用）。
     post_action_delay_min_ms: int
     post_action_delay_max_ms: int
-    #: 按英雄设定「最高合到几星」，未列出的英雄用 `battle_policy.DEFAULT_MAX_STAR`（4）。
+    #: 战斗内合成的全部规则，来自配置里的「英雄合成规则」一节。
     #:
-    #: 战斗中的合成结果是随机的：两个 3 星安妮不一定合出 4 星安妮，也可能
-    #: 合出 4 星的别的英雄。对于不想要 4 星的英雄，把上限设成 3 让它停在
-    #: 3 星，比赌一把更划算——资源留给真正想堆的英雄。设成 1 等于该英雄
-    #: 完全不参与合成。
-    hero_max_star: dict[str, int]
-    #: 按英雄设定「在场最少保留几个」，未列出的英雄用
-    #: `battle_policy.DEFAULT_MIN_KEEP`（1）。
-    #:
-    #: 同样源于「合成结果随机」：合成消耗 2 个、产出 1 个，而产出的可能是
-    #: 别的英雄。手上只有两个雪姬时把它们合掉，场上很可能一个雪姬都不剩。
-    #: 因此判据按最坏情况算——`在场数量 - 2 >= 保留数` 才允许合成，也就是说
-    #: 默认（保留 1 个）下同种英雄要有 3 个才谈得上合。设成 0 表示不必保留。
-    hero_min_keep: dict[str, int]
-    #: 场上英雄总数低于此值时一律不合成，默认 `battle_policy.DEFAULT_MIN_HEROES_ON_BOARD`（0，不限制）。
-    #:
-    #: 与 `hero_min_keep` 管的是两件事：那条防某个英雄被合没了，这条防
-    #: 「开局场面还很薄的时候急着合成」——合成会让场上少一个英雄，人少时
-    #: 合掉一对，总输出反而更弱。
-    min_heroes_before_merge: int
-    #: 按英雄「总星级上限」——该英雄各个体星级之和。0 或未列出表示不限制。
-    #:
-    #: 例：场上 3 个 3 星暴风 + 1 个 1 星暴风 = 10 星；配置暴风 10 星后，
-    #: 只要当前总星级 ≥ 10 就不再合成暴风（别的英雄合出来的暴风也一并保留）。
-    #: 与 `hero_max_star` 分工不同：那条限制**单个**能到几星，这条限制该英雄的
-    #: **整体投入**，可以「允许 4 星，但总共只占 10 星的份额」。
-    hero_max_total_star: dict[str, int]
-    #: 棋盘锁死时的强制合成顺序，排在前面的先合；未列出的英雄排在最后。
-    #:
-    #: 只在「棋盘坐满且格子没开满 12」时生效——那时不合成就再也召唤不了，
-    #: 而上面各项限制恰恰可能把所有合成都堵死，必须有一条能压过它们的规则。
-    #: 常规局面不看这个顺序，走「先合低星」。
-    hero_merge_priority: tuple[str, ...]
+    #: 这五项原先是平铺的顶层键（hero_max_star / hero_min_keep /
+    #: hero_max_total_star / hero_merge_priority / min_heroes_before_merge），
+    #: 看不出哪些属于同一组，也没地方写清楚它们之间的优先级。现在收进一个
+    #: 带「说明」的小节，逐个英雄一组设置，配置文件本身即是文档。
+    merge_rules: MergeRules
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -222,11 +196,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "unknown_grace_seconds",
     "post_action_delay_min_ms",
     "post_action_delay_max_ms",
-    "hero_max_star",
-    "hero_min_keep",
-    "min_heroes_before_merge",
-    "hero_max_total_star",
-    "hero_merge_priority",
+    "英雄合成规则",
 )
 
 
@@ -248,6 +218,102 @@ def _load_json_utf8(path: Path, description: str) -> object:
         raise ConfigError(f"{description}文件不存在：{path}") from exc
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{description}文件不是合法的 JSON：{path}，原因：{exc}") from exc
+
+
+#: 「英雄合成规则 → 英雄 → xxx」里每项设置的取值范围与含义。
+#: 取值上界都不是拍脑袋的：星级上界是游戏终态 4；保留数量上界是棋盘总格数
+#: （再多就永远凑不出「多出两个」，等于该英雄彻底不合，那是「最高星级」该
+#: 表达的意思）；总星级上界是 12 格全放 4 星，再高的上限永远够不着。
+_HERO_RULE_FIELDS = {
+    "最高星级": (1, DEFAULT_MAX_STAR),
+    "最少保留": (0, BOARD_SLOT_COUNT),
+    "总星级上限": (0, BOARD_SLOT_COUNT * DEFAULT_MAX_STAR),
+}
+_HERO_RULE_FLAGS = ("棋盘未满不合成",)
+
+
+def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
+    """解析单个英雄的四项设置。**必须写全**，不做逐字段回填。
+
+    半吊子状态（列了英雄但只写一半、剩下的悄悄取默认）比写全麻烦不了多少，
+    却会让「这个英雄到底怎么设的」需要同时记住默认值才拼得出来。宁可在这里
+    报错，也不要留下看不出来的默认值。
+    """
+    if not isinstance(value, dict):
+        raise ConfigError(f"「英雄合成规则 → 英雄 → {hero}」必须是对象")
+
+    expected = set(_HERO_RULE_FIELDS) | set(_HERO_RULE_FLAGS)
+    missing = sorted(expected - set(value))
+    unknown = sorted(set(value) - expected)
+    if missing:
+        raise ConfigError(f"「英雄合成规则 → 英雄 → {hero}」缺少设置项：{'、'.join(missing)}")
+    if unknown:
+        raise ConfigError(f"「英雄合成规则 → 英雄 → {hero}」存在无法识别的设置项：{'、'.join(unknown)}")
+
+    numbers = {}
+    for field_name, (low, high) in _HERO_RULE_FIELDS.items():
+        raw = value[field_name]
+        if not isinstance(raw, int) or isinstance(raw, bool) or not (low <= raw <= high):
+            raise ConfigError(
+                f"「英雄合成规则 → 英雄 → {hero} → {field_name}」={raw!r} "
+                f"必须是 {low}~{high} 的整数"
+            )
+        numbers[field_name] = raw
+
+    for flag_name in _HERO_RULE_FLAGS:
+        if not isinstance(value[flag_name], bool):
+            raise ConfigError(
+                f"「英雄合成规则 → 英雄 → {hero} → {flag_name}」必须是 true 或 false"
+            )
+
+    return HeroMergeRule(
+        max_star=numbers["最高星级"],
+        min_keep=numbers["最少保留"],
+        max_total_star=numbers["总星级上限"],
+        merge_only_when_full=value["棋盘未满不合成"],
+    )
+
+
+def _parse_merge_rules(value: object) -> MergeRules:
+    """解析配置里的「英雄合成规则」一节。
+
+    `说明` 字段是写给人看的注释（JSON 没有注释语法），解析时跳过；它必须留在
+    配置里——这套规则之间有优先级关系，光看字段名看不出来。
+    """
+    if not isinstance(value, dict):
+        raise ConfigError("运行时配置中的「英雄合成规则」必须是对象")
+
+    floor = value.get("场上英雄数下限", DEFAULT_MIN_HEROES_ON_BOARD)
+    if not isinstance(floor, int) or isinstance(floor, bool) or not (0 <= floor <= BOARD_SLOT_COUNT):
+        raise ConfigError(
+            f"「英雄合成规则 → 场上英雄数下限」必须是 0~{BOARD_SLOT_COUNT} 的整数（0 表示不限制）"
+        )
+
+    order = value.get("僵局合成顺序", [])
+    if not isinstance(order, list) or not all(
+        isinstance(item, str) and item.strip() for item in order
+    ):
+        raise ConfigError("「英雄合成规则 → 僵局合成顺序」必须是英雄名字符串数组")
+    if len(set(order)) != len(order):
+        raise ConfigError(
+            "「英雄合成规则 → 僵局合成顺序」存在重复的英雄名——重复项永远轮不到，多半是漏删了"
+        )
+
+    heroes = value.get("英雄", {})
+    if not isinstance(heroes, dict):
+        raise ConfigError("「英雄合成规则 → 英雄」必须是「英雄名: 设置」的对象")
+    parsed = {}
+    for hero, rule in heroes.items():
+        if not isinstance(hero, str) or not hero.strip():
+            raise ConfigError("「英雄合成规则 → 英雄」存在空的英雄名")
+        parsed[hero] = _parse_hero_rule(hero, rule)
+
+    return MergeRules(
+        heroes=parsed,
+        default_hero=HeroMergeRule(),
+        min_heroes_on_board=floor,
+        merge_priority=tuple(order),
+    )
 
 
 def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> RuntimeConfig:
@@ -327,45 +393,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
         raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
 
-    hero_max_total_star = data["hero_max_total_star"]
-    if not isinstance(hero_max_total_star, dict):
-        raise ConfigError("运行时配置中的 hero_max_total_star 必须是「英雄名: 总星级」的对象")
-    # 上界取「12 格全放 4 星」：再高的上限永远够不着，等于不限制，多半是写错了。
-    max_conceivable_total = BOARD_SLOT_COUNT * DEFAULT_MAX_STAR
-    for hero, total in hero_max_total_star.items():
-        if not isinstance(hero, str) or not hero.strip():
-            raise ConfigError("运行时配置中的 hero_max_total_star 存在空的英雄名")
-        if (
-            not isinstance(total, int)
-            or isinstance(total, bool)
-            or not (0 <= total <= max_conceivable_total)
-        ):
-            raise ConfigError(
-                f"运行时配置中的 hero_max_total_star[{hero}]={total!r} 必须是 "
-                f"0~{max_conceivable_total} 的整数（0 表示不限制）"
-            )
-
-    hero_merge_priority = data["hero_merge_priority"]
-    if not isinstance(hero_merge_priority, list) or not all(
-        isinstance(item, str) and item.strip() for item in hero_merge_priority
-    ):
-        raise ConfigError("运行时配置中的 hero_merge_priority 必须是英雄名字符串数组")
-    if len(set(hero_merge_priority)) != len(hero_merge_priority):
-        raise ConfigError(
-            "运行时配置中的 hero_merge_priority 存在重复的英雄名——"
-            "重复项永远轮不到，多半是漏删了"
-        )
-
-    min_heroes_before_merge = data["min_heroes_before_merge"]
-    if (
-        not isinstance(min_heroes_before_merge, int)
-        or isinstance(min_heroes_before_merge, bool)
-        or not (0 <= min_heroes_before_merge <= BOARD_SLOT_COUNT)
-    ):
-        raise ConfigError(
-            f"运行时配置中的 min_heroes_before_merge 必须是 0~{BOARD_SLOT_COUNT} 的整数"
-            "（0 表示不限制）"
-        )
+    merge_rules = _parse_merge_rules(data["英雄合成规则"])
 
     delay_bounds = {}
     for field_name in ("post_action_delay_min_ms", "post_action_delay_max_ms"):
@@ -378,32 +406,6 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
             "运行时配置中的 post_action_delay_min_ms 不得大于 post_action_delay_max_ms"
             "（两者相等表示固定延迟、不做波动）"
         )
-
-    hero_max_star = data["hero_max_star"]
-    if not isinstance(hero_max_star, dict):
-        raise ConfigError("运行时配置中的 hero_max_star 必须是「英雄名: 星级」的对象")
-    for hero, star in hero_max_star.items():
-        if not isinstance(hero, str) or not hero.strip():
-            raise ConfigError("运行时配置中的 hero_max_star 存在空的英雄名")
-        if not isinstance(star, int) or isinstance(star, bool) or not (1 <= star <= DEFAULT_MAX_STAR):
-            raise ConfigError(
-                f"运行时配置中的 hero_max_star[{hero}]={star!r} 必须是 1~{DEFAULT_MAX_STAR} 的整数"
-            )
-
-    hero_min_keep = data["hero_min_keep"]
-    if not isinstance(hero_min_keep, dict):
-        raise ConfigError("运行时配置中的 hero_min_keep 必须是「英雄名: 保留数量」的对象")
-    for hero, keep in hero_min_keep.items():
-        if not isinstance(hero, str) or not hero.strip():
-            raise ConfigError("运行时配置中的 hero_min_keep 存在空的英雄名")
-        # 上界取棋盘总格数：保留数超过它，该英雄永远凑不够「多出两个」，
-        # 等于把它彻底排除在合成之外——那是 hero_max_star 该表达的意思，
-        # 出现在这里几乎一定是写错了，报错比默默不合成更有用。
-        if not isinstance(keep, int) or isinstance(keep, bool) or not (0 <= keep <= BOARD_SLOT_COUNT):
-            raise ConfigError(
-                f"运行时配置中的 hero_min_keep[{hero}]={keep!r} 必须是 0~{BOARD_SLOT_COUNT} 的整数"
-                "（0 表示不必保留）"
-            )
 
     seconds_fields = {}
     for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
@@ -437,11 +439,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         normalize_window_size=normalize_window_size,
         focus_game_window=focus_game_window,
         unknown_grace_seconds=float(unknown_grace_seconds),
-        hero_max_star=dict(hero_max_star),
-        hero_min_keep=dict(hero_min_keep),
-        min_heroes_before_merge=min_heroes_before_merge,
-        hero_max_total_star=dict(hero_max_total_star),
-        hero_merge_priority=tuple(hero_merge_priority),
+        merge_rules=merge_rules,
         **delay_bounds,
         **seconds_fields,
     )

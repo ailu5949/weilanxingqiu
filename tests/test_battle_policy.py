@@ -3,6 +3,7 @@ import unittest
 from wechat_helper.policy.battle_policy import (
     BOARD_SLOT_COUNT,
     BattleSnapshot,
+    HeroMergeRule,
     MergeRules,
     choose_battle_action,
     find_merge_pair,
@@ -22,7 +23,7 @@ class MergePairTests(unittest.TestCase):
 
     @staticmethod
     def _pair(slots):
-        return find_merge_pair(slots, MergeRules(default_min_keep=0))
+        return find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0)))
 
     def test_finds_two_slots_with_the_same_hero_and_star(self):
         slots = [("暴风", 1), None, ("雪姬", 2), ("暴风", 1)]
@@ -83,31 +84,31 @@ class HeroMinKeepTests(unittest.TestCase):
     def test_two_of_a_kind_do_not_merge_when_one_must_remain(self):
         slots = [("雪姬", 1), ("雪姬", 1)]
 
-        self.assertIsNone(find_merge_pair(slots, MergeRules(min_keep_by_hero={"雪姬": 1})))
+        self.assertIsNone(find_merge_pair(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=1)})))
 
     def test_three_of_a_kind_may_merge_the_matching_pair(self):
         """三个雪姬、其中两个同星级：合掉那两个，仍保得住一个。"""
         slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(min_keep_by_hero={"雪姬": 1})), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=1)})), (0, 1))
 
     def test_zero_means_no_reservation(self):
         slots = [("雪姬", 1), ("雪姬", 1)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(min_keep_by_hero={"雪姬": 0})), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=0)})), (0, 1))
 
     def test_default_keeps_one_of_every_hero(self):
         """没写进配置的英雄同样保留 1 个——默认值不是「不限制」。"""
         slots = [("暴风", 2), ("暴风", 2)]
 
         self.assertIsNone(find_merge_pair(slots))
-        self.assertEqual(find_merge_pair(slots, MergeRules(default_min_keep=0)), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0))), (0, 1))
 
     def test_reservation_is_per_hero(self):
         """给雪姬设保留不影响别的英雄。"""
         slots = [("雪姬", 1), ("雪姬", 1), ("暴风", 1), ("暴风", 1), ("暴风", 1)]
 
-        pair = find_merge_pair(slots, MergeRules(min_keep_by_hero={"雪姬": 1, "暴风": 0}))
+        pair = find_merge_pair(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=1), "暴风": HeroMergeRule(min_keep=0)}))
 
         self.assertEqual(pair, (2, 3), msg="雪姬只有 2 个不能动，应改合暴风")
 
@@ -119,15 +120,15 @@ class HeroMinKeepTests(unittest.TestCase):
         """
         slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", None)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(min_keep_by_hero={"雪姬": 1})), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=1)})), (0, 1))
 
     def test_keeping_two_needs_four_on_board(self):
         slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
 
-        self.assertIsNone(find_merge_pair(slots, MergeRules(min_keep_by_hero={"雪姬": 2})))
+        self.assertIsNone(find_merge_pair(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=2)})))
 
         with_four = slots + [("雪姬", 4)]
-        self.assertEqual(find_merge_pair(with_four, MergeRules(min_keep_by_hero={"雪姬": 2})), (0, 1))
+        self.assertEqual(find_merge_pair(with_four, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=2)})), (0, 1))
 
 
 class MinHeroesOnBoardTests(unittest.TestCase):
@@ -144,27 +145,27 @@ class MinHeroesOnBoardTests(unittest.TestCase):
         slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
 
         self.assertIsNone(
-            find_merge_pair(slots, MergeRules(default_min_keep=0, min_heroes_on_board=6))
+            find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0), min_heroes_on_board=6))
         )
 
     def test_merges_once_the_board_is_full_enough(self):
         slots = [("雪姬", 1), ("雪姬", 1)] + [("暴风", 1)] * 4
 
         self.assertEqual(
-            find_merge_pair(slots, MergeRules(default_min_keep=0, min_heroes_on_board=6)), (0, 1)
+            find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0), min_heroes_on_board=6)), (0, 1)
         )
 
     def test_zero_means_no_restriction(self):
         slots = [("雪姬", 1), ("雪姬", 1)]
 
         self.assertEqual(
-            find_merge_pair(slots, MergeRules(default_min_keep=0, min_heroes_on_board=0)), (0, 1)
+            find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0), min_heroes_on_board=0)), (0, 1)
         )
 
     def test_default_is_no_restriction(self):
         slots = [("雪姬", 1), ("雪姬", 1)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(default_min_keep=0)), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0))), (0, 1))
 
     def test_uses_the_authoritative_count_when_given(self):
         """格子状态判定比英雄身份识别可靠，给了权威数量就以它为准。
@@ -175,7 +176,7 @@ class MinHeroesOnBoardTests(unittest.TestCase):
         slots = [("雪姬", 1), ("雪姬", 1), None, None, None, None]
 
         self.assertEqual(
-            find_merge_pair(slots, MergeRules(default_min_keep=0, min_heroes_on_board=6), heroes_on_board=6),
+            find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0), min_heroes_on_board=6), heroes_on_board=6),
             (0, 1),
         )
 
@@ -183,7 +184,7 @@ class MinHeroesOnBoardTests(unittest.TestCase):
         slots = [("雪姬", 1), ("雪姬", 1), None, None, None, None]
 
         self.assertIsNone(
-            find_merge_pair(slots, MergeRules(default_min_keep=0, min_heroes_on_board=6))
+            find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0), min_heroes_on_board=6))
         )
 
 
@@ -201,16 +202,21 @@ class HeroTotalStarBudgetTests(unittest.TestCase):
     """
 
     @staticmethod
-    def _rules(**overrides):
-        base = dict(default_min_keep=0)
-        base.update(overrides)
-        return MergeRules(**base)
+    def _rules(**budgets):
+        """总星级上限之外统一关掉保留规则，隔离验证这一条。"""
+        return MergeRules(
+            heroes={
+                hero: HeroMergeRule(min_keep=0, max_total_star=total)
+                for hero, total in budgets.items()
+            },
+            default_hero=HeroMergeRule(min_keep=0),
+        )
 
     def test_does_not_merge_once_the_budget_is_reached(self):
         """3+3+3+1 = 10，已达上限 10，不再合暴风。"""
         slots = [("暴风", 3), ("暴风", 3), ("暴风", 3), ("暴风", 1)]
 
-        pair = find_merge_pair(slots, self._rules(max_total_star_by_hero={"暴风": 10}))
+        pair = find_merge_pair(slots, self._rules(暴风=10))
 
         self.assertIsNone(pair)
 
@@ -218,7 +224,7 @@ class HeroTotalStarBudgetTests(unittest.TestCase):
         """3+3+1 = 7 < 10，可以继续合。"""
         slots = [("暴风", 3), ("暴风", 3), ("暴风", 1)]
 
-        pair = find_merge_pair(slots, self._rules(max_total_star_by_hero={"暴风": 10}))
+        pair = find_merge_pair(slots, self._rules(暴风=10))
 
         self.assertEqual(pair, (0, 1))
 
@@ -226,14 +232,14 @@ class HeroTotalStarBudgetTests(unittest.TestCase):
         """暴风到顶了就换别的英雄合，而不是整体停摆。"""
         slots = [("暴风", 3), ("暴风", 3), ("暴风", 3), ("暴风", 1), ("雪姬", 1), ("雪姬", 1)]
 
-        pair = find_merge_pair(slots, self._rules(max_total_star_by_hero={"暴风": 10}))
+        pair = find_merge_pair(slots, self._rules(暴风=10))
 
         self.assertEqual(pair, (4, 5))
 
     def test_zero_means_no_budget(self):
         slots = [("暴风", 3), ("暴风", 3), ("暴风", 3), ("暴风", 1)]
 
-        pair = find_merge_pair(slots, self._rules(max_total_star_by_hero={"暴风": 0}))
+        pair = find_merge_pair(slots, self._rules(暴风=0))
 
         self.assertEqual(pair, (0, 1))
 
@@ -246,9 +252,90 @@ class HeroTotalStarBudgetTests(unittest.TestCase):
         """星级认不出的个体没法计入星数，只能当 0 算——方向偏保守地允许合成。"""
         slots = [("暴风", 3), ("暴风", 3), ("暴风", None)]
 
-        pair = find_merge_pair(slots, self._rules(max_total_star_by_hero={"暴风": 7}))
+        pair = find_merge_pair(slots, self._rules(暴风=7))
 
         self.assertEqual(pair, (0, 1), msg="已知星数只有 6 < 7，应放行")
+
+
+class MergeOnlyWhenBoardIsFullTests(unittest.TestCase):
+    """按英雄的开关：棋盘还有空位时这个英雄不合成。
+
+    用户的例子：8 格开着只站了 3 个 1 星暴风，棋盘没坐满。暴风设了「棋盘未满
+    不合成」就按兵不动；同时场上 2 个 1 星安妮设的是「未满也合成」，那就合安妮。
+    等 8 格站满、一个空位都没有了，才轮到僵局强制合成那条规则。
+
+    与 `min_heroes_on_board` 的区别：那条是**整体**门槛（场上不够 N 个就谁都
+    别合），这条是**按英雄**的（棋盘没坐满时只有这个英雄不合，别人照常）。
+
+    默认关闭（未满也照常合成），与本开关加入之前的行为一致。
+    """
+
+    @staticmethod
+    def _rules(**flags):
+        return MergeRules(
+            heroes={
+                hero: HeroMergeRule(min_keep=0, merge_only_when_full=flag)
+                for hero, flag in flags.items()
+            },
+            default_hero=HeroMergeRule(min_keep=0),
+        )
+
+    def test_hero_waits_while_the_board_still_has_room(self):
+        """8 格开着只站了 3 个暴风，暴风设了「未满不合成」——不动。"""
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1)]
+
+        pair = find_merge_pair(
+            slots, self._rules(暴风=True), heroes_on_board=3, unlocked_slots=8
+        )
+
+        self.assertIsNone(pair)
+
+    def test_other_heroes_are_unaffected(self):
+        """同一局面下，没设这个开关的安妮照常合成。"""
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1), ("安妮", 1), ("安妮", 1)]
+
+        pair = find_merge_pair(
+            slots, self._rules(暴风=True, 安妮=False), heroes_on_board=5, unlocked_slots=8
+        )
+
+        self.assertEqual(pair, (3, 4), msg="暴风按兵不动，安妮照合")
+
+    def test_hero_merges_once_the_board_is_full(self):
+        """8 格坐满 8 个，暴风的开关条件满足，可以合了。"""
+        slots = [("暴风", 1), ("暴风", 1)] + [("河豚", 4)] * 6
+
+        pair = find_merge_pair(
+            slots, self._rules(暴风=True), heroes_on_board=8, unlocked_slots=8
+        )
+
+        self.assertEqual(pair, (0, 1))
+
+    def test_switch_off_means_merge_regardless(self):
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1)]
+
+        pair = find_merge_pair(
+            slots, self._rules(暴风=False), heroes_on_board=3, unlocked_slots=8
+        )
+
+        self.assertEqual(pair, (0, 1))
+
+    def test_default_is_off(self):
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1)]
+
+        pair = find_merge_pair(
+            slots,
+            MergeRules(default_hero=HeroMergeRule(min_keep=0)),
+            heroes_on_board=3,
+            unlocked_slots=8,
+        )
+
+        self.assertEqual(pair, (0, 1))
+
+    def test_unknown_board_state_is_treated_as_not_full(self):
+        """拿不到棋盘数量时按「没坐满」处理——开关的本意是保守等待。"""
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1)]
+
+        self.assertIsNone(find_merge_pair(slots, self._rules(暴风=True)))
 
 
 class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
@@ -277,7 +364,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
         pair = find_merge_pair(
             slots,
-            MergeRules(max_star_by_hero={"安妮": 3}),
+            MergeRules(heroes={"安妮": HeroMergeRule(max_star=3)}),
             heroes_on_board=7,
             unlocked_slots=7,
         )
@@ -289,7 +376,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
         pair = find_merge_pair(
             slots,
-            MergeRules(min_keep_by_hero={"雪姬": 5}),
+            MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=5)}),
             heroes_on_board=7,
             unlocked_slots=7,
         )
@@ -301,7 +388,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
         pair = find_merge_pair(
             slots,
-            MergeRules(max_total_star_by_hero={"暴风": 1}),
+            MergeRules(heroes={"暴风": HeroMergeRule(max_total_star=1)}),
             heroes_on_board=7,
             unlocked_slots=7,
         )
@@ -380,7 +467,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
         pair = find_merge_pair(
             slots,
-            MergeRules(max_star_by_hero={"安妮": 3}),
+            MergeRules(heroes={"安妮": HeroMergeRule(max_star=3)}),
             heroes_on_board=2,
             unlocked_slots=7,
         )
@@ -393,7 +480,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
 
         pair = find_merge_pair(
             slots,
-            MergeRules(max_star_by_hero={"安妮": 3}),
+            MergeRules(heroes={"安妮": HeroMergeRule(max_star=3)}),
             heroes_on_board=12,
             unlocked_slots=12,
         )
@@ -404,7 +491,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
         """没拿到格子数量时不会瞎猜僵局，按常规规则走。"""
         slots = [("安妮", 3)] * 7
 
-        pair = find_merge_pair(slots, MergeRules(max_star_by_hero={"安妮": 3}))
+        pair = find_merge_pair(slots, MergeRules(heroes={"安妮": HeroMergeRule(max_star=3)}))
 
         self.assertIsNone(pair)
 
@@ -436,33 +523,33 @@ class HeroStarCapTests(unittest.TestCase):
     def test_hero_capped_at_three_does_not_merge_two_three_stars(self):
         slots = [("安妮", 3), ("安妮", 3)]
 
-        self.assertIsNone(find_merge_pair(slots, MergeRules(max_star_by_hero={"安妮": 3}, default_min_keep=0)))
+        self.assertIsNone(find_merge_pair(slots, MergeRules(heroes={"安妮": HeroMergeRule(max_star=3, min_keep=0)}, default_hero=HeroMergeRule(min_keep=0))))
 
     def test_capped_hero_still_merges_below_the_cap(self):
         """上限 3 星只挡「合成 4 星」这一步，2 星合 3 星照常。"""
         slots = [("安妮", 2), ("安妮", 2)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(max_star_by_hero={"安妮": 3}, default_min_keep=0)), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(heroes={"安妮": HeroMergeRule(max_star=3, min_keep=0)}, default_hero=HeroMergeRule(min_keep=0))), (0, 1))
 
     def test_other_heroes_keep_the_default_cap(self):
         """给安妮设上限不影响别的英雄。"""
         slots = [("安妮", 3), ("安妮", 3), ("暴风", 3), ("暴风", 3)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(max_star_by_hero={"安妮": 3}, default_min_keep=0)), (2, 3))
+        self.assertEqual(find_merge_pair(slots, MergeRules(heroes={"安妮": HeroMergeRule(max_star=3, min_keep=0)}, default_hero=HeroMergeRule(min_keep=0))), (2, 3))
 
     def test_no_cap_config_behaves_exactly_as_before(self):
         slots = [("安妮", 3), ("安妮", 3)]
 
-        self.assertEqual(find_merge_pair(slots, MergeRules(default_min_keep=0)), (0, 1))
+        self.assertEqual(find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0))), (0, 1))
         self.assertEqual(
-            find_merge_pair(slots, MergeRules(max_star_by_hero={}, default_min_keep=0)), (0, 1)
+            find_merge_pair(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0))), (0, 1)
         )
 
     def test_cap_of_one_stops_merging_entirely_for_that_hero(self):
         """上限 1 星等于「这个英雄完全不参与合成」。"""
         slots = [("安妮", 1), ("安妮", 1)]
 
-        self.assertIsNone(find_merge_pair(slots, MergeRules(max_star_by_hero={"安妮": 1}, default_min_keep=0)))
+        self.assertIsNone(find_merge_pair(slots, MergeRules(heroes={"安妮": HeroMergeRule(max_star=1, min_keep=0)}, default_hero=HeroMergeRule(min_keep=0))))
 
 
 def _snapshot(**overrides) -> BattleSnapshot:

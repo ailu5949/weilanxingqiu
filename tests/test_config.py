@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 
 from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
+from wechat_helper.policy.battle_policy import HeroMergeRule, MergeRules
 from wechat_helper.config import (
     DEFAULT_REGIONS_CONFIG_PATH,
     DEFAULT_RUNTIME_CONFIG_PATH,
@@ -591,213 +592,107 @@ class PriorityRegexCrossConsistencyTests(unittest.TestCase):
         self.assertEqual(len(validated), 25)
 
 
-class HeroMaxStarConfigTests(unittest.TestCase):
-    """按英雄设定「最高合到几星」。
+class MergeRulesConfigTests(unittest.TestCase):
+    """「英雄合成规则」一节：五项设置收成一组，逐个英雄一块。
 
-    战斗中的合成结果是随机的：两个 3 星安妮不一定合出 4 星安妮，也可能合出
-    4 星的别的英雄。对于不想要 4 星的英雄，停在 3 星比赌一把更划算。
-    未列出的英雄沿用默认上限 4 星。
+    原先是五个平铺的顶层键（hero_max_star / hero_min_keep / hero_max_total_star
+    / hero_merge_priority / min_heroes_before_merge），看不出哪些属于同一组，
+    也没地方写清楚它们之间的优先级。现在收进一个带「说明」的小节。
     """
 
-    def test_real_config_has_the_key(self):
-        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
-
-        self.assertIsInstance(config.hero_max_star, dict)
-
-    def test_reads_per_hero_caps(self):
+    def _rules(self, **overrides):
         payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_star"] = {"安妮": 3}
+        section = dict(payload["英雄合成规则"])
+        section.update(overrides)
+        payload["英雄合成规则"] = section
+        return _load_payload(payload).merge_rules
 
-        config = _load_payload(payload)
+    @staticmethod
+    def _hero(**overrides):
+        base = {"最高星级": 4, "最少保留": 1, "总星级上限": 0, "棋盘未满不合成": False}
+        base.update(overrides)
+        return base
 
-        self.assertEqual(config.hero_max_star, {"安妮": 3})
+    def test_real_config_parses(self):
+        rules = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).merge_rules
 
-    def test_empty_mapping_is_valid_and_means_all_default(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_star"] = {}
+        self.assertIsInstance(rules, MergeRules)
+        self.assertTrue(rules.heroes, msg="真实配置应当逐个英雄写清楚")
 
-        self.assertEqual(_load_payload(payload).hero_max_star, {})
+    def test_real_config_keeps_the_explanatory_note(self):
+        """「说明」必须留在配置里——这套规则之间有优先级，光看字段名看不出来。"""
+        import json
 
-    def test_star_out_of_range_is_rejected(self):
-        for bad in (0, 5, -1):
-            with self.subTest(星级=bad):
-                payload = _VALID_RUNTIME_PAYLOAD.copy()
-                payload["hero_max_star"] = {"安妮": bad}
+        data = json.loads(DEFAULT_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+
+        self.assertTrue(data["英雄合成规则"]["说明"])
+
+    def test_reads_every_field_of_a_hero(self):
+        rules = self._rules(
+            英雄={"暴风": self._hero(最高星级=3, 最少保留=2, 总星级上限=10, 棋盘未满不合成=True)}
+        )
+
+        self.assertEqual(
+            rules.for_hero("暴风"),
+            HeroMergeRule(max_star=3, min_keep=2, max_total_star=10, merge_only_when_full=True),
+        )
+
+    def test_unlisted_hero_falls_back_to_the_whole_default_group(self):
+        rules = self._rules(英雄={})
+
+        self.assertEqual(rules.for_hero("没配过的英雄"), HeroMergeRule())
+
+    def test_reads_the_floor_and_the_deadlock_order(self):
+        rules = self._rules(场上英雄数下限=6, 僵局合成顺序=["雪姬", "暴风"])
+
+        self.assertEqual(rules.min_heroes_on_board, 6)
+        self.assertEqual(rules.merge_priority, ("雪姬", "暴风"))
+
+    def test_partially_written_hero_is_rejected(self):
+        """列了英雄就必须写全四项。
+
+        半吊子状态（只写一半、剩下的悄悄取默认）比写全麻烦不了多少，却会让
+        「这个英雄到底怎么设的」需要同时记住默认值才拼得出来。
+        """
+        with self.assertRaises(ConfigError):
+            self._rules(英雄={"暴风": {"最高星级": 3}})
+
+    def test_unknown_setting_name_is_rejected(self):
+        """写错设置名会静默失效，报错比默默不生效有用。"""
+        with self.assertRaises(ConfigError):
+            self._rules(英雄={"暴风": self._hero(最高星级=3) | {"最高星级数": 3}})
+
+    def test_out_of_range_values_are_rejected(self):
+        cases = [
+            ("最高星级", 0),
+            ("最高星级", 5),
+            ("最少保留", -1),
+            ("最少保留", 13),
+            ("总星级上限", -1),
+            ("总星级上限", 49),
+        ]
+        for field_name, bad in cases:
+            with self.subTest(设置=field_name, 取值=bad):
                 with self.assertRaises(ConfigError):
-                    _load_payload(payload)
+                    self._rules(英雄={"暴风": self._hero(**{field_name: bad})})
 
-    def test_non_integer_star_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_star"] = {"安妮": "三星"}
-
+    def test_switch_must_be_a_boolean(self):
         with self.assertRaises(ConfigError):
-            _load_payload(payload)
+            self._rules(英雄={"暴风": self._hero(棋盘未满不合成="是")})
 
+    def test_floor_out_of_range_is_rejected(self):
+        for bad in (-1, 13):
+            with self.subTest(取值=bad):
+                with self.assertRaises(ConfigError):
+                    self._rules(场上英雄数下限=bad)
 
-class HeroMinKeepConfigTests(unittest.TestCase):
-    """在场最少保留几个。
-
-    合成消耗 2 个、产出 1 个，且产出的可能是别的英雄——只有两个雪姬时把它们
-    合掉，场上可能一个雪姬都不剩。默认每个英雄保留 1 个，设 0 表示不必保留。
-    """
-
-    def test_real_config_has_the_key(self):
-        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
-
-        self.assertIsInstance(config.hero_min_keep, dict)
-
-    def test_reads_per_hero_reservations(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_min_keep"] = {"雪姬": 1, "暴风": 0}
-
-        config = _load_payload(payload)
-
-        self.assertEqual(config.hero_min_keep, {"雪姬": 1, "暴风": 0})
-
-    def test_zero_is_allowed(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_min_keep"] = {"雪姬": 0}
-
-        self.assertEqual(_load_payload(payload).hero_min_keep, {"雪姬": 0})
-
-    def test_negative_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_min_keep"] = {"雪姬": -1}
-
+    def test_duplicate_in_the_deadlock_order_is_rejected(self):
         with self.assertRaises(ConfigError):
-            _load_payload(payload)
+            self._rules(僵局合成顺序=["雪姬", "雪姬"])
 
-    def test_more_than_the_board_can_hold_is_rejected(self):
-        """棋盘一共 12 格，保留数超过它等于「这个英雄永远不能合成」，多半是写错了。"""
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_min_keep"] = {"雪姬": 13}
-
+    def test_non_string_in_the_deadlock_order_is_rejected(self):
         with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-    def test_non_integer_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_min_keep"] = {"雪姬": "一个"}
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-
-class MinHeroesBeforeMergeConfigTests(unittest.TestCase):
-    """场上英雄总数不够时不合成。
-
-    与 `hero_min_keep` 管的是两件事：那条防某个英雄被合没了，这条防「开局
-    场面还很薄的时候急着合成」。默认 0（不限制）。
-    """
-
-    def test_real_config_has_the_key(self):
-        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
-
-        self.assertIsInstance(config.min_heroes_before_merge, int)
-
-    def test_reads_the_threshold(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["min_heroes_before_merge"] = 6
-
-        self.assertEqual(_load_payload(payload).min_heroes_before_merge, 6)
-
-    def test_zero_is_allowed(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["min_heroes_before_merge"] = 0
-
-        self.assertEqual(_load_payload(payload).min_heroes_before_merge, 0)
-
-    def test_negative_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["min_heroes_before_merge"] = -1
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-    def test_more_than_the_board_can_hold_is_rejected(self):
-        """棋盘一共 12 格，门槛超过它就永远合不成了，多半是写错。"""
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["min_heroes_before_merge"] = 13
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-
-class HeroMaxTotalStarConfigTests(unittest.TestCase):
-    """英雄总星级上限：该英雄各个体星级之和到顶就不再合它。
-
-    场上 3 个 3 星暴风 + 1 个 1 星暴风 = 10 星。配置 10 星时不再合暴风。
-    与 `hero_max_star` 分工不同：那条限制单个能到几星，这条限制整体投入。
-    0 表示不限制。
-    """
-
-    def test_real_config_has_the_key(self):
-        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
-
-        self.assertIsInstance(config.hero_max_total_star, dict)
-
-    def test_reads_per_hero_budgets(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_total_star"] = {"暴风": 10}
-
-        self.assertEqual(_load_payload(payload).hero_max_total_star, {"暴风": 10})
-
-    def test_zero_is_allowed_and_means_no_budget(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_total_star"] = {"暴风": 0}
-
-        self.assertEqual(_load_payload(payload).hero_max_total_star, {"暴风": 0})
-
-    def test_negative_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_total_star"] = {"暴风": -1}
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-    def test_beyond_a_full_board_of_four_stars_is_rejected(self):
-        """12 格全放 4 星也只有 48 星，超过它的上限永远够不着，多半写错了。"""
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_max_total_star"] = {"暴风": 49}
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-
-class HeroMergePriorityConfigTests(unittest.TestCase):
-    """棋盘锁死时的强制合成顺序。"""
-
-    def test_real_config_has_the_key(self):
-        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
-
-        self.assertIsInstance(config.hero_merge_priority, tuple)
-
-    def test_reads_the_order(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_merge_priority"] = ["雪姬", "安妮"]
-
-        self.assertEqual(_load_payload(payload).hero_merge_priority, ("雪姬", "安妮"))
-
-    def test_empty_list_is_allowed(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_merge_priority"] = []
-
-        self.assertEqual(_load_payload(payload).hero_merge_priority, ())
-
-    def test_duplicate_hero_is_rejected(self):
-        """同一个英雄写两遍，第二次永远不会生效——多半是漏删了。"""
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_merge_priority"] = ["雪姬", "雪姬"]
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
-
-    def test_non_string_entry_is_rejected(self):
-        payload = _VALID_RUNTIME_PAYLOAD.copy()
-        payload["hero_merge_priority"] = ["雪姬", 3]
-
-        with self.assertRaises(ConfigError):
-            _load_payload(payload)
+            self._rules(僵局合成顺序=["雪姬", 3])
 
 
 class PostActionDelayRangeTests(unittest.TestCase):

@@ -67,8 +67,35 @@ DEFAULT_MIN_HEROES_ON_BOARD = 0
 
 
 @dataclass(frozen=True)
+class HeroMergeRule:
+    """**一个英雄**的全部合成规则。
+
+    把四条规则聚成一组，而不是散成四张 `{英雄: 值}` 的表——它们描述的是同一个
+    对象，散着放会让「这个英雄到底怎么设的」需要翻四个地方才拼得出来。
+
+    未在配置中列出的英雄整组沿用默认值（见 :attr:`MergeRules.default_hero`）。
+    **是整组沿用，不是逐字段回填**：那样才能一眼看出某个英雄用的是默认还是
+    自定义，不会出现「列了但只写一半、剩下的悄悄取默认」这种半吊子状态。
+    """
+
+    #: 最高合到几星。合成会把星级 +1，因此「已达上限」就不再合。
+    #: 设 1 等于该英雄完全不参与合成。
+    max_star: int = DEFAULT_MAX_STAR
+    #: 在场最少保留几个。合成消耗 2 个、产出 1 个且产出未必是它，
+    #: 因此判据按最坏情况：``在场数量 - 2 >= min_keep``。0 表示不必保留。
+    min_keep: int = DEFAULT_MIN_KEEP
+    #: 总星级上限（该英雄各个体星级之和）。0 表示不限制。
+    #: 与 `max_star` 分工不同：那条限制**单个**的高度，这条限制**整体投入**。
+    max_total_star: int = 0
+    #: 打开后，棋盘还有空位时这个英雄**不合成**，坐满了才合。
+    #: 与 `MergeRules.min_heroes_on_board` 的区别：那条是整体门槛（不够就谁都
+    #: 别合），这条是按英雄的（没坐满时只有它不合，别人照常）。
+    merge_only_when_full: bool = False
+
+
+@dataclass(frozen=True)
 class MergeRules:
-    """合成的全部可配置规则，一律来自 `config/runtime.json`。
+    """合成的全部可配置规则，一律来自 `config/runtime.json` 的「英雄合成规则」。
 
     刻意与「当前局面」（`slots`/`heroes_on_board`/`unlocked_slots`）分开：前者
     是使用者的意图，后者是识别层看到的事实，混在一个参数表里会越堆越长，也
@@ -77,17 +104,18 @@ class MergeRules:
     各项规则之间的优先级见 :func:`find_merge_pair`。
     """
 
-    #: 按英雄「最高合到几星」，未列出的用 :data:`DEFAULT_MAX_STAR`。
-    max_star_by_hero: Mapping[str, int] = field(default_factory=dict)
-    #: 按英雄「在场最少保留几个」，未列出的用 `default_min_keep`。
-    min_keep_by_hero: Mapping[str, int] = field(default_factory=dict)
-    default_min_keep: int = DEFAULT_MIN_KEEP
-    #: 场上英雄总数低于此值一律不合成。0 表示不限制。
+    #: 逐个英雄的规则；未列出的英雄整组用 `default_hero`。
+    heroes: Mapping[str, HeroMergeRule] = field(default_factory=dict)
+    #: 未列出英雄的默认规则。
+    default_hero: HeroMergeRule = HeroMergeRule()
+    #: 场上英雄总数低于此值一律不合成（谁都不合）。0 表示不限制。
     min_heroes_on_board: int = DEFAULT_MIN_HEROES_ON_BOARD
-    #: 按英雄「总星级上限」（该英雄各个体星级之和）。0 或未列出表示不限制。
-    max_total_star_by_hero: Mapping[str, int] = field(default_factory=dict)
-    #: 棋盘锁死时的强制合成顺序，排在前面的先合。未列出的英雄排在最后。
+    #: 棋盘僵局时的强制合成顺序，排在前面的先合。未列出的英雄排在最后。
     merge_priority: tuple[str, ...] = ()
+
+    def for_hero(self, hero: str) -> HeroMergeRule:
+        """取某个英雄的规则，未列出则整组用默认值。"""
+        return self.heroes.get(hero, self.default_hero)
 
 
 def _board_is_stuck(heroes_on_board: int | None, unlocked_slots: int | None) -> bool:
@@ -161,14 +189,15 @@ def find_merge_pair(
        堵死**——使用者设它们时不会想到合起来会锁死棋盘。唯一仍然生效的是游戏
        硬规则：4 星不可合成。
     2. `min_heroes_on_board`：场上英雄总数低于它一律不合成，先把场面铺开。
-    3. 逐对筛选：`max_star_by_hero`（单个能到几星）、`min_keep_by_hero`
-       （某英雄别被合没了）、`max_total_star_by_hero`（某英雄总共占多少星）。
+    3. 逐对筛选每个英雄自己的 :class:`HeroMergeRule`——`max_star`（单个能到
+       几星）、`min_keep`（别被合没了）、`max_total_star`（总共占多少星）、
+       `merge_only_when_full`（棋盘没坐满就先别合这个英雄）。
     4. 剩下的候选里先合低星。
 
-    第 3 步三条规则的分工：`max_star_by_hero` 限制**单个**个体的高度，
-    `max_total_star_by_hero` 限制该英雄的**整体投入**（各个体星级之和，例如
-    3 个 3 星暴风加 1 个 1 星暴风就是 10 星），`min_keep_by_hero` 保证**数量**
-    下限。三者互不替代，都设 0 / 不列出即为不限制。
+    第 3 步四条规则各管一个维度，互不替代：`max_star` 限制**单个**个体的高度，
+    `max_total_star` 限制该英雄的**整体投入**（各个体星级之和，例如 3 个 3 星
+    暴风加 1 个 1 星暴风就是 10 星），`min_keep` 保证**数量**下限，
+    `merge_only_when_full` 控制**时机**。前三条设 0 即为不限制。
     """
     rules = rules if rules is not None else MergeRules()
 
@@ -211,18 +240,25 @@ def find_merge_pair(
         return None
 
     # 3. 逐对筛选各项配置限制。
+    #    棋盘是否坐满：拿不到数量时按「没坐满」处理——`merge_only_when_full`
+    #    的本意就是保守等待，不确定时应当等而不是抢跑。
+    board_full = (
+        heroes_on_board is not None
+        and unlocked_slots is not None
+        and heroes_on_board >= unlocked_slots
+    )
     allowed: dict[tuple[str, int], list[int]] = {}
     for (hero, star), indexes in mergeable.items():
+        rule = rules.for_hero(hero)
         # 合成会把星级 +1，因此「已经到达上限」就不能再合了。
-        if star >= rules.max_star_by_hero.get(hero, DEFAULT_MAX_STAR):
+        if star >= rule.max_star:
             continue
         # 合成会让该英雄少 2 个，且产出未必还是它——按最坏情况保证保留数量。
-        if on_board[hero] - _MERGE_CONSUMES < rules.min_keep_by_hero.get(
-            hero, rules.default_min_keep
-        ):
+        if on_board[hero] - _MERGE_CONSUMES < rule.min_keep:
             continue
-        budget = rules.max_total_star_by_hero.get(hero, 0)
-        if budget and total_star[hero] >= budget:
+        if rule.max_total_star and total_star[hero] >= rule.max_total_star:
+            continue
+        if rule.merge_only_when_full and not board_full:
             continue
         allowed[(hero, star)] = indexes
 

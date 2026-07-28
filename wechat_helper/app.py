@@ -87,16 +87,7 @@ def preflight_check() -> dict:
     report["dry_run"] = config.dry_run
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
-    report["hero_max_star"] = dict(config.hero_max_star)
-    report["hero_min_keep"] = dict(config.hero_min_keep)
-    report["min_heroes_before_merge"] = config.min_heroes_before_merge
-    report["hero_max_total_star"] = dict(config.hero_max_total_star)
-    report["hero_merge_priority"] = tuple(config.hero_merge_priority)
-    report["post_action_delay_range_ms"] = (
-        config.post_action_delay_min_ms,
-        config.post_action_delay_max_ms,
-    )
-
+    report["merge_rules"] = config.merge_rules
     entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
     covered = Counter((e["英雄"], e["星级"]) for e in entries)
     report["star_template_count"] = len(entries)
@@ -291,35 +282,26 @@ def main(argv: list[str] | None = None) -> int:
         f"dry_run：{report['dry_run']}"
         + ("（只记日志，不发送真实点击）" if report["dry_run"] else "　⚠ 会发送真实鼠标点击")
     )
-    caps = report["hero_max_star"]
+    rules = report["merge_rules"]
+    print("英雄合成规则（自上而下优先，命中即止）：")
+    order = rules.merge_priority
     print(
-        "英雄星级上限："
-        + ("、".join(f"{hero}={star}星" for hero, star in sorted(caps.items())) if caps else "全部默认 4 星")
-        + "　← 合成结果随机，不想要 4 星的英雄可在此设上限"
+        f"  ① 棋盘僵局强制合成，顺序 {' > '.join(order) if order else '未指定'}"
+        "　（坐满且格子未开满 12 时，下面各项全部让路）"
     )
-    keeps = report["hero_min_keep"]
     print(
-        "在场最少保留："
-        + ("、".join(f"{hero}={n}个" for hero, n in sorted(keeps.items())) if keeps else "全部默认 1 个")
-        + "　← 合成消耗 2 个产出 1 个且可能变成别的英雄，故需 保留数+2 个才会合"
+        f"  ② 场上英雄数下限：{rules.min_heroes_on_board or '不限制'}"
+        "　（不够就谁都不合）"
     )
-    floor = report["min_heroes_before_merge"]
-    print(
-        "合成前场上英雄数下限："
-        + (f"{floor} 个　← 少于这个数一律不合成，先把场面铺开" if floor else "不限制")
-    )
-    budgets = {h: v for h, v in report["hero_max_total_star"].items() if v}
-    print(
-        "英雄总星级上限："
-        + ("、".join(f"{h}={v}星" for h, v in sorted(budgets.items())) if budgets else "全部不限制")
-        + "　← 该英雄各个体星级之和，到顶就不再合它"
-    )
-    order = report["hero_merge_priority"]
-    print(
-        "棋盘锁死时的合成顺序："
-        + (" > ".join(order) if order else "未指定（按先合低星）")
-        + "　← 仅在坐满且格子未开满 12 时生效，此时上面各项限制全部让路"
-    )
+    print("  ③ 逐个英雄：")
+    for hero, rule in sorted(rules.heroes.items()):
+        print(
+            f"       {hero}  最高{rule.max_star}星"
+            f"  保留{rule.min_keep}个"
+            f"  总星级{rule.max_total_star or '不限'}"
+            f"  棋盘未满{'不合' if rule.merge_only_when_full else '照合'}"
+        )
+    print("  ④ 其余候选先合低星")
     low, high = report["post_action_delay_range_ms"]
     print(
         f"点击后等待：{low}~{high} 毫秒随机"

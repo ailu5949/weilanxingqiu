@@ -105,11 +105,7 @@ class AutomationRunner:
         unknown_capture_dir=None,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
-        hero_max_star: dict[str, int] | None = None,
-        hero_min_keep: dict[str, int] | None = None,
-        min_heroes_before_merge: int = 0,
-        hero_max_total_star: dict[str, int] | None = None,
-        hero_merge_priority: tuple[str, ...] = (),
+        merge_rules: MergeRules | None = None,
     ) -> None:
         self._controller = controller
         self._tracker = tracker
@@ -119,16 +115,10 @@ class AutomationRunner:
         self._resource_detector = resource_detector
         self._hero_detector = hero_detector
         self._star_detector = star_detector
-        #: 合成的全部配置规则，一次组装好透传给纯逻辑。
-        #: 装配成一个对象而不是散着传，是因为这些都来自配置、性质相同，
-        #: 而「当前局面」（在场几个、开了几格）来自识别层，两类不该混在一起。
-        self._merge_rules = MergeRules(
-            max_star_by_hero=dict(hero_max_star or {}),
-            min_keep_by_hero=dict(hero_min_keep or {}),
-            min_heroes_on_board=min_heroes_before_merge,
-            max_total_star_by_hero=dict(hero_max_total_star or {}),
-            merge_priority=tuple(hero_merge_priority),
-        )
+        #: 合成的全部配置规则，直接来自 `RuntimeConfig.merge_rules`。
+        #: 与「当前局面」（在场几个、开了几格）分开：前者来自配置，后者来自
+        #: 识别层，混在一起传只会让参数表越堆越长、也分不清该由谁提供。
+        self._merge_rules = merge_rules if merge_rules is not None else MergeRules()
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -266,11 +256,7 @@ class AutomationRunner:
                 drag=drag_client_point,
             ),
             point_source=point_source,
-            hero_max_star=config.hero_max_star,
-            hero_min_keep=config.hero_min_keep,
-            min_heroes_before_merge=config.min_heroes_before_merge,
-            hero_max_total_star=config.hero_max_total_star,
-            hero_merge_priority=config.hero_merge_priority,
+            merge_rules=config.merge_rules,
         )
         # slot_point 与点击坐标必须同源：让 holder 跟着 runner 学到的实际尺寸走。
         original_sync = runner.sync_client_size
