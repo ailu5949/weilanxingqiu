@@ -1,6 +1,9 @@
 {
   "window_title": "永远的蔚蓝星球",
-  "client_size": [598, 1062],
+  "client_size": [
+    598,
+    1062
+  ],
   "start_hotkey": "F8",
   "stop_hotkey": "F9",
   "capture_interval_ms": 150,
@@ -13,5 +16,6 @@
   "claim_double_reward": false,
   "invite_timeout_seconds": 30.0,
   "chest_retry_seconds": 2.0,
-  "action_cooldown_seconds": 0.5
+  "action_cooldown_seconds": 0.5,
+  "normalize_window_size": false
 }

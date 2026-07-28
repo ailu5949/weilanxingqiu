@@ -592,6 +592,7 @@ class BuildFactoryTests(unittest.TestCase):
             invite_timeout_seconds=30.0,
             chest_retry_seconds=2.0,
             action_cooldown_seconds=0.5,
+            normalize_window_size=False,
         )
         window = _FakeWindow()
         clicker = _FakeClicker()

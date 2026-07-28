@@ -90,6 +90,19 @@ class RuntimeConfig:
     chest_retry_seconds: float
     #: 同一动作两次点击之间的最小间隔（秒），防止连点。
     action_cooldown_seconds: float
+    #: 启动时是否把游戏窗口调整到 `client_size`。**默认关闭**。
+    #:
+    #: 微信小程序窗口**保持固定宽高比、但每次启动大小不同**（实测四次为
+    #: 598×1116、600×1119、600×1120、603×1125，宽高比 0.5358~0.5362，
+    #: 差异在 0.1% 以内即取整误差）。相对坐标本身完全不受尺寸影响，因此
+    #: 归一化不是运行的必要条件，只是让模板匹配工作在与取材相同的尺度上。
+    #:
+    #: **默认关闭的原因**：当前 `client_size` 为 598×1062，比值 0.563，与实测
+    #: 的 0.536 对不上；照它去调窗口，要么被窗口的宽高比约束拒绝，要么真把
+    #: 画面压扁——后者会让所有模板失效。而 `client_size` 到底该填多少，取决于
+    #: `GetClientRect` 是否包含那条标题栏，这只能实机测出来。等首帧自检报出
+    #: 真实尺寸、`client_size` 据此改正之后，再打开本开关才有意义。
+    normalize_window_size: bool
 
 
 @dataclass(frozen=True)
@@ -126,6 +139,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "invite_timeout_seconds",
     "chest_retry_seconds",
     "action_cooldown_seconds",
+    "normalize_window_size",
 )
 
 
@@ -214,6 +228,10 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not isinstance(claim_double_reward, bool):
         raise ConfigError("运行时配置中的 claim_double_reward 必须是布尔值")
 
+    normalize_window_size = data["normalize_window_size"]
+    if not isinstance(normalize_window_size, bool):
+        raise ConfigError("运行时配置中的 normalize_window_size 必须是布尔值")
+
     seconds_fields = {}
     for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
         value = data[field_name]
@@ -243,6 +261,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         dry_run=dry_run,
         team_mode=team_mode,
         claim_double_reward=claim_double_reward,
+        normalize_window_size=normalize_window_size,
         **seconds_fields,
     )
 

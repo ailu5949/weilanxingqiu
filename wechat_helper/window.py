@@ -58,6 +58,45 @@ def get_client_bounds(hwnd: int) -> ClientBounds:
     )
 
 
+def window_size_for_client(
+    window: tuple[int, int], client: tuple[int, int], target: tuple[int, int]
+) -> tuple[int, int]:
+    """由「当前窗口尺寸、当前客户区尺寸、目标客户区尺寸」算出应设的窗口尺寸。
+
+    窗口尺寸与客户区尺寸之差就是边框与标题栏占掉的部分。这段是纯算术，单独
+    拆出来是为了能脱离 Windows 测试——`resize_client` 的其余部分全是 Win32
+    调用，无从验证。
+    """
+    return (
+        target[0] + (window[0] - client[0]),
+        target[1] + (window[1] - client[1]),
+    )
+
+
+def resize_client(hwnd: int, width: int, height: int) -> tuple[int, int]:
+    """把窗口调整到指定的**客户区**尺寸，返回调整后实际得到的客户区尺寸。
+
+    **返回实际值而不是假定成功**：窗口可能有最小尺寸限制、可能强制保持宽高比、
+    也可能被系统 DPI 缩放改写。调用方必须据实际返回值判断，不能假设设置生效。
+    """
+    window_rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(window_rect)):
+        raise OSError("无法读取微信游戏窗口矩形")
+    bounds = get_client_bounds(hwnd)
+
+    outer = (
+        window_rect.right - window_rect.left,
+        window_rect.bottom - window_rect.top,
+    )
+    target = window_size_for_client(outer, (bounds.width, bounds.height), (width, height))
+    user32.MoveWindow(
+        hwnd, window_rect.left, window_rect.top, target[0], target[1], True
+    )
+
+    updated = get_client_bounds(hwnd)
+    return updated.width, updated.height
+
+
 def capture_client(hwnd: int) -> Image.Image:
     bounds = get_client_bounds(hwnd)
     return ImageGrab.grab(
