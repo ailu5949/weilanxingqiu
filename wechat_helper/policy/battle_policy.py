@@ -55,12 +55,24 @@ BOARD_SLOT_COUNT = 12
 #: 一次合成消耗的英雄数量。判据里出现的那个 2 就是它，单独命名以免被当成魔数。
 _MERGE_CONSUMES = 2
 
+#: 允许合成所需的场上英雄总数下限。默认 0，即不限制。
+#:
+#: 与 :data:`DEFAULT_MIN_KEEP` 管的是两件事：那条防某个英雄被合没了，这条防
+#: 「开局场面还很薄的时候急着合成」——合成会让场上少一个英雄，人少时合掉
+#: 一对，总输出反而更弱。
+#:
+#: 默认 0 而不是某个正数：这条规则加入之前的行为就是不限制，默认值应当保持
+#: 行为不变，要不要开由使用者决定。
+DEFAULT_MIN_HEROES_ON_BOARD = 0
+
 
 def find_merge_pair(
     slots: Sequence[tuple[str, int | None] | None],
     max_star_by_hero: dict[str, int] | None = None,
     min_keep_by_hero: dict[str, int] | None = None,
     default_min_keep: int = DEFAULT_MIN_KEEP,
+    min_heroes_on_board: int = DEFAULT_MIN_HEROES_ON_BOARD,
+    heroes_on_board: int | None = None,
 ) -> tuple[int, int] | None:
     """在「每格是哪个英雄、几星」中找出一对可合成的格子下标。
 
@@ -86,6 +98,15 @@ def find_merge_pair(
     结果随机——想保证场上始终留得住 N 个某英雄，只能按最坏情况算：合成会
     让它少 2 个而产出未必是它，因此要求 ``在场数量 - 2 >= N`` 才允许合。
     设成 0 表示不必保留。
+
+    `min_heroes_on_board` 是**整体**门槛：场上英雄总数低于它时一律不合成，
+    先把场面铺开再说。与 `min_keep_by_hero` 管的是两件事——那条防的是某个
+    英雄被合没了，这条防的是开局人少时合掉一对反而更弱。默认 0（不限制）。
+
+    `heroes_on_board` 供调用方传入**权威**的场上英雄数。棋盘格子状态判定
+    （locked/empty/occupied）比英雄身份识别可靠得多，认不出身份的格子在
+    `slots` 里记为 ``None``，照着数会数少、白白挡下合成。不传则退化为数
+    `slots` 里非 ``None`` 的格子。
     """
     caps = max_star_by_hero or {}
     keeps = min_keep_by_hero or {}
@@ -95,6 +116,10 @@ def find_merge_pair(
     for slot in slots:
         if slot is not None:
             on_board[slot[0]] += 1
+
+    total = heroes_on_board if heroes_on_board is not None else sum(on_board.values())
+    if total < min_heroes_on_board:
+        return None
 
     by_kind: dict[tuple[str, int], list[int]] = defaultdict(list)
     for index, slot in enumerate(slots):

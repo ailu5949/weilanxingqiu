@@ -107,6 +107,7 @@ class AutomationRunner:
         lobby_states: frozenset[str] = LOBBY_STATES,
         hero_max_star: dict[str, int] | None = None,
         hero_min_keep: dict[str, int] | None = None,
+        min_heroes_before_merge: int = 0,
     ) -> None:
         self._controller = controller
         self._tracker = tracker
@@ -120,6 +121,8 @@ class AutomationRunner:
         self._hero_max_star = dict(hero_max_star or {})
         #: 按英雄的在场保留数量，同样透传给合成决策。
         self._hero_min_keep = dict(hero_min_keep or {})
+        #: 场上英雄总数门槛，低于它一律不合成。
+        self._min_heroes_before_merge = min_heroes_before_merge
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -259,6 +262,7 @@ class AutomationRunner:
             point_source=point_source,
             hero_max_star=config.hero_max_star,
             hero_min_keep=config.hero_min_keep,
+            min_heroes_before_merge=config.min_heroes_before_merge,
         )
         # slot_point 与点击坐标必须同源：让 holder 跟着 runner 学到的实际尺寸走。
         original_sync = runner.sync_client_size
@@ -432,7 +436,12 @@ class AutomationRunner:
         """
         if self._star_detector is None or self._hero_detector is None:
             return None
-        return self._merge_pair_from_slots(self._board_slots(frame, board))
+        # 场上英雄总数取自**棋盘格子状态**而非身份识别：格子状态判定实测
+        # 60/60，身份识别则会漏；照身份数会数少，把合成白白挡下来。
+        occupied = getattr(board, "occupied_count", None)
+        return self._merge_pair_from_slots(
+            self._board_slots(frame, board), heroes_on_board=occupied
+        )
 
     def _board_slots(self, frame: Image.Image, board) -> list[tuple[str, int | None] | None]:
         """把每格识别成 ``(英雄, 星级)``；星级认不出时保留 ``(英雄, None)``。
@@ -462,7 +471,9 @@ class AutomationRunner:
         return slots
 
     def _merge_pair_from_slots(
-        self, slots: list[tuple[str, int | None] | None]
+        self,
+        slots: list[tuple[str, int | None] | None],
+        heroes_on_board: int | None = None,
     ) -> tuple[int, int] | None:
         """把识别结果交给纯逻辑，**带上按英雄的星级上限与保留数量**。
 
@@ -475,6 +486,8 @@ class AutomationRunner:
             slots,
             max_star_by_hero=self._hero_max_star,
             min_keep_by_hero=self._hero_min_keep,
+            min_heroes_on_board=self._min_heroes_before_merge,
+            heroes_on_board=heroes_on_board,
         )
 
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:

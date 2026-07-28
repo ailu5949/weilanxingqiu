@@ -129,6 +129,65 @@ class HeroMinKeepTests(unittest.TestCase):
         self.assertEqual(find_merge_pair(with_four, min_keep_by_hero={"雪姬": 2}), (0, 1))
 
 
+class MinHeroesOnBoardTests(unittest.TestCase):
+    """场上英雄总数不够时不合成——先把场面铺开，再考虑合。
+
+    与 `min_keep_by_hero` 是两条不同的规则：那条管「某个英雄别被合没了」，
+    这条管「整体场面太薄的时候别急着合」。合成会让场上少一个英雄，开局人少
+    时合掉一对，输出反而更弱。
+
+    默认 0（不限制），与本条规则加入之前的行为一致。
+    """
+
+    def test_does_not_merge_when_the_board_is_too_thin(self):
+        slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]
+
+        self.assertIsNone(
+            find_merge_pair(slots, default_min_keep=0, min_heroes_on_board=6)
+        )
+
+    def test_merges_once_the_board_is_full_enough(self):
+        slots = [("雪姬", 1), ("雪姬", 1)] + [("暴风", 1)] * 4
+
+        self.assertEqual(
+            find_merge_pair(slots, default_min_keep=0, min_heroes_on_board=6), (0, 1)
+        )
+
+    def test_zero_means_no_restriction(self):
+        slots = [("雪姬", 1), ("雪姬", 1)]
+
+        self.assertEqual(
+            find_merge_pair(slots, default_min_keep=0, min_heroes_on_board=0), (0, 1)
+        )
+
+    def test_default_is_no_restriction(self):
+        slots = [("雪姬", 1), ("雪姬", 1)]
+
+        self.assertEqual(find_merge_pair(slots, default_min_keep=0), (0, 1))
+
+    def test_uses_the_authoritative_count_when_given(self):
+        """格子状态判定比英雄身份识别可靠，给了权威数量就以它为准。
+
+        识别层可能认不出某些格子里的英雄（在 `slots` 里记为 `None`），但棋盘
+        格子状态知道那里站着人。拿身份识别的结果去数会数少，白白挡下合成。
+        """
+        slots = [("雪姬", 1), ("雪姬", 1), None, None, None, None]
+
+        self.assertEqual(
+            find_merge_pair(
+                slots, default_min_keep=0, min_heroes_on_board=6, heroes_on_board=6
+            ),
+            (0, 1),
+        )
+
+    def test_falls_back_to_counting_slots_without_an_authoritative_count(self):
+        slots = [("雪姬", 1), ("雪姬", 1), None, None, None, None]
+
+        self.assertIsNone(
+            find_merge_pair(slots, default_min_keep=0, min_heroes_on_board=6)
+        )
+
+
 class BoardSlotCountTests(unittest.TestCase):
     def test_matches_the_real_board_layout(self):
         """纯逻辑层的格数常量必须与识别层的候选格位一一对应。

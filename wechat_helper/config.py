@@ -29,6 +29,7 @@ import re
 from wechat_helper.policy.battle_policy import (
     BOARD_SLOT_COUNT,
     DEFAULT_MAX_STAR,
+    DEFAULT_MIN_HEROES_ON_BOARD,
     DEFAULT_MIN_KEEP,
 )
 from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
@@ -154,6 +155,12 @@ class RuntimeConfig:
     #: 因此判据按最坏情况算——`在场数量 - 2 >= 保留数` 才允许合成，也就是说
     #: 默认（保留 1 个）下同种英雄要有 3 个才谈得上合。设成 0 表示不必保留。
     hero_min_keep: dict[str, int]
+    #: 场上英雄总数低于此值时一律不合成，默认 `battle_policy.DEFAULT_MIN_HEROES_ON_BOARD`（0，不限制）。
+    #:
+    #: 与 `hero_min_keep` 管的是两件事：那条防某个英雄被合没了，这条防
+    #: 「开局场面还很薄的时候急着合成」——合成会让场上少一个英雄，人少时
+    #: 合掉一对，总输出反而更弱。
+    min_heroes_before_merge: int
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -204,6 +211,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "post_action_delay_max_ms",
     "hero_max_star",
     "hero_min_keep",
+    "min_heroes_before_merge",
 )
 
 
@@ -304,6 +312,17 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
         raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
 
+    min_heroes_before_merge = data["min_heroes_before_merge"]
+    if (
+        not isinstance(min_heroes_before_merge, int)
+        or isinstance(min_heroes_before_merge, bool)
+        or not (0 <= min_heroes_before_merge <= BOARD_SLOT_COUNT)
+    ):
+        raise ConfigError(
+            f"运行时配置中的 min_heroes_before_merge 必须是 0~{BOARD_SLOT_COUNT} 的整数"
+            "（0 表示不限制）"
+        )
+
     delay_bounds = {}
     for field_name in ("post_action_delay_min_ms", "post_action_delay_max_ms"):
         value = data[field_name]
@@ -376,6 +395,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         unknown_grace_seconds=float(unknown_grace_seconds),
         hero_max_star=dict(hero_max_star),
         hero_min_keep=dict(hero_min_keep),
+        min_heroes_before_merge=min_heroes_before_merge,
         **delay_bounds,
         **seconds_fields,
     )

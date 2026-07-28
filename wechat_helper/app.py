@@ -89,6 +89,7 @@ def preflight_check() -> dict:
     report["team_mode"] = config.team_mode.value
     report["hero_max_star"] = dict(config.hero_max_star)
     report["hero_min_keep"] = dict(config.hero_min_keep)
+    report["min_heroes_before_merge"] = config.min_heroes_before_merge
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
@@ -299,6 +300,11 @@ def main(argv: list[str] | None = None) -> int:
         "在场最少保留："
         + ("、".join(f"{hero}={n}个" for hero, n in sorted(keeps.items())) if keeps else "全部默认 1 个")
         + "　← 合成消耗 2 个产出 1 个且可能变成别的英雄，故需 保留数+2 个才会合"
+    )
+    floor = report["min_heroes_before_merge"]
+    print(
+        "合成前场上英雄数下限："
+        + (f"{floor} 个　← 少于这个数一律不合成，先把场面铺开" if floor else "不限制")
     )
     low, high = report["post_action_delay_range_ms"]
     print(

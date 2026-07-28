@@ -683,6 +683,46 @@ class HeroMinKeepConfigTests(unittest.TestCase):
             _load_payload(payload)
 
 
+class MinHeroesBeforeMergeConfigTests(unittest.TestCase):
+    """场上英雄总数不够时不合成。
+
+    与 `hero_min_keep` 管的是两件事：那条防某个英雄被合没了，这条防「开局
+    场面还很薄的时候急着合成」。默认 0（不限制）。
+    """
+
+    def test_real_config_has_the_key(self):
+        config = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH)
+
+        self.assertIsInstance(config.min_heroes_before_merge, int)
+
+    def test_reads_the_threshold(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["min_heroes_before_merge"] = 6
+
+        self.assertEqual(_load_payload(payload).min_heroes_before_merge, 6)
+
+    def test_zero_is_allowed(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["min_heroes_before_merge"] = 0
+
+        self.assertEqual(_load_payload(payload).min_heroes_before_merge, 0)
+
+    def test_negative_is_rejected(self):
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["min_heroes_before_merge"] = -1
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+    def test_more_than_the_board_can_hold_is_rejected(self):
+        """棋盘一共 12 格，门槛超过它就永远合不成了，多半是写错。"""
+        payload = _VALID_RUNTIME_PAYLOAD.copy()
+        payload["min_heroes_before_merge"] = 13
+
+        with self.assertRaises(ConfigError):
+            _load_payload(payload)
+
+
 class PostActionDelayRangeTests(unittest.TestCase):
     """点击后的等待改成一个区间，每次在区间内随机取值。
 

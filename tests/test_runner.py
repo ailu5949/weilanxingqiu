@@ -474,6 +474,93 @@ class _StubStarDetector:
         return None
 
 
+class MinHeroesBeforeMergeWiringTests(unittest.TestCase):
+    """场上英雄总数门槛必须接到合成决策上，且用**棋盘格子状态**来数。"""
+
+    def _runner(self, threshold, *, board_snapshot=None):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            board_detector=_FakeDetector(board_snapshot),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            hero_min_keep={"雪姬": 0},
+            min_heroes_before_merge=threshold,
+        )
+
+    def test_threshold_blocks_merging_on_a_thin_board(self):
+        runner = self._runner(6)
+        slots = [("雪姬", 1), ("雪姬", 1), ("暴风", 1)]
+
+        self.assertIsNone(runner._merge_pair_from_slots(slots))  # noqa: SLF001
+
+    def test_merges_once_the_board_is_full_enough(self):
+        runner = self._runner(6)
+        slots = [("雪姬", 1), ("雪姬", 1)] + [("暴风", 1)] * 4
+
+        self.assertEqual(runner._merge_pair_from_slots(slots), (0, 1))  # noqa: SLF001
+
+    def test_counts_from_the_board_not_from_hero_recognition(self):
+        """身份认不出的格子在 slots 里是 None，但棋盘知道那里站着人。
+
+        照 slots 数会数成 2 个、挡下合成；用棋盘的 occupied_count 才对得上。
+        """
+        runner = self._runner(6)
+        slots = [("雪姬", 1), ("雪姬", 1), None, None, None, None]
+
+        blind = runner._merge_pair_from_slots(slots)  # noqa: SLF001
+        informed = runner._merge_pair_from_slots(slots, heroes_on_board=6)  # noqa: SLF001
+
+        self.assertIsNone(blind, msg="不给权威数量时按 slots 数，应挡下")
+        self.assertEqual(informed, (0, 1), msg="给了权威数量就该放行")
+
+    def test_find_merge_pair_passes_the_board_occupied_count(self):
+        """整条链路：`_find_merge_pair` 必须把棋盘的 occupied_count 传下去。"""
+        from wechat_helper.hero_detector import HeroIdentity
+
+        runner = self._runner(6, board_snapshot=_board(occupied=6, unlocked=7))
+        runner._hero_detector = _StubHeroDetector(  # noqa: SLF001
+            [HeroIdentity(hero="雪姬", score=0.9)] * 2 + [None] * 4
+        )
+        runner._star_detector = _StubStarDetector(  # noqa: SLF001
+            [_star(1), _star(1)] + [None] * 4
+        )
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=6, unlocked=7))  # noqa: SLF001
+
+        self.assertEqual(
+            pair, (0, 1), msg="棋盘上有 6 个英雄，即便只认出 2 个身份也该允许合成"
+        )
+
+    def test_zero_threshold_keeps_the_old_behaviour(self):
+        runner = self._runner(0)
+        slots = [("雪姬", 1), ("雪姬", 1)]
+
+        self.assertEqual(runner._merge_pair_from_slots(slots), (0, 1))  # noqa: SLF001
+
+    def test_build_reads_the_threshold_from_the_real_config(self):
+        from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
+
+        runner = AutomationRunner.build(RuntimeController())
+
+        expected = load_runtime_config(DEFAULT_RUNTIME_CONFIG_PATH).min_heroes_before_merge
+        self.assertEqual(runner._min_heroes_before_merge, expected)  # noqa: SLF001
+
+
 class UnknownStarKeepsIdentityTests(unittest.TestCase):
     """星级认不出时，**英雄身份不能跟着一起丢掉**。
 
