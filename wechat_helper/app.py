@@ -158,9 +158,7 @@ def run_resident() -> int:
                     with capture_client(hwnd) as frame:
                         if not size_checked:
                             # 只在首帧自检一次：尺寸不符会让所有相对坐标整体偏移。
-                            runner.check_client_size(
-                                frame.size, expected=runtime_config.client_size
-                            )
+                            runner.check_client_size(frame.size)
                             size_checked = True
                         try:
                             runner.tick(frame, time.monotonic() * 1000.0)

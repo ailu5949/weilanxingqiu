@@ -37,9 +37,12 @@ class _FakeTracker:
             state=confirmed, confidence=0.95, anchor_hits={}
         )
         self.observed: list[float] = []
+        #: 收到的画面，用来断言缩放是否发生在识别之前。
+        self.frames: list = []
 
     def observe(self, frame, timestamp_ms: float) -> str:
         self.observed.append(timestamp_ms)
+        self.frames.append(frame)
         return self.confirmed_state
 
 
@@ -55,6 +58,15 @@ class _FakeDetector:
 
 def _frame() -> Image.Image:
     return Image.new("RGB", (598, 1116), (10, 10, 10))
+
+
+def _config(**overrides):
+    """真实运行配置的副本，只改测试关心的字段。"""
+    import dataclasses
+
+    from wechat_helper.config import load_runtime_config
+
+    return dataclasses.replace(load_runtime_config(), **overrides)
 
 
 def _running_controller() -> RuntimeController:
@@ -325,6 +337,69 @@ class MergeWiringTests(unittest.TestCase):
         self.assertEqual(len(point), 2)
 
 
+class ScaleIndependenceTests(unittest.TestCase):
+    """画面尺寸与模板取材尺度不一致时，必须自适应而不是失效。
+
+    实机首跑暴露的问题有两层，`client_size` 配错只是表象：
+
+    1. **识别**：锚点模板按参考截图（598×1116）裁取，而实机画面可能是任意
+       尺寸——显示缩放 125% 下是 601×1124，关掉缩放是 481×899。模板比搜索区
+       大时匹配直接失败，只表现为「页面状态 UNKNOWN」；
+    2. **点击**：点击坐标原先由 `config.client_size` 换算，与实际画面尺寸无关。
+       这一条更危险——识别失败只是不动，坐标错位却会在 `dry_run` 关掉后**点到
+       错误的位置**。
+
+    因此：识别前把画面缩放到参考尺度，点击坐标按**实际**尺寸换算。这样无论
+    显示缩放多少、窗口多大都能跑，不必要求用户改系统设置。
+    """
+
+    def test_frame_is_scaled_to_the_reference_size_before_recognition(self):
+        from wechat_helper.runner import REFERENCE_CLIENT_SIZE
+
+        controller = _running_controller()
+        tracker = _FakeTracker("MAIN_CITY")
+        runner = _build_runner(controller=controller, tracker=tracker)
+
+        runner.tick(Image.new("RGB", (481, 899), (10, 10, 10)), timestamp_ms=1000.0)
+
+        self.assertEqual(tracker.frames[-1].size, REFERENCE_CLIENT_SIZE)
+
+    def test_a_frame_already_at_reference_size_is_not_resampled(self):
+        from wechat_helper.runner import REFERENCE_CLIENT_SIZE
+
+        controller = _running_controller()
+        tracker = _FakeTracker("MAIN_CITY")
+        runner = _build_runner(controller=controller, tracker=tracker)
+        original = Image.new("RGB", REFERENCE_CLIENT_SIZE, (10, 10, 10))
+
+        runner.tick(original, timestamp_ms=1000.0)
+
+        self.assertIs(tracker.frames[-1], original, msg="尺寸已对就不该多做一次重采样")
+
+    def test_click_points_follow_the_actual_frame_size(self):
+        """点击坐标必须随实际画面尺寸走，而不是配置里的 client_size。"""
+        controller = _running_controller()
+        clicks: list = []
+        runner = AutomationRunner.build(
+            controller,
+            runtime_config=_config(dry_run=False, action_cooldown_seconds=0.001),
+        )
+        runner._executor._cooldown_seconds = 0.0  # noqa: SLF001 - 两次 tick 间隔不到 1 毫秒
+        runner._executor._find_window = lambda title: 100  # noqa: SLF001
+        runner._executor._is_window_foreground = lambda hwnd: True  # noqa: SLF001
+        runner._executor._click = lambda hwnd, x, y: clicks.append((x, y))  # noqa: SLF001
+        runner._tracker = _FakeTracker("MAIN_CITY")  # noqa: SLF001
+
+        runner.tick(Image.new("RGB", (481, 899), (10, 10, 10)), timestamp_ms=1000.0)
+        small = clicks[-1]
+        runner.tick(Image.new("RGB", (962, 1798), (10, 10, 10)), timestamp_ms=2000.0)
+        large = clicks[-1]
+
+        self.assertLess(small[0], large[0], msg="画面变大时点击点也应随之变大")
+        self.assertAlmostEqual(large[0] / small[0], 2.0, delta=0.05)
+        self.assertAlmostEqual(large[1] / small[1], 2.0, delta=0.05)
+
+
 class LoggingTests(unittest.TestCase):
     """关键环节必须留下日志——否则实机运行时无法判断程序为什么停。"""
 
@@ -403,25 +478,31 @@ class ProductionWiringTests(unittest.TestCase):
 
 
 class ClientSizeCheckTests(unittest.TestCase):
-    """首次运行必须自检客户区尺寸，把「截图基准对不对」这个悬案暴露出来。"""
+    """自检的对象已从「尺寸」改为「宽高比」。
 
-    def test_mismatch_is_reported_with_both_sizes(self):
+    尺寸不再是问题：识别统一缩放到参考尺度、点击按实际尺寸换算，画面多大都能
+    跑。继续按尺寸告警只是噪音。真正还会出问题的是**比例**——等比缩放不损失
+    几何关系，非等比会把画面拉伸变形，模板匹配随之变差。
+    """
+
+    def test_any_size_on_the_reference_aspect_ratio_passes(self):
+        """实测过的四种尺寸都应通过：显示缩放、窗口大小、换电脑都不该影响。"""
+        controller = _running_controller()
+        runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
+
+        for size in ((598, 1116), (481, 899), (601, 1124), (962, 1795)):
+            with self.subTest(size=size):
+                self.assertTrue(runner.check_client_size(size))
+
+    def test_a_stretched_window_is_reported(self):
         controller = _running_controller()
         runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
 
         with self.assertLogs("wechat_helper", level=logging.WARNING) as captured:
-            matched = runner.check_client_size((598, 1116), expected=(598, 1062))
+            matched = runner.check_client_size((800, 900))
 
         self.assertFalse(matched)
-        joined = "\n".join(captured.output)
-        self.assertIn("1116", joined)
-        self.assertIn("1062", joined)
-
-    def test_matching_size_passes_without_warning(self):
-        controller = _running_controller()
-        runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
-
-        self.assertTrue(runner.check_client_size((598, 1062), expected=(598, 1062)))
+        self.assertIn("宽高比", "\n".join(captured.output))
 
 
 if __name__ == "__main__":

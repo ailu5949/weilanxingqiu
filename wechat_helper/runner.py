@@ -49,6 +49,18 @@ UPGRADE_STATE = "UPGRADE_SELECTION"
 #: 需要识别棋盘格位与银币/费用的页面状态。
 BATTLE_STATE = "BATTLE"
 
+#: 模板取材的参考尺度。识别前会把画面缩放到这个尺寸。
+#:
+#: 取 598x1116 是因为 11 张页面签名截图里有 9 张是这个尺寸——页面状态识别是
+#: 整条链路的第一环，让锚点模板在 1:1 的尺度上匹配最稳。
+#:
+#: **为什么要缩放**：实机画面尺寸取决于系统显示缩放与窗口大小，实测同一台
+#: 机器 125% 缩放下是 601x1124、关掉缩放是 481x899。锚点模板按参考尺寸裁取，
+#: 一旦画面比模板小，模板就比搜索区还大，匹配直接失败——只表现为「页面状态
+#: UNKNOWN、置信度 0.000」，根因藏得很深。缩放到统一尺度后，这类问题与
+#: 显示缩放、窗口大小、换电脑都无关。
+REFERENCE_CLIENT_SIZE = (598, 1116)
+
 #: 表示「本次执行确实发送了输入或通过了全部门控」的结果。
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
@@ -82,6 +94,7 @@ class AutomationRunner:
         resource_detector=None,
         hero_detector=None,
         star_detector=None,
+        point_source=None,
         lobby_states: frozenset[str] = LOBBY_STATES,
     ) -> None:
         self._controller = controller
@@ -96,6 +109,9 @@ class AutomationRunner:
         self._executor = executor
         self._lobby_states = lobby_states
         self._last_logged_state: str | None = None
+        #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
+        self._point_source = point_source
+        self._client_size: tuple[int, int] | None = None
 
     @classmethod
     def build(cls, controller: RuntimeController, *, regions=None, runtime_config=None):
@@ -158,30 +174,41 @@ class AutomationRunner:
             *ACTION_UPGRADE_CARDS,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
-        click_points = {}
-        for action in clickable:
-            if action in forbidden:  # 双保险，执行器还会再校验一次
-                continue
-            left, top, right, bottom = regions[action].to_pixels(width, height)
-            click_points[action] = ((left + right) // 2, (top + bottom) // 2)
+
+        def _centre(region, size: tuple[int, int]) -> tuple[int, int]:
+            left, top, right, bottom = region.to_pixels(size[0], size[1])
+            return (left + right) // 2, (top + bottom) // 2
+
+        def point_source(size: tuple[int, int]) -> dict[str, tuple[int, int]]:
+            """按**实际**客户区尺寸换算全部点击坐标。
+
+            此前这张表在装配时就用 `config.client_size` 算死了，与实机画面
+            尺寸无关——一旦两者不符（实测配置 598x1062、实际 481x899），
+            关掉 `dry_run` 就会点到错误的位置。现在改由 `sync_client_size`
+            在尺寸变化时调用本函数重算。
+            """
+            return {
+                action: _centre(regions[action], size)
+                for action in clickable
+                if action not in forbidden  # 双保险，执行器还会再校验一次
+            }
 
         board_detector = BoardDetector.build()
+        holder: dict[str, tuple[int, int]] = {"size": tuple(config.client_size)}
 
         def slot_point(index: int) -> tuple[int, int] | None:
             """格位下标 → 客户区坐标（格子中心）。合成拖动的起止点由它换算。
 
             这件事必须留在装配层：只有这里同时知道棋盘几何与客户区尺寸，
-            而引擎按设计不该接触任何像素。
+            而引擎按设计不该接触任何像素。尺寸取**当前实际值**，与点击坐标
+            同源，不能各按各的。
             """
             try:
-                left, top, right, bottom = board_detector.slot_region(index).to_pixels(
-                    width, height
-                )
+                return _centre(board_detector.slot_region(index), holder["size"])
             except IndexError:
                 return None
-            return (left + right) // 2, (top + bottom) // 2
 
-        return cls(
+        runner = cls(
             controller=controller,
             tracker=WorkflowStateTracker.build(),
             detector=TeamLobbyDetector.build(regions=regions),
@@ -201,37 +228,90 @@ class AutomationRunner:
                 slot_point=slot_point,
             ),
             executor=ActionExecutor.build(
-                controller, click_points, runtime_config=config, drag=drag_client_point
+                controller,
+                point_source(tuple(config.client_size)),
+                runtime_config=config,
+                drag=drag_client_point,
             ),
+            point_source=point_source,
         )
+        # slot_point 与点击坐标必须同源：让 holder 跟着 runner 学到的实际尺寸走。
+        original_sync = runner.sync_client_size
+
+        def sync(size: tuple[int, int]) -> None:
+            holder["size"] = tuple(size)
+            original_sync(size)
+
+        runner.sync_client_size = sync  # type: ignore[method-assign]
+        return runner
+
+    #: 宽高比与参考尺度的最大容许偏差。实测四次启动的比值在 0.5355~0.5362
+    #: 之间波动（取整误差），0.01 足以放过这类抖动、又能拦住真正的比例改变。
+    ASPECT_TOLERANCE = 0.01
 
     def check_client_size(
-        self, actual: tuple[int, int], *, expected: tuple[int, int]
+        self, actual: tuple[int, int], *, expected: tuple[int, int] | None = None
     ) -> bool:
-        """自检截图尺寸与配置的客户区是否一致，不一致时明确报出两个数值。
+        """自检画面**宽高比**是否与参考尺度一致。
 
-        参考截图为 598x1116 而 `config/runtime.json` 写的是 598x1062，相差
-        正好一条标题栏的高度；两者若不一致，所有相对坐标的 Y 方向都会整体
-        偏移约 5%。这个悬案只能在真机上确认，因此让程序自己在第一次截图时
-        把两个数值打出来，而不是留给人去猜。
+        这里检查的曾经是「尺寸是否等于配置的 `client_size`」，但那个问题已经
+        不存在了：识别统一缩放到 `REFERENCE_CLIENT_SIZE`，点击坐标按实际尺寸
+        换算，尺寸多大都能跑。继续按尺寸告警只会制造噪音。
+
+        真正还会出问题的是**比例**：等比缩放不损失几何关系，非等比就会把画面
+        拉伸变形，模板匹配随之变差。微信小程序窗口实测始终保持固定宽高比
+        （四次启动 0.5355~0.5362），因此比例一旦变了，说明遇到了没预料到的
+        情况，值得明确告警。
+
+        `expected` 仅为兼容旧调用而保留，不再参与判断。
         """
-        if tuple(actual) == tuple(expected):
-            logger.info("客户区尺寸自检通过：%sx%s", actual[0], actual[1])
+        reference = REFERENCE_CLIENT_SIZE[0] / REFERENCE_CLIENT_SIZE[1]
+        ratio = actual[0] / actual[1]
+        scale = actual[0] / REFERENCE_CLIENT_SIZE[0]
+        if abs(ratio - reference) <= self.ASPECT_TOLERANCE:
+            logger.info(
+                "画面 %sx%s（宽高比 %.4f，相对参考尺度 %.2f 倍）——识别前会等比缩放到 %sx%s",
+                actual[0], actual[1], ratio, scale,
+                REFERENCE_CLIENT_SIZE[0], REFERENCE_CLIENT_SIZE[1],
+            )
             return True
         logger.warning(
-            "客户区尺寸与配置不一致：实际截图 %sx%s，配置 client_size %sx%s。"
-            "所有区域坐标以实际截图为基准标定，请核对 config/runtime.json 后再启用真实点击",
-            actual[0],
-            actual[1],
-            expected[0],
-            expected[1],
+            "画面宽高比 %.4f 与参考尺度 %.4f 不一致（%sx%s）。"
+            "缩放到参考尺寸会把画面拉伸变形，模板匹配可能变差——"
+            "请检查游戏窗口是否被拉成了非标准比例",
+            ratio, reference, actual[0], actual[1],
         )
         return False
+
+    def sync_client_size(self, size: tuple[int, int]) -> None:
+        """记下实际客户区尺寸，并据此重算全部点击坐标。
+
+        **点击坐标必须跟着实际画面走，不能用配置里的 `client_size`。** 这是
+        实机首跑暴露的第二个问题，比识别失败更危险——识别不出只是不动，坐标
+        错位却会在 `dry_run` 关掉后真的点到错误的位置。
+
+        尺寸只在变化时重算：窗口大小在一局里通常不变，每帧重算纯属浪费。
+        """
+        if tuple(size) == self._client_size:
+            return
+        self._client_size = tuple(size)
+        if self._point_source is None:
+            return
+        self._executor.update_click_points(self._point_source(self._client_size))
+        logger.info(
+            "客户区尺寸：%sx%s（点击坐标已按此换算；识别统一缩放到 %sx%s）",
+            size[0], size[1], REFERENCE_CLIENT_SIZE[0], REFERENCE_CLIENT_SIZE[1],
+        )
 
     def tick(self, frame: Image.Image, timestamp_ms: float) -> TickReport:
         """处理一帧画面：识别 → 决策 → 执行 → 回填。绝不抛出异常。"""
         if self._controller.state is not RuntimeState.RUNNING:
             return TickReport(state=UNKNOWN_STATE, confidence=0.0, note="运行状态非 RUNNING，跳过本帧")
+
+        # 点击按实际尺寸、识别按参考尺度——两者分开，互不牵连。
+        self.sync_client_size(frame.size)
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
 
         state = self._tracker.observe(frame, timestamp_ms)
         detection = self._tracker.last_detection

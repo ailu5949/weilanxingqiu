@@ -322,6 +322,16 @@ class ActionExecutor:
         self._confirmed_state = state
         self._confirmed_version = version
 
+    def update_click_points(self, click_points: dict[str, tuple[int, int]]) -> None:
+        """替换点击坐标表。客户区尺寸变化时由装配层重算后传入。
+
+        仍然经过与构造时相同的禁止动作校验——坐标来源变了，禁令不能跟着松。
+        """
+        forbidden = sorted(set(click_points) & self._forbidden_actions)
+        if forbidden:
+            raise ValueError(f"禁止自动点击的动作不得登记坐标：{'、'.join(forbidden)}")
+        self._click_points = dict(click_points)
+
     def execute(self, intent: ActionIntent) -> ActionOutcome:
         """执行一次动作意图，返回执行结果；全过程绝不抛出异常。"""
         outcome, detail, hwnd = self._check_gates(intent)
