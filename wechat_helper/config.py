@@ -103,6 +103,16 @@ class RuntimeConfig:
     #: `GetClientRect` 是否包含那条标题栏，这只能实机测出来。等首帧自检报出
     #: 真实尺寸、`client_size` 据此改正之后，再打开本开关才有意义。
     normalize_window_size: bool
+    #: 启动（按下启动热键）时是否把游戏窗口切到前台。默认开启。
+    #:
+    #: 启动热键通常是在终端里按的，此时键盘焦点还在终端上，而点击是发到屏幕
+    #: 坐标的——前台门控会把第一个动作挡下来，日志只说「窗口不在前台」，而
+    #: 使用者看着游戏就在眼前，很容易以为是误判（「置顶」只是画在最上层，与
+    #: 持有焦点是两回事）。主动切一次可以省去这一步人工操作。
+    #:
+    #: 切换可能被系统拒绝（Windows 不允许后台进程随意抢焦点），届时会如实
+    #: 告警并提示手动点击，而不是假装已经切好。
+    focus_game_window: bool
 
 
 @dataclass(frozen=True)
@@ -140,6 +150,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "chest_retry_seconds",
     "action_cooldown_seconds",
     "normalize_window_size",
+    "focus_game_window",
 )
 
 
@@ -232,6 +243,10 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
     if not isinstance(normalize_window_size, bool):
         raise ConfigError("运行时配置中的 normalize_window_size 必须是布尔值")
 
+    focus_game_window = data["focus_game_window"]
+    if not isinstance(focus_game_window, bool):
+        raise ConfigError("运行时配置中的 focus_game_window 必须是布尔值")
+
     seconds_fields = {}
     for field_name in ("invite_timeout_seconds", "chest_retry_seconds", "action_cooldown_seconds"):
         value = data[field_name]
@@ -262,6 +277,7 @@ def load_runtime_config(path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH) -> Runti
         team_mode=team_mode,
         claim_double_reward=claim_double_reward,
         normalize_window_size=normalize_window_size,
+        focus_game_window=focus_game_window,
         **seconds_fields,
     )
 

@@ -593,6 +593,7 @@ class BuildFactoryTests(unittest.TestCase):
             chest_retry_seconds=2.0,
             action_cooldown_seconds=0.5,
             normalize_window_size=False,
+            focus_game_window=False,
         )
         window = _FakeWindow()
         clicker = _FakeClicker()

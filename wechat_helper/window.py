@@ -88,6 +88,48 @@ def find_window_by_title(title: str) -> int | None:
     return result[0] if result else None
 
 
+def get_window_title(hwnd: int) -> str:
+    """读取窗口标题，失败时返回空串——这是诊断用的，不该因此中断流程。"""
+    if not hwnd:
+        return ""
+    length = user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buffer, length + 1)
+    return buffer.value
+
+
+def describe_foreground_window() -> str:
+    """描述当前前台窗口，用于「窗口不在前台」被拒时说明到底是谁占着焦点。
+
+    只说「不在前台」对使用者毫无帮助——游戏明明看得见，很容易以为是误判。
+    实际上「置顶」只是画在最上层，而前台指的是**持有键盘焦点**的窗口；
+    从终端按下启动热键时，焦点往往还在终端上。把标题打出来，这件事一眼就清楚。
+    """
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return "（无前台窗口）"
+    title = get_window_title(hwnd)
+    return f"「{title}」" if title else f"（无标题窗口 hwnd={hwnd}）"
+
+
+def focus_window(hwnd: int) -> bool:
+    """把窗口切到前台，返回是否**确实**成功。
+
+    `SetForegroundWindow` 在调用进程不是前台进程时经常被系统拒绝（防止程序
+    互相抢焦点），且**失败时不一定返回假**。因此这里不看它的返回值，而是
+    调用后回读 `GetForegroundWindow` 核实——不核实就等于把「可能没切过去」
+    当成了「已经切过去」。
+
+    被最小化的窗口先还原：最小化状态下切前台不会真正显示出来。
+    """
+    if not hwnd:
+        return False
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
+    return user32.GetForegroundWindow() == hwnd
+
+
 def get_client_bounds(hwnd: int) -> ClientBounds:
     client_rect = wintypes.RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(client_rect)):

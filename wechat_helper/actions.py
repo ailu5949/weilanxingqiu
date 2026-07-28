@@ -52,7 +52,12 @@ from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH, RuntimeConfig, loa
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import ActionGate
-from wechat_helper.window import capture_client, click_client_point, find_window_by_title
+from wechat_helper.window import (
+    capture_client,
+    click_client_point,
+    describe_foreground_window,
+    find_window_by_title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -405,7 +410,10 @@ class ActionExecutor:
             return ActionOutcome.REJECTED_WINDOW_LOST_FOCUS, "找不到游戏窗口", None
         if not self._is_window_foreground(hwnd):
             self._controller.pause("pause_window_not_foreground")
-            return ActionOutcome.REJECTED_WINDOW_LOST_FOCUS, "游戏窗口不在前台", None
+            # 必须说清楚是谁占着焦点：只说「不在前台」时，使用者看着游戏就在
+            # 眼前，很容易以为是误判。常见情形是从终端按启动热键，焦点还在终端。
+            detail = f"游戏窗口不在前台，当前前台窗口是 {describe_foreground_window()}"
+            return ActionOutcome.REJECTED_WINDOW_LOST_FOCUS, detail, None
 
         return None, "", hwnd
 

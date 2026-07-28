@@ -10,7 +10,13 @@ from wechat_helper.config import load_runtime_config
 from wechat_helper.policy.skill_policy import load_skill_priorities
 from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController, RuntimeState, START_HOTKEY, STOP_HOTKEY
-from wechat_helper.window import capture_client, enable_dpi_awareness, find_window_by_title
+from wechat_helper.window import (
+    capture_client,
+    describe_foreground_window,
+    enable_dpi_awareness,
+    find_window_by_title,
+    focus_window,
+)
 
 
 def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str, int]:
@@ -144,15 +150,28 @@ def run_resident() -> int:
         runtime_config.dry_run,
     )
     size_checked = False
+    focused_once = False
 
     def worker() -> None:
-        nonlocal size_checked
+        nonlocal size_checked, focused_once
         while not stop_event.is_set():
             if controller.state is RuntimeState.RUNNING:
                 hwnd = find_window_by_title(runtime_config.window_title)
                 if hwnd is None:
                     controller.pause("pause_game_window_not_found")
                 else:
+                    if not focused_once and runtime_config.focus_game_window:
+                        # 启动热键通常是在终端里按的，此时焦点还在终端上，
+                        # 第一个动作必然被前台门控挡下。主动切一次，省去人工。
+                        focused_once = True
+                        if focus_window(hwnd):
+                            logging.info("已把游戏窗口切到前台")
+                        else:
+                            logging.warning(
+                                "无法把游戏窗口切到前台（系统会阻止后台进程抢焦点）。"
+                                "请手动点一下游戏窗口——当前前台窗口是 %s",
+                                describe_foreground_window(),
+                            )
                     if not size_checked and runtime_config.normalize_window_size:
                         _normalize_window(hwnd, runtime_config.client_size)
                     with capture_client(hwnd) as frame:

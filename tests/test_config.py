@@ -68,25 +68,28 @@ REQUIRED_REGION_KEYS = [
 ]
 
 
-#: 一份各字段均合法的运行时配置，供「只改坏一个字段」的用例复用。
-_VALID_RUNTIME_PAYLOAD = {
-    "window_title": "永远的蔚蓝星球",
-    "client_size": [598, 1062],
-    "start_hotkey": "F8",
-    "stop_hotkey": "F9",
-    "capture_interval_ms": 150,
-    "min_state_confidence": 0.88,
-    "cache_dir": "cache",
-    "save_error_screenshots": True,
-    "max_error_screenshots": 100,
-    "dry_run": True,
-    "team_mode": "captain_recruit",
-    "claim_double_reward": False,
-    "invite_timeout_seconds": 30.0,
-    "chest_retry_seconds": 2.0,
-    "action_cooldown_seconds": 0.5,
-    "normalize_window_size": False,
-}
+def _valid_runtime_payload() -> dict:
+    """一份各字段均合法的运行时配置，供「只改坏一个字段」的用例复用。
+
+    **直接读真实的 `config/runtime.json`，不在这里另抄一份。** 抄一份的代价
+    已经付过三次了：每次新增配置项，这里都会因为漏字段而让一批无关用例失败，
+    报出的还是「缺少必填字段」这种与用例本身毫无关系的错误。真实配置本就必须
+    保持合法（另有用例直接验证它），拿它当基准既省事又不会脱节。
+    """
+    import json
+
+    from wechat_helper.config import DEFAULT_RUNTIME_CONFIG_PATH
+
+    return json.loads(DEFAULT_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+#: 兼容既有用例的写法；每次取值都重新读取，避免用例之间互相污染。
+class _PayloadProxy(dict):
+    def copy(self) -> dict:  # noqa: D102 - 既有用例统一用 .copy() 取副本
+        return _valid_runtime_payload()
+
+
+_VALID_RUNTIME_PAYLOAD = _PayloadProxy(_valid_runtime_payload())
 
 
 class RuntimeConfigJsonTests(unittest.TestCase):
