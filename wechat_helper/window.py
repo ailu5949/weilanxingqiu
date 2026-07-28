@@ -71,3 +71,32 @@ def click_client_point(hwnd: int, x: int, y: int) -> None:
     user32.SetCursorPos(bounds.left + x, bounds.top + y)
     user32.mouse_event(0x0002, 0, 0, 0, 0)
     user32.mouse_event(0x0004, 0, 0, 0, 0)
+
+
+#: 拖动过程中的插值步数与每步间隔（秒）。
+#:
+#: 直接「按下 → 瞬移 → 抬起」在很多游戏里不会被识别成拖动——它们靠鼠标移动
+#: 消息判断玩家是否在拖，一步到位就没有中间消息。因此分若干步平滑移动。
+DRAG_STEPS = 12
+DRAG_STEP_SECONDS = 0.012
+
+
+def drag_client_point(hwnd: int, x0: int, y0: int, x1: int, y1: int) -> None:
+    """在客户区内从 `(x0, y0)` 拖到 `(x1, y1)`：按下、分步移动、抬起。"""
+    import time
+
+    bounds = get_client_bounds(hwnd)
+    user32.SetCursorPos(bounds.left + x0, bounds.top + y0)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)  # 左键按下
+    try:
+        for step in range(1, DRAG_STEPS + 1):
+            ratio = step / DRAG_STEPS
+            user32.SetCursorPos(
+                bounds.left + round(x0 + (x1 - x0) * ratio),
+                bounds.top + round(y0 + (y1 - y0) * ratio),
+            )
+            time.sleep(DRAG_STEP_SECONDS)
+    finally:
+        # 无论中途出什么问题都必须抬起左键，否则鼠标会一直处于按下状态，
+        # 用户后续的一切操作都会变成拖拽。
+        user32.mouse_event(0x0004, 0, 0, 0, 0)

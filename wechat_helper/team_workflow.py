@@ -121,6 +121,12 @@ ACTION_CLAIM_DOUBLE_REWARD = "双倍奖励按钮"
 ACTION_UPGRADE_CARDS = ("强化卡片_左", "强化卡片_中", "强化卡片_右")
 #: 三张卡都不在优先级配置中时点击"刷新"，每局只允许一次。
 ACTION_REFRESH_UPGRADE = "刷新按钮"
+#: 战斗中把一格英雄拖到另一格上完成合成。
+#:
+#: 这是唯一的 `ActionKind.DRAG` 动作，也是唯一不从 `config/regions.json` 取
+#: 坐标的动作——棋盘格位随决策变化，无法登记成固定点击点，起止坐标由
+#: `slot_point` 回调按格位下标换算。
+ACTION_MERGE = "合成拖动"
 #: 战斗中点击"召唤"，在随机空格位上放置一个新英雄。
 ACTION_SUMMON = "召唤按钮"
 #: 战斗中点击"强化"，打开三选一的强化弹窗（即 `UPGRADE_SELECTION` 页面）。
@@ -203,6 +209,7 @@ class TeamWorkflowEngine:
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
         claim_double_reward: bool = False,
         skill_priorities: tuple[SkillPriority, ...] = (),
+        slot_point: Callable[[int], tuple[int, int] | None] | None = None,
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -212,6 +219,9 @@ class TeamWorkflowEngine:
         self._team_mode = team_mode
         self._claim_double_reward = claim_double_reward
         self._skill_priorities = tuple(skill_priorities)
+        # 「格位下标 -> 客户区坐标」的换算留在装配层：引擎不该知道任何像素几何，
+        # 但合成拖动的目标又必须是具体坐标，因此用回调把这件事交出去。
+        self._slot_point = slot_point
 
         self.session = TeamSessionVariables()
 
@@ -421,23 +431,46 @@ class TeamWorkflowEngine:
         异常，绝不能暂停整个流程；而 `battle` 缺失说明调用方没接上棋盘/资源
         识别，那是接线 bug，必须暂停暴露出来（与强化选卡的处理一致）。
 
-        `merge` 目前一律暂停：合成要先认出英雄星级，而星级识别尚未实现（方法
-        已验证但缺样本，见 `docs/待解决问题.md`）。宁可停下等人工，也不能在
-        「明明可以合成」时假装看不见、继续召唤把棋盘占满。
+        `merge` 产生的是 `ActionKind.DRAG`——把一格拖到另一格上。哪两格由
+        `battle.merge_pair` 给出（纯逻辑算的格位下标），坐标由 `slot_point`
+        回调换算；没接上回调时暂停（接线 bug），绝不用猜的坐标去拖。
         """
         if battle is None:
             self._controller.pause("pause_battle_snapshot_missing")
             return None
 
         action = choose_battle_action(battle)
+        if action == "merge":
+            return self._make_merge_intent(state, confidence, battle.merge_pair)
         if action == "summon":
             return self._make_intent(ACTION_SUMMON, state, confidence)
         if action == "upgrade":
             return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
-        if action == "merge":
-            self._controller.pause("pause_merge_not_implemented")
         # "wait"：银币不足，继续攒钱，不产生任何动作。
         return None
+
+    def _make_merge_intent(
+        self, state: str, confidence: float, pair: tuple[int, int] | None
+    ) -> ActionIntent | None:
+        if pair is None or self._slot_point is None:
+            self._controller.pause("pause_merge_points_missing")
+            return None
+
+        source, target = (self._slot_point(index) for index in pair)
+        if source is None or target is None:
+            self._controller.pause("pause_merge_points_missing")
+            return None
+
+        return ActionIntent(
+            action=ACTION_MERGE,
+            kind=ActionKind.DRAG,
+            state=state,
+            state_version=self._state_version,
+            confidence=confidence,
+            drag_from=source,
+            drag_to=target,
+            reason=f"合成格{pair[0]}→格{pair[1]}",
+        )
 
     def _decide_upgrade(
         self, state: str, confidence: float, cards: list[SkillChoice] | None

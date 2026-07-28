@@ -32,6 +32,7 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
 from wechat_helper.team_workflow import (
+    ACTION_MERGE,
     ACTION_OPEN_UPGRADE,
     ACTION_SUMMON,
     TeamWorkflowEngine,
@@ -73,6 +74,7 @@ def _build_engine(
     team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
     claim_double_reward: bool = False,
     skill_priorities=None,
+    slot_point=None,
 ) -> tuple[TeamWorkflowEngine, RuntimeController, _FakeClock]:
     controller = controller or _running_controller()
     clock = clock or _FakeClock()
@@ -84,6 +86,7 @@ def _build_engine(
         team_mode=team_mode,
         claim_double_reward=claim_double_reward,
         skill_priorities=skill_priorities if skill_priorities is not None else _PRIORITIES,
+        slot_point=slot_point,
     )
     return engine, controller, clock
 
@@ -176,7 +179,7 @@ def _battle(**overrides) -> BattleSnapshot:
         hero_count=3,
         unlocked_slots=7,
         occupied_slots=3,
-        merge_available=False,
+        merge_pair=None,
         can_afford_summon=True,
         can_afford_upgrade=True,
         summon_cost=90,
@@ -232,15 +235,44 @@ class BattleTests(unittest.TestCase):
         self.assertIs(controller.state, RuntimeState.PAUSED)
         self.assertEqual(controller.last_action, "pause_battle_snapshot_missing")
 
-    def test_pauses_when_a_merge_is_available_because_merging_is_unimplemented(self):
-        """合成依赖尚未实现的星级识别；识别到可合成却不会合成时暂停而非绕过。"""
-        engine, controller, _ = _build_engine()
+    def test_merge_produces_a_drag_between_the_two_slot_centres(self):
+        """合成是把一格拖到另一格上，因此是 DRAG 而不是 CLICK。
 
-        intent = engine.step("BATTLE", confidence=0.95, battle=_battle(merge_available=True))
+        起止坐标由注入的 `slot_point` 换算——引擎不该知道任何像素几何，
+        但拖动的目标又必须是具体坐标（棋盘格位随决策变化，无法登记成固定
+        点击点），因此用回调把「格位下标 → 客户区坐标」这件事留在装配层。
+        """
+        points = {4: (100, 620), 9: (180, 700)}
+        engine, controller, _ = _build_engine(slot_point=points.get)
+
+        intent = engine.step("BATTLE", confidence=0.95, battle=_battle(merge_pair=(4, 9)))
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_MERGE)
+        self.assertIs(intent.kind, ActionKind.DRAG)
+        self.assertEqual((intent.drag_from, intent.drag_to), ((100, 620), (180, 700)))
+        self.assertIs(controller.state, RuntimeState.RUNNING)
+
+    def test_merge_takes_priority_over_summoning(self):
+        engine, _, _ = _build_engine(slot_point={0: (10, 10), 1: (20, 20)}.get)
+
+        intent = engine.step(
+            "BATTLE",
+            confidence=0.95,
+            battle=_battle(merge_pair=(0, 1), summon_cost=30, upgrade_cost=100),
+        )
+
+        self.assertEqual(intent.action, ACTION_MERGE)
+
+    def test_pauses_when_slot_coordinates_are_not_wired(self):
+        """没接上格位坐标换算就产生不了拖动——这是接线 bug，必须暴露。"""
+        engine, controller, _ = _build_engine(slot_point=None)
+
+        intent = engine.step("BATTLE", confidence=0.95, battle=_battle(merge_pair=(0, 1)))
 
         self.assertIsNone(intent)
         self.assertIs(controller.state, RuntimeState.PAUSED)
-        self.assertEqual(controller.last_action, "pause_merge_not_implemented")
+        self.assertEqual(controller.last_action, "pause_merge_points_missing")
 
     def test_summon_count_increases_only_after_a_confirmed_execution(self):
         engine, _, _ = _build_engine()

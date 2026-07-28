@@ -256,6 +256,75 @@ class BattleWiringTests(unittest.TestCase):
         self.assertEqual(report.intent.action, "强化按钮")
 
 
+class MergeWiringTests(unittest.TestCase):
+    """合成是唯一的拖动动作，坐标动态算出，不走 `click_points`。"""
+
+    def _runner(self, controller, drags, *, slot_point=None):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        points = {4: (100, 620), 9: (180, 700)}
+        engine = TeamWorkflowEngine(
+            controller=controller,
+            min_confidence=0.88,
+            slot_point=slot_point if slot_point is not None else points.get,
+        )
+        executor = ActionExecutor(
+            controller=controller,
+            click_points={},
+            window_title="永远的蔚蓝星球",
+            find_window=lambda title: 100,
+            is_window_foreground=lambda hwnd: True,
+            click=lambda hwnd, x, y: None,
+            drag=lambda hwnd, x0, y0, x1, y1: drags.append((x0, y0, x1, y1)),
+            dry_run=False,
+            min_confidence=0.88,
+            cooldown_seconds=0.0,
+        )
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            board_detector=_FakeDetector(_board(occupied=3, unlocked=7)),
+            resource_detector=_FakeDetector(_resources()),
+            engine=engine,
+            executor=executor,
+        )
+
+    def test_merge_drag_reaches_the_mouse_layer(self):
+        from wechat_helper.policy.battle_policy import BattleSnapshot
+        from wechat_helper.team_workflow import ACTION_MERGE
+
+        controller = _running_controller()
+        drags: list = []
+        runner = self._runner(controller, drags)
+        # 直接喂一份带可合成对的快照，绕开视觉层——本用例验证的是动作链路。
+        runner._detect_battle = lambda frame: BattleSnapshot(  # noqa: SLF001
+            hero_count=3, unlocked_slots=7, occupied_slots=3,
+            can_afford_summon=True, can_afford_upgrade=True, merge_pair=(4, 9),
+        )
+
+        report = runner.tick(_frame(), timestamp_ms=1000.0)
+
+        self.assertEqual(report.intent.action, ACTION_MERGE)
+        self.assertEqual(report.outcome, ActionOutcome.EXECUTED)
+        self.assertEqual(drags, [(100, 620, 180, 700)])
+
+    def test_build_wires_a_real_drag_implementation(self):
+        """没接真实拖动时执行器会静默降级成 dry_run，合成就永远不会真的发生。"""
+        runner = AutomationRunner.build(RuntimeController())
+
+        self.assertIsNotNone(runner._executor._drag)  # noqa: SLF001
+
+    def test_build_resolves_slot_coordinates(self):
+        runner = AutomationRunner.build(RuntimeController())
+
+        point = runner._engine._slot_point(4)  # noqa: SLF001
+
+        self.assertIsNotNone(point, msg="格位坐标换算必须接上，否则合成一律暂停")
+        self.assertEqual(len(point), 2)
+
+
 class LoggingTests(unittest.TestCase):
     """关键环节必须留下日志——否则实机运行时无法判断程序为什么停。"""
 

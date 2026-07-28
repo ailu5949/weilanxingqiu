@@ -33,7 +33,7 @@ from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
-from wechat_helper.policy.battle_policy import BattleSnapshot
+from wechat_helper.policy.battle_policy import BattleSnapshot, find_merge_pair
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import TeamWorkflowEngine
@@ -80,6 +80,8 @@ class AutomationRunner:
         card_detector=None,
         board_detector=None,
         resource_detector=None,
+        hero_detector=None,
+        star_detector=None,
         lobby_states: frozenset[str] = LOBBY_STATES,
     ) -> None:
         self._controller = controller
@@ -88,6 +90,8 @@ class AutomationRunner:
         self._card_detector = card_detector
         self._board_detector = board_detector
         self._resource_detector = resource_detector
+        self._hero_detector = hero_detector
+        self._star_detector = star_detector
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -128,7 +132,10 @@ class AutomationRunner:
             ACTION_START_CHALLENGE,
         )
         from wechat_helper.board_detector import BoardDetector
+        from wechat_helper.hero_detector import HeroDetector
         from wechat_helper.resource_detector import ResourceDetector
+        from wechat_helper.star_detector import StarDetector
+        from wechat_helper.window import drag_client_point
 
         config = runtime_config if runtime_config is not None else load_runtime_config()
         regions = regions if regions is not None else load_regions_config()
@@ -158,13 +165,31 @@ class AutomationRunner:
             left, top, right, bottom = regions[action].to_pixels(width, height)
             click_points[action] = ((left + right) // 2, (top + bottom) // 2)
 
+        board_detector = BoardDetector.build()
+
+        def slot_point(index: int) -> tuple[int, int] | None:
+            """格位下标 → 客户区坐标（格子中心）。合成拖动的起止点由它换算。
+
+            这件事必须留在装配层：只有这里同时知道棋盘几何与客户区尺寸，
+            而引擎按设计不该接触任何像素。
+            """
+            try:
+                left, top, right, bottom = board_detector.slot_region(index).to_pixels(
+                    width, height
+                )
+            except IndexError:
+                return None
+            return (left + right) // 2, (top + bottom) // 2
+
         return cls(
             controller=controller,
             tracker=WorkflowStateTracker.build(),
             detector=TeamLobbyDetector.build(regions=regions),
             card_detector=UpgradeCardDetector.build(regions=regions),
-            board_detector=BoardDetector.build(),
+            board_detector=board_detector,
             resource_detector=ResourceDetector.build(regions=regions),
+            hero_detector=HeroDetector.build(),
+            star_detector=StarDetector.build(),
             engine=TeamWorkflowEngine(
                 controller=controller,
                 min_confidence=config.min_state_confidence,
@@ -173,8 +198,11 @@ class AutomationRunner:
                 invite_timeout_seconds=config.invite_timeout_seconds,
                 chest_retry_seconds=config.chest_retry_seconds,
                 skill_priorities=tuple(load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)),
+                slot_point=slot_point,
             ),
-            executor=ActionExecutor.build(controller, click_points, runtime_config=config),
+            executor=ActionExecutor.build(
+                controller, click_points, runtime_config=config, drag=drag_client_point
+            ),
         )
 
     def check_client_size(
@@ -255,35 +283,62 @@ class AutomationRunner:
 
         返回 ``None`` 表示没接上识别器，引擎会据此暂停（接线 bug 必须暴露）。
 
-        **`merge_available` 目前恒为 ``False``**：判断有没有可合成组合要先认出
-        每个格子上英雄的星级，而星级识别尚未实现（见 `docs/待解决问题.md`）。
-        这意味着当前实机跑起来只会召唤和强化、不会合成——这是已知功能缺口，
-        不是 bug；等星级识别补齐后，这里换成真实判断即可，引擎侧的 `merge`
-        分支已经就位。
+        可合成组合需要逐格的「英雄 + 星级」，因此在这里把棋盘、身份、星级三个
+        识别串起来。星级识别器缺席时 `merge_pair` 恒为 ``None``——不会合成，
+        但召唤与强化照常，是一种安全的降级而不是故障。
         """
         if self._board_detector is None or self._resource_detector is None:
             return None
 
         board = self._board_detector.detect(frame)
         resources = self._resource_detector.detect(frame)
+        merge_pair = self._find_merge_pair(frame, board)
         logger.debug(
-            "棋盘：已解锁 %s / 占用 %s；召唤 %s、强化 %s",
+            "棋盘：已解锁 %s / 占用 %s；召唤 %s、强化 %s；可合成 %s",
             board.unlocked_count,
             board.occupied_count,
             "可" if resources.can_afford_summon else "不可",
             "可" if resources.can_afford_upgrade else "不可",
+            f"格{merge_pair[0]}+格{merge_pair[1]}" if merge_pair else "无",
         )
         return BattleSnapshot(
             # 一格一个英雄，因此「英雄数」与「占用格数」取同一个值。
             hero_count=board.occupied_count,
             unlocked_slots=board.unlocked_count,
             occupied_slots=board.occupied_count,
-            merge_available=False,
+            merge_pair=merge_pair,
             can_afford_summon=resources.can_afford_summon,
             can_afford_upgrade=resources.can_afford_upgrade,
             summon_cost=resources.summon_cost,
             upgrade_cost=resources.upgrade_cost,
         )
+
+    def _find_merge_pair(self, frame: Image.Image, board) -> tuple[int, int] | None:
+        """逐格求出「英雄 + 星级」，再交给纯逻辑找可合成的一对。
+
+        身份优先用 `HeroDetector`（候选范围小、快），认不出时退回
+        `StarDetector.identify` 的联合判定——身份认不出不代表格子里没英雄。
+        任一环节给不出结果的格子记为 ``None``，不参与合成。
+        """
+        if self._star_detector is None or self._hero_detector is None:
+            return None
+
+        identities = self._hero_detector.identify_board(frame, board)
+        stars = self._star_detector.detect_board(frame, board, identities)
+        joint = None
+
+        slots: list[tuple[str, int] | None] = []
+        for index, star in enumerate(stars):
+            if star is None:
+                slots.append(None)
+                continue
+            identity = identities[index] if index < len(identities) else None
+            if identity is not None:
+                slots.append((identity.hero, star.star))
+                continue
+            joint = self._star_detector.identify(frame, index)
+            slots.append((joint.hero, joint.star) if joint is not None else None)
+        return find_merge_pair(slots)
 
     def _log_state_change(self, state: str, confidence: float) -> None:
         """页面状态发生变化时打一条 INFO；同一状态持续时不刷屏。"""

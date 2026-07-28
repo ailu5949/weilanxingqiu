@@ -25,7 +25,43 @@
 第 5 条来自实战反馈：英雄够 5 个后本应以强化为主，但强化费用涨得比召唤快，
 只认强化会让程序在「攒够强化费」之前长时间空闲，白白浪费银币产出。
 """
+from collections import defaultdict
 from dataclasses import dataclass
+from typing import Sequence
+
+#: 可以合成的最高星级。4 星是终态，两个 4 星放在一起也不会合并。
+MAX_MERGEABLE_STAR = 3
+
+
+def find_merge_pair(
+    slots: Sequence[tuple[str, int] | None]
+) -> tuple[int, int] | None:
+    """在「每格是哪个英雄、几星」中找出一对可合成的格子下标。
+
+    `slots` 的元素为 ``(英雄, 星级)``，``None`` 表示该格没有英雄**或**星级
+    没认出来。两者在这里同等对待：星级不确定的格子一律不参与合成——拖错
+    英雄的代价远高于漏掉一次合成（见 `star_detector` 的同一取舍）。
+
+    有多对可选时**先合低星**：低星合成便宜、能滚雪球，高星留着等更多同伴。
+    """
+    by_kind: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for index, slot in enumerate(slots):
+        if slot is None:
+            continue
+        hero, star = slot
+        if star > MAX_MERGEABLE_STAR:
+            continue
+        by_kind[(hero, star)].append(index)
+
+    pairs = [
+        (star, indexes[0], indexes[1])
+        for (_hero, star), indexes in by_kind.items()
+        if len(indexes) >= 2
+    ]
+    if not pairs:
+        return None
+    _star, first, second = min(pairs)
+    return first, second
 
 
 @dataclass(frozen=True)
@@ -41,11 +77,19 @@ class BattleSnapshot:
     hero_count: int
     unlocked_slots: int
     occupied_slots: int
-    merge_available: bool
     can_afford_summon: bool
     can_afford_upgrade: bool
+    #: 可合成的一对格位下标，由 :func:`find_merge_pair` 得出；``None`` 表示
+    #: 没有可合成组合（也包括「星级没认出来所以不敢合」）。
+    merge_pair: tuple[int, int] | None = None
     summon_cost: int | None = None
     upgrade_cost: int | None = None
+
+    @property
+    def merge_available(self) -> bool:
+        """是否有可合成组合。刻意做成派生属性而不是独立字段——两者若能各写
+        各的，早晚会出现「说有可合成但拿不出是哪两格」的不一致状态。"""
+        return self.merge_pair is not None
 
 
 def _summon_costs_more(snapshot: BattleSnapshot) -> bool:

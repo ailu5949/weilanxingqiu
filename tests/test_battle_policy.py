@@ -1,6 +1,50 @@
 import unittest
 
-from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
+from wechat_helper.policy.battle_policy import (
+    BattleSnapshot,
+    choose_battle_action,
+    find_merge_pair,
+)
+
+
+class MergePairTests(unittest.TestCase):
+    """从「每格是哪个英雄、几星」里找出一对可合成的格子。
+
+    规则（CLAUDE.md 战斗规则）：同英雄同星级才能合成，1/2/3 星可合成，
+    **4 星不可**。星级认不出的格子（``None``）一律不参与——宁可漏掉一次合成，
+    也不能把两个不确定的格子拖到一起。
+    """
+
+    def test_finds_two_slots_with_the_same_hero_and_star(self):
+        slots = [("暴风", 1), None, ("雪姬", 2), ("暴风", 1)]
+
+        self.assertEqual(find_merge_pair(slots), (0, 3))
+
+    def test_ignores_slots_whose_star_is_unknown(self):
+        slots = [("暴风", 1), None, None, ("安妮", 3)]
+
+        self.assertIsNone(find_merge_pair(slots))
+
+    def test_four_star_heroes_cannot_be_merged(self):
+        slots = [("暴风", 4), ("暴风", 4), ("雪姬", 1)]
+
+        self.assertIsNone(find_merge_pair(slots))
+
+    def test_same_hero_with_different_stars_is_not_a_pair(self):
+        slots = [("暴风", 1), ("暴风", 2), ("暴风", 3)]
+
+        self.assertIsNone(find_merge_pair(slots))
+
+    def test_same_star_with_different_heroes_is_not_a_pair(self):
+        slots = [("暴风", 2), ("雪姬", 2), ("安妮", 2)]
+
+        self.assertIsNone(find_merge_pair(slots))
+
+    def test_prefers_the_lowest_star_pair_when_several_are_available(self):
+        """先合低星：低星合成便宜且能滚雪球，高星留着等更多同伴。"""
+        slots = [("暴风", 3), ("暴风", 3), ("雪姬", 1), ("雪姬", 1)]
+
+        self.assertEqual(find_merge_pair(slots), (2, 3))
 
 
 def _snapshot(**overrides) -> BattleSnapshot:
@@ -9,7 +53,7 @@ def _snapshot(**overrides) -> BattleSnapshot:
         hero_count=3,
         unlocked_slots=7,
         occupied_slots=3,
-        merge_available=False,
+        merge_pair=None,
         can_afford_summon=True,
         can_afford_upgrade=True,
         summon_cost=90,
@@ -53,7 +97,7 @@ class BattlePolicyTests(unittest.TestCase):
         self.assertEqual(choose_battle_action(snapshot), "summon")
 
     def test_merges_before_other_battle_actions(self):
-        snapshot = _snapshot(hero_count=7, occupied_slots=7, merge_available=True)
+        snapshot = _snapshot(hero_count=7, occupied_slots=7, merge_pair=(0, 1))
 
         self.assertEqual(choose_battle_action(snapshot), "merge")
 
