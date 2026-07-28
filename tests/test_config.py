@@ -116,19 +116,41 @@ class LoadRuntimeConfigTests(unittest.TestCase):
     """验证 load_runtime_config 加载、类型转换与默认路径行为。"""
 
     def test_loads_default_runtime_config_into_dataclass(self):
+        """断言契约与取值范围，不逐个写死默认值。
+
+        阈值、间隔这类参数会随实测调整（`min_state_confidence` 就因实机标定
+        从 0.88 降到了 0.60）。把它们的当前值写进断言，只会让每次正当的调参
+        都顺带改一遍测试，而测试本身并没有验证任何东西。
+        """
         config = load_runtime_config()
 
         self.assertIsInstance(config, RuntimeConfig)
         self.assertEqual(config.window_title, "永远的蔚蓝星球")
-        self.assertEqual(config.client_size, (598, 1062))
         self.assertEqual(config.start_hotkey, "F8")
         self.assertEqual(config.stop_hotkey, "F9")
-        self.assertEqual(config.capture_interval_ms, 150)
-        self.assertAlmostEqual(config.min_state_confidence, 0.88)
         self.assertEqual(config.cache_dir, Path("cache"))
-        self.assertTrue(config.save_error_screenshots)
-        self.assertEqual(config.max_error_screenshots, 100)
-        self.assertTrue(config.dry_run)
+
+        width, height = config.client_size
+        self.assertGreater(width, 0)
+        self.assertGreater(height, 0)
+        self.assertGreater(config.capture_interval_ms, 0)
+        self.assertTrue(0.0 <= config.min_state_confidence <= 1.0)
+        self.assertGreater(config.max_error_screenshots, 0)
+        self.assertIsInstance(config.save_error_screenshots, bool)
+
+    def test_dry_run_defaults_to_true(self):
+        """这一条必须写死：默认不发送真实点击是安全底线，不是可调参数。"""
+        self.assertTrue(load_runtime_config().dry_run)
+
+    def test_configured_client_size_keeps_the_game_aspect_ratio(self):
+        """客户区尺寸必须落在游戏固定的宽高比上（实测 0.5355~0.5362）。
+
+        配置值曾是 598x1062（比值 0.563），与实际窗口比例对不上——若据此
+        调整窗口会把画面压扁，所有模板随之失效。
+        """
+        width, height = load_runtime_config().client_size
+
+        self.assertAlmostEqual(width / height, 0.5358, delta=0.005)
 
     def test_missing_field_raises_config_error_with_chinese_message(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
