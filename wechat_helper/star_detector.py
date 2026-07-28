@@ -46,11 +46,18 @@ import numpy as np
 from PIL import Image
 
 from wechat_helper.board_detector import (
-    _SLOT_EDGES,
     BoardSnapshot,
     _slot_region,
     _sub_patch,
 )
+
+#: 对齐锚点在格内的取材范围：**下沿托板**那一窄条。
+#:
+#: 这里刻意不复用 `board_detector._SLOT_EDGES`——那个常量表达的是「拿格子的
+#: 哪一部分去和空台座比对」，会随解锁判据的演进而改（已从「下沿+左边框」变成
+#: 「整格」）。本模块需要的是「一条位置精确、结构独特、可用于定位的窄条」，
+#: 是另一件事，两者只是碰巧曾经相同。共用常量时改一处就把这里打断了。
+_ANCHOR_BOUNDS = (0.00, 1.00, 0.75, 1.00)
 
 #: 模板取材清单：每个（英雄, 星级, 朝向）组合记一处「哪张棋盘截图的第几格」。
 #: 标注来自用户对 `英雄/待标注_星级簇代表.png` 的逐簇标注。
@@ -144,7 +151,7 @@ class StarDetector:
         root = Path(manifest_path).resolve().parent.parent
         with Image.open(anchor_image) as source:
             anchor = _sub_patch(
-                _to_gray(source), _slot_region(_ANCHOR_SLOT_INDEX), *_SLOT_EDGES[0], None
+                _to_gray(source), _slot_region(_ANCHOR_SLOT_INDEX), *_ANCHOR_BOUNDS, None
             )
 
         entries = json.loads(Path(manifest_path).read_text(encoding="utf-8"))

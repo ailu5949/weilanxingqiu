@@ -98,14 +98,15 @@ class LabelledBoardTests(unittest.TestCase):
     6    1     一星雪姬朝左
     ===  ====  ======================================
 
-    即：11 格有英雄。
+    即：12 格全部解锁，第 1 行为空、其余 11 格均有英雄。
 
-    **第 1 行那一格的状态待用户确认，因此这里不断言。** 原标注写的是「空」，
-    但「空」既可能指「已解锁的空台座」，也可能指「那里什么都没有」（未解锁）。
-    两者的台座下沿匹配分差别极大：用户后来逐格标注的 4 张截图里，确认为空台座
-    的 9 格都在 0.763~0.945，确认为未解锁的 8 格都在 -0.189~+0.330，而这一格
-    实测只有 **+0.187**，落在未解锁区间。在用户确认前，断言任何一边都是把
-    猜测写成事实。
+    **第 1 行那一格是本模块最难的一格**，它逼出了「空 / 未解锁」判据的第二次
+    改进。它是空台座，但台座下沿被**下面一格安妮顶上来的耳朵**挡住，只看下沿
+    只有 +0.126，会被判成未解锁。此前发现的遮挡是「格子里的英雄挡住自己的
+    台座」，这里是**下面那格的高个子英雄挡住上面那格**，同一问题的另一种形式。
+
+    改用整格与空台座模板比对后，该格得 +0.255——高于全部 13 个确认未解锁的
+    格子（最高 +0.119），只是够不到空台座的常规区间（最低 +0.600）。
     """
 
     BOARD = f"{HIGH_STAR_DIR}/四星雪姬向右完整棋盘图，右侧四星雪姬向左.png"
@@ -113,11 +114,17 @@ class LabelledBoardTests(unittest.TestCase):
     def test_matches_the_per_cell_labels(self):
         snapshot = _detector().detect(Image.open(self.BOARD))
 
+        self.assertEqual(snapshot.unlocked_count, 12, msg="标注为 12 格全部解锁")
         self.assertEqual(snapshot.occupied_count, 11, msg="标注为 11 格有英雄")
-        self.assertGreaterEqual(snapshot.unlocked_count, 11)
+        self.assertEqual(snapshot.locked_count, 0)
+
+    def test_an_empty_slot_shadowed_by_the_hero_below_is_still_unlocked(self):
+        """空台座被下方英雄挡住下沿时仍须判为「空」，不能算未解锁。"""
+        snapshot = _detector().detect(Image.open(self.BOARD))
+
+        self.assertIs(snapshot.slots[0], SlotState.EMPTY)
 
     def test_no_slot_other_than_the_first_row_is_free(self):
-        """除第 1 行外的 11 格全部有英雄——这部分标注没有歧义。"""
         snapshot = _detector().detect(Image.open(self.BOARD))
 
         for index in range(1, 12):
