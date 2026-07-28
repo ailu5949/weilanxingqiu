@@ -258,6 +258,65 @@ class ActionResultConfirmationTests(unittest.TestCase):
         self.assertFalse(engine.session.bulk_invited)
 
 
+class BossChestTests(unittest.TestCase):
+    """Boss 宝箱：不判断滚动、不点宝箱本身，隔一段时间点空白处关闭即可。
+
+    规则来自用户对实际玩法的说明：地上的宝箱会自动拾取并自动开始滚动，
+    2~3 秒后自行停止，届时点击宝箱区域外的空白处即可关闭。滚动期间点击
+    无害（只是关不掉），因此不需要多帧差分去判断「是否还在滚」——
+    等一会儿点一下，没关掉再等一会儿重试，实现简单且不会误操作。
+    """
+
+    def test_does_not_click_immediately_on_entering_chest_page(self):
+        """刚进宝箱页时还在滚动，先等待，不立刻点。"""
+        engine, controller, _clock = _build_engine()
+
+        intent = engine.step("BOSS_CHEST", confidence=0.95)
+
+        self.assertIsNone(intent)
+        self.assertEqual(controller.state, RuntimeState.RUNNING, msg="等待不是异常，不应暂停")
+
+    def test_clicks_blank_area_after_the_wait(self):
+        engine, _controller, clock = _build_engine()
+        engine.step("BOSS_CHEST", confidence=0.95)
+
+        clock.advance(2.0)
+        intent = engine.step("BOSS_CHEST", confidence=0.95)
+
+        self.assertEqual(intent.action, "宝箱关闭空白区")
+        self.assertEqual(intent.kind, ActionKind.CLICK)
+
+    def test_retries_after_another_wait_when_still_on_chest_page(self):
+        """点了还停在宝箱页说明当时仍在滚动，再等一轮重试。"""
+        engine, _controller, clock = _build_engine()
+        engine.step("BOSS_CHEST", confidence=0.95)
+        clock.advance(2.0)
+        first = engine.step("BOSS_CHEST", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        # 刚点完，不该连点
+        self.assertIsNone(engine.step("BOSS_CHEST", confidence=0.95))
+
+        clock.advance(2.0)
+        retry = engine.step("BOSS_CHEST", confidence=0.95)
+
+        self.assertEqual(retry.action, "宝箱关闭空白区")
+
+    def test_wait_restarts_when_chest_page_appears_again(self):
+        """离开宝箱页后再次进入是新的一次开箱，等待重新计时。"""
+        engine, _controller, clock = _build_engine()
+        engine.step("BOSS_CHEST", confidence=0.95)
+        clock.advance(2.0)
+        engine.step("BOSS_CHEST", confidence=0.95)
+
+        engine.step("BATTLE", confidence=0.95)
+        engine.step("BOSS_CHEST", confidence=0.95)
+
+        self.assertIsNone(
+            engine.step("BOSS_CHEST", confidence=0.95), msg="新一次开箱应重新等待"
+        )
+
+
 class InviteTimeoutTests(unittest.TestCase):
     def test_invite_timeout_pauses_controller_and_records_reason(self):
         engine, controller, clock = _build_engine(invite_timeout_seconds=10.0)

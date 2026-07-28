@@ -53,7 +53,10 @@
    （`pause_no_challenge_ticket`/`pause_ticket_unknown`），绝不消耗下一张
    挑战票；缺少大厅快照时暂停（`pause_team_snapshot_missing`）而非空转；
 4. 不按昵称筛选队友，任何加入的玩家都接受（见 `team_policy` 模块说明）；
-5. 每局（引擎观测到状态重新回到 `MAIN_CITY`，或调用方显式调用
+5. `BOSS_CHEST` 状态下不判断奖励是否还在滚动，也不点宝箱本身：宝箱会自动
+   拾取并自动滚动、2~3 秒后自停，届时点宝箱外空白处即可关闭。滚动期间点击
+   无害（只是关不掉），因此按固定间隔重试比做多帧差分简单，且少一处误判源；
+6. 每局（引擎观测到状态重新回到 `MAIN_CITY`，或调用方显式调用
    :meth:`TeamWorkflowEngine.reset_session`）必须重置
    `recruit_published`/`bulk_invited`/`challenge_started`/`summon_count`/
    `slot_unlocked`/`upgrade_refresh_used` 与英雄棋盘快照占位 `board_snapshot`。
@@ -96,10 +99,19 @@ ACTION_PUBLISH_RECRUIT = "发布招募"
 ACTION_BULK_INVITE = "一键邀请"
 #: 队友已加入、票券充足后点击底部"挑战"按钮发起战斗。
 ACTION_START_BATTLE = "挑战按钮"
+#: Boss 宝箱页点击宝箱区域外的空白处关闭——游戏自身的提示就是「点击空白处关闭」。
+ACTION_CLOSE_CHEST = "宝箱关闭空白区"
 
 #: 默认邀请等待超时时间（秒）：两个邀请动作都完成后，若等待队友超过该时长
 #: 仍停留在 INVITE_DIALOG，视为超时，暂停并记录。
 DEFAULT_INVITE_TIMEOUT_SECONDS = 30.0
+
+#: 宝箱页每次尝试关闭之间的间隔（秒）。
+#:
+#: 宝箱会自动拾取并自动滚动，2~3 秒后自行停止，停止后点击宝箱外空白处即可关闭。
+#: 滚动期间点击是无害的（只是关不掉），因此不必用多帧差分去判断「是否还在滚」——
+#: 等一会儿点一下、没关掉再等一会儿重试即可，实现更简单也不会误操作。
+DEFAULT_CHEST_RETRY_SECONDS = 2.0
 
 
 @dataclass
@@ -145,10 +157,11 @@ class TeamWorkflowEngine:
         INVITE_DIALOG     --等待超时-->              （暂停，交由人工处理）
         TEAM_READY        --队友已加入且票券>0，点击「挑战」(一次)--> BATTLE
         TEAM_READY        --票券不足/未识别-->        （暂停，绝不消耗挑战票）
+        BOSS_CHEST        --等待后点空白处，未关掉则重试--> BATTLE
 
-    其余页面状态（`BATTLE`/`UPGRADE_SELECTION`/`BOSS_CHEST`/`VICTORY_RESULT`
-    等）超出本任务范围，`step` 对它们一律返回 ``None``（不产生任何点击意图），
-    留给后续任务扩展。
+    其余页面状态（`BATTLE`/`UPGRADE_SELECTION`/`VICTORY_RESULT` 等）超出本
+    任务范围，`step` 对它们一律返回 ``None``（不产生任何点击意图），留给后续
+    任务扩展。
     """
 
     def __init__(
@@ -157,12 +170,14 @@ class TeamWorkflowEngine:
         controller: RuntimeController,
         clock: Callable[[], float] = time.monotonic,
         invite_timeout_seconds: float = DEFAULT_INVITE_TIMEOUT_SECONDS,
+        chest_retry_seconds: float = DEFAULT_CHEST_RETRY_SECONDS,
         min_confidence: float = 0.88,
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
     ) -> None:
         self._controller = controller
         self._clock = clock
         self._invite_timeout_seconds = invite_timeout_seconds
+        self._chest_retry_seconds = chest_retry_seconds
         self._min_confidence = min_confidence
         self._team_mode = team_mode
 
@@ -172,6 +187,8 @@ class TeamWorkflowEngine:
         self._state_version = 0
         self._waiting_since: float | None = None
         self._invite_timed_out = False
+        #: 宝箱页上一次「进入或尝试关闭」的时刻，用于按间隔重试。
+        self._chest_attempt_at: float | None = None
 
     @property
     def team_mode(self) -> TeamMode:
@@ -222,6 +239,9 @@ class TeamWorkflowEngine:
         暂停（无法确认队友与票券，不允许盲点"挑战"）。
         """
         if state != self._current_state:
+            if self._current_state == "BOSS_CHEST":
+                # 离开宝箱页：下一次开箱是新的一轮，等待重新计时。
+                self._chest_attempt_at = None
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
                 # 流程重新回到主城，视为开启新的一局，清空上一局的幂等标记
                 # 与会话变量（发布招募/一键邀请等不应带入新的一局）。
@@ -263,6 +283,8 @@ class TeamWorkflowEngine:
             return self._decide_invite_dialog(state, confidence)
         if state == "TEAM_READY":
             return self._decide_team_ready(state, confidence, lobby)
+        if state == "BOSS_CHEST":
+            return self._decide_boss_chest(state, confidence)
         # 其余状态（BATTLE/UPGRADE_SELECTION/...）交由后续任务处理。
         return None
 
@@ -327,6 +349,24 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_ticket_unknown")
         # ChallengeDecision.WAIT：队友未到齐或挑战按钮尚不可用，继续等待。
         return None
+
+    def _decide_boss_chest(self, state: str, confidence: float) -> ActionIntent | None:
+        """宝箱页：等一段时间后点空白处关闭，没关掉就再等一轮重试。
+
+        不判断是否还在滚动——滚动期间点击无害，只是关不掉，因此按间隔重试比
+        做多帧差分简单得多，也少一处可能误判的识别。
+        """
+        now = self._clock()
+        if self._chest_attempt_at is None:
+            # 刚进宝箱页，宝箱正在滚动，先等一轮再点。
+            self._chest_attempt_at = now
+            return None
+
+        if now - self._chest_attempt_at < self._chest_retry_seconds:
+            return None
+
+        self._chest_attempt_at = now
+        return self._make_intent(ACTION_CLOSE_CHEST, state, confidence)
 
     def _make_intent(self, action: str, state: str, confidence: float) -> ActionIntent:
         return ActionIntent(
