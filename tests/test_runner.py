@@ -404,6 +404,63 @@ class ScaleIndependenceTests(unittest.TestCase):
         self.assertAlmostEqual(large[1] / small[1], 2.0, delta=0.05)
 
 
+class UnknownPageCaptureTests(unittest.TestCase):
+    """认不出页面而暂停时，把那一帧存下来。
+
+    实机排查到目前为止，每次卡住都要用户手动截图再发过来——而卡住的那一刻
+    往往转瞬即逝（队友会退、页面会跳），常常抓不到。程序自己就握着那一帧，
+    没有理由让人去补。
+
+    存下来的画面是唯一能说明「它到底看见了什么」的证据：页面认不出可能是
+    素材缺、可能是阈值紧、也可能是真的撞上了没见过的界面，光看日志分不出。
+    """
+
+    def _runner_with_cache(self, controller, cache_dir):
+        runner = _build_runner(controller=controller, tracker=_FakeTracker(UNKNOWN_STATE))
+        runner._unknown_capture_dir = cache_dir  # noqa: SLF001
+        return runner
+
+    def test_saves_the_frame_when_pausing_on_an_unknown_page(self):
+        import tempfile
+        from pathlib import Path
+
+        controller = _running_controller()
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner_with_cache(controller, Path(tmp))
+
+            runner.tick(_frame(), timestamp_ms=1000.0)
+
+            saved = list(Path(tmp).glob("*.png"))
+            self.assertEqual(len(saved), 1, msg=f"应存下一张现场截图：{saved}")
+
+    def test_does_not_save_when_the_page_is_recognised(self):
+        import tempfile
+        from pathlib import Path
+
+        controller = _running_controller()
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _build_runner(controller=controller, tracker=_FakeTracker("MAIN_CITY"))
+            runner._unknown_capture_dir = Path(tmp)  # noqa: SLF001
+
+            runner.tick(_frame(), timestamp_ms=1000.0)
+
+            self.assertEqual(list(Path(tmp).glob("*.png")), [])
+
+    def test_keeps_only_a_bounded_number_of_captures(self):
+        """现场截图不能无限堆积，否则跑一晚上就占满磁盘。"""
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(6):
+                controller = _running_controller()
+                runner = self._runner_with_cache(controller, Path(tmp))
+                runner._max_unknown_captures = 3  # noqa: SLF001
+                runner.tick(_frame(), timestamp_ms=1000.0 + index)
+
+            self.assertLessEqual(len(list(Path(tmp).glob("*.png"))), 3)
+
+
 class LogVolumeTests(unittest.TestCase):
     """日志要能读。实机首次跑通后，一秒钟刷四条重复日志，真正的信息被淹没。
 

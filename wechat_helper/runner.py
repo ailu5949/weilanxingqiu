@@ -27,7 +27,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 import logging
+import time
 
 from PIL import Image
 
@@ -95,6 +97,8 @@ class AutomationRunner:
         hero_detector=None,
         star_detector=None,
         point_source=None,
+        unknown_capture_dir=None,
+        max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
     ) -> None:
         self._controller = controller
@@ -113,6 +117,9 @@ class AutomationRunner:
         #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
         self._point_source = point_source
         self._client_size: tuple[int, int] | None = None
+        #: 认不出页面而暂停时，把现场画面存到这里；为 None 则不存。
+        self._unknown_capture_dir: Path | None = unknown_capture_dir
+        self._max_unknown_captures = max_unknown_captures
 
     @classmethod
     def build(cls, controller: RuntimeController, *, regions=None, runtime_config=None):
@@ -231,6 +238,7 @@ class AutomationRunner:
                 slot_point=slot_point,
                 unknown_grace_seconds=config.unknown_grace_seconds,
             ),
+            unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
             executor=ActionExecutor.build(
                 controller,
                 point_source(tuple(config.client_size)),
@@ -339,7 +347,12 @@ class AutomationRunner:
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
+        was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(state, detection.confidence, lobby, cards, battle)
+        if was_running and self._controller.state is not RuntimeState.RUNNING:
+            # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
+            # 说不出「看见了什么」——而那正是排查所需的唯一证据。
+            self._save_unknown_frame(frame, state)
         if intent is None:
             return TickReport(
                 state=state,
@@ -423,6 +436,23 @@ class AutomationRunner:
             joint = self._star_detector.identify(frame, index)
             slots.append((joint.hero, joint.star) if joint is not None else None)
         return find_merge_pair(slots)
+
+    def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
+        """把导致暂停的那一帧存盘，并按上限滚动清理。绝不因存盘失败而中断流程。"""
+        if self._unknown_capture_dir is None:
+            return
+        try:
+            directory = Path(self._unknown_capture_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{time.strftime('%Y%m%d_%H%M%S')}_{state}.png"
+            frame.save(path)
+            logger.info("已保存现场画面：%s", path)
+
+            existing = sorted(directory.glob("*.png"), key=lambda p: p.stat().st_mtime)
+            for stale in existing[: max(0, len(existing) - self._max_unknown_captures)]:
+                stale.unlink(missing_ok=True)
+        except Exception as exc:  # noqa: BLE001 - 存盘失败不该影响主流程
+            logger.warning("保存现场画面失败：%s", exc)
 
     def _log_intent(self, intent: ActionIntent, state: str) -> None:
         """产生动作意图时记一条 INFO；同一意图连续重复时不刷屏。
