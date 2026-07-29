@@ -304,3 +304,77 @@ class BossChestVariantTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChestCloseClickTests(unittest.TestCase):
+    """关宝箱点的那一下，必须落在**两种开箱画面里都空着**的地方。
+
+    实机 2026-07-29 10:54 那张宝箱画面开出了两样东西（技能 + 银币），顶部因此
+    多出两条黄色奖励横幅——而「宝箱关闭空白区」原本就点在 `(0.20, 0.145)`，
+    正好被横幅盖住。点在横幅上关不掉宝箱，程序只会按 `chest_retry_seconds`
+    一直重试。
+
+    值得记的是**箱体本身一个像素都没动**：拿箱体下沿模板在两张画面里定位，
+    top 都是 820 px。所以这不是「画面整体下移」，而是**顶部原本空着的地方被
+    新出现的内容占了**——同一类误判换个方向再来一次：把点击点放在「这一版
+    截图里恰好是空的」位置上，而不是放在结构上一定空着的地方。
+
+    判据用的是「该区域在两张真实宝箱画面之间像不像」，这条能直接把问题量出来：
+
+        原点位 (0.20, 0.145)   两图相似度 0.374   ← 被奖励横幅盖住
+        关闭提示文字带          两图相似度 0.946   ← 稳定
+
+    「点击空白处关闭」那行提示自己就在箱体下方的空白带里，是画面亲口标明的
+    可点位置，比任何推断都可靠。
+    """
+
+    #: 该区域在两张宝箱画面之间至少要有多像才算「稳定空白」。
+    _MIN_STABILITY = 0.85
+
+    @staticmethod
+    def _region(name):
+        import json
+
+        with open("config/regions.json", encoding="utf-8") as handle:
+            return json.load(handle)[name]
+
+    def test_the_click_area_looks_the_same_on_both_chest_captures(self):
+        from wechat_helper.cv_matcher import TemplateMatcher
+        from wechat_helper.vision import Region
+
+        x, y, w, h = self._region("宝箱关闭空白区")
+        one, two = (_load(path) for path in BOSS_CHEST_FRAMES)
+        width, height = one.size
+        template = one.crop(
+            (int(x * width), int(y * height), int((x + w) * width), int((y + h) * height))
+        )
+        matcher = TemplateMatcher()
+        matcher.register("关闭点", template)
+
+        found = matcher.match_tolerant(
+            two, "关闭点", Region(x, y, w, h), threshold=0.0, padding=0.02
+        )
+
+        self.assertGreaterEqual(
+            found.score if found else 0.0,
+            self._MIN_STABILITY,
+            msg="关宝箱点到了会随开箱结果变化的地方，开出别的东西就关不掉",
+        )
+
+    def test_the_click_area_does_not_overlap_the_battle_buttons(self):
+        """点到召唤/强化就不只是关不掉宝箱，而是白花银币。"""
+        x, y, w, h = self._region("宝箱关闭空白区")
+
+        for button in ("召唤按钮", "强化按钮"):
+            bx, by, bw, bh = self._region(button)
+            with self.subTest(按钮=button):
+                overlaps = x < bx + bw and bx < x + w and y < by + bh and by < y + h
+                self.assertFalse(overlaps, msg=f"关宝箱的点击区压在「{button}」上")
+
+    def test_the_click_area_is_outside_the_chest_itself(self):
+        """点在箱体上不算「空白处」，关不掉。"""
+        x, y, w, h = self._region("宝箱关闭空白区")
+        bx, by, bw, bh = self._region("宝箱区域")
+
+        overlaps = x < bx + bw and bx < x + w and y < by + bh and by < y + h
+        self.assertFalse(overlaps, msg="关宝箱的点击区压在宝箱本身上")
