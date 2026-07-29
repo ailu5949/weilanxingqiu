@@ -170,6 +170,16 @@ ACTION_CLOSE_DIFFICULTY_PICKER = "难度弹框外空白处"
 #: 坐标由意图自带：列表动态刷新、最新的在最下面，按钮位置每帧都可能不同。
 ACTION_JOIN_TEAM = "加入按钮"
 
+#: 队员在这些状态里仍然算「在队里」——从等待页走到它们不是被请离。
+#:
+#: 判据刻意是「从等待页离开、且不是去打仗」，而不是「到达了某个特定页面」：
+#: 请离回到的是**当初打开匹配对话框时所在的那个历史页面**，通常是招募频道，
+#: 但也可能是合作待机页或领地页，取决于当时从哪儿进的队。写死目标页面的话，
+#: 最常见的那条路径反而识别不出来。
+MEMBER_IN_TEAM_STATES = frozenset(
+    {"MEMBER_WAITING", "BATTLE", "BOSS_CHEST", "VICTORY_RESULT", "FAILURE_RESULT"}
+)
+
 #: 一轮找队里最多拖多少次难度列表就放弃筛选。
 #:
 #: 没有这个上限就是个死循环：配置里写了一个认不出的层（例如还没有字模的第 6
@@ -335,6 +345,8 @@ class TeamWorkflowEngine:
         #: 本次运行被队长请离过多少次。**不随 `reset_session` 清零**——它统计的
         #: 正是"又白跑了一轮"，按轮清零就永远只会是 0 或 1，看不出反复被踢。
         self._kicked_rounds = 0
+        #: 队员是否正处在"已加入队伍"的那一段（等队长开局 → 战斗）。
+        self._member_in_team = False
 
     @property
     def team_mode(self) -> TeamMode:
@@ -407,24 +419,8 @@ class TeamWorkflowEngine:
                 # 计数点选在**离开**胜利结算而不是进入：进入之后还可能停在
                 # 那一页好几帧，按帧计会重复计数。
                 self._record_battle_finished()
-            if (
-                self._team_mode is TeamMode.MEMBER_JOIN
-                and self._current_state == "MEMBER_WAITING"
-                and state in ("MAIN_CITY", "HOME")
-            ):
-                # 队长嫌战力不够会把队员请离，**请离直接退回领地页**。
-                #
-                # 这是队员路线的常态事件，不暂停也不计局数（那两条本来就成立：
-                # 回到主城会重置会话、局数只在离开胜利结算时记）。真正要做的是
-                # **把它说出来**——日志里只看到「主城 → 合作模式」的话，人会以为
-                # 流程在正常推进，而实际是被踢了一脚又从头开始。
-                self._kicked_rounds += 1
-                logger.info(
-                    "已被队长请离，退回%s，本轮重新找队（本次运行第 %s 次被请离）。"
-                    "老是被请离通常是战力不够，或者反复抢到了同一支队伍",
-                    "领地页" if state == "MAIN_CITY" else "首页",
-                    self._kicked_rounds,
-                )
+            if self._team_mode is TeamMode.MEMBER_JOIN:
+                self._track_member_kick(state)
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
                 # 流程重新回到主城，视为开启新的一局，清空上一局的幂等标记
                 # 与会话变量（发布招募/一键邀请等不应带入新的一局）。
@@ -441,6 +437,40 @@ class TeamWorkflowEngine:
             return None
 
         return self._decide(state, confidence, lobby, cards, battle, recruit)
+
+    def _track_member_kick(self, state: str) -> None:
+        """队员从等待页掉出来了——多半是被队长请离（战力不够）。
+
+        `UNKNOWN` 不参与判定：页面切换本来就会经过认不出的画面，拿「上一个
+        状态」去比的话，中间隔一帧就漏判，而那恰恰是最常见的情形。
+
+        善后是**重新确认一遍难度筛选**（清掉 `difficulty_filtered`），而不是
+        赌它还在。回到招募频道时筛选很可能确实还在，但重新确认几乎不花钱：
+        弹框打开后检测器读得到每一行的勾选状态，还勾着就立刻关掉。赌错了的
+        代价则是整轮都在抢别的层的队伍，而且日志上看不出任何异常。
+        """
+        if state == UNKNOWN_STATE:
+            return
+        if state == "MEMBER_WAITING":
+            self._member_in_team = True
+            return
+        if state in MEMBER_IN_TEAM_STATES or state in UPGRADE_STATES:
+            # 队长真的开局了，正常路径。
+            self._member_in_team = False
+            return
+        if not self._member_in_team:
+            return
+
+        self._member_in_team = False
+        self._kicked_rounds += 1
+        logger.info(
+            "已从等待页掉回 %s，判定为被队长请离，本轮重新找队"
+            "（本次运行第 %s 次）。老是被请离通常是战力不够，"
+            "或者反复抢到了同一支队伍",
+            state,
+            self._kicked_rounds,
+        )
+        self.reset_session()
 
     def _handle_unknown_state(self) -> None:
         """未知页面：宽限期内静静等待，超时才暂停。

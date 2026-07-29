@@ -19,6 +19,7 @@ import unittest
 
 from wechat_helper.actions import ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
+from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.member_policy import DifficultyRow, RecruitSnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import (
@@ -413,42 +414,83 @@ class ScrollGiveUpTests(unittest.TestCase):
 class KickedOutTests(unittest.TestCase):
     """被队长请离。
 
-    使用者说明：队长嫌你战力不够会把你请离，**请离会直接退回领地页**，得重新
-    走一遍找队流程。
+    使用者说明：队长嫌你战力不够会把你请离，而**请离回到的是「当初打开匹配
+    对话框时所在的那个历史页面」，不是某个固定页面**——对我们这条流程来说通常
+    是招募频道，但也可能是合作待机页甚至领地页，取决于当时是从哪儿进的队。
 
-    这是队员路线特有的常态事件，不是异常：
-    - **不暂停。** 被请离只是这一轮白跑了，重新去抢队就是了；
-    - **不计入每日局数。** 那个额度是给打完的局用的，连战斗都没开始；
-    - **本轮的会话变量必须清掉**，尤其是「难度已筛选」——新一轮要重新筛，
-      否则弹框永远不会再打开，等于第一次之后再也没有难度筛选。
+    因此判据是「从等待页离开，且不是去战斗」，而不是「到达了某个特定页面」。
+    写死目标页面的话，最常见的那条路径（回到招募频道接着抢）反而识别不出来。
 
-    这三条里前两条本来就成立（回到主城会重置会话、局数只在离开胜利结算时记），
-    真正加的是**把它说出来**：日志里只看到「主城 → 合作模式」的话，人会以为
-    流程正常推进，而实际是被踢了一脚又从头开始。
+    这是队员路线的常态事件，不是异常：
+    - **不暂停**，回到哪儿就从哪儿接着找队；
+    - **不计入每日局数**——连战斗都没开始；
+    - **本轮会话变量清掉**，尤其是「难度已筛选」。这一条不是因为筛选一定失效
+      （回到招募频道时筛选很可能还在），而是因为**重新确认一次几乎不花钱**：
+      弹框打开后检测器读得到每一行的勾选状态，还勾着就立刻关掉，被清掉了就
+      补勾。留着标记去赌它还在，赌错了就是整轮都在抢别的层的队伍。
     """
 
-    def _kick(self, engine):
+    _BACK_OUT_STATES = ("RECRUIT_CHANNEL", "COOP_IDLE", "MAIN_CITY", "HOME")
+
+    def test_leaving_the_waiting_page_for_anywhere_but_battle_is_a_kick(self):
+        for state in self._BACK_OUT_STATES:
+            with self.subTest(回到=state):
+                engine = _engine()
+                engine.step("MEMBER_WAITING", 0.95)
+
+                with self.assertLogs("wechat_helper.team_workflow", level="INFO") as caught:
+                    engine.step(state, 0.95, recruit=_snapshot())
+
+                self.assertTrue(
+                    any("请离" in line for line in caught.output),
+                    msg=f"回到 {state} 没被认出是请离：{caught.output}",
+                )
+
+    def test_a_transient_unknown_frame_does_not_hide_the_kick(self):
+        """页面切换本来就会经过认不出的画面——中间隔一帧就漏判的话，
+
+        最常见的那条路径反而永远识别不出来。
+        """
+        engine = _engine()
         engine.step("MEMBER_WAITING", 0.95)
-        return engine.step("MAIN_CITY", 0.95)
-
-    def test_the_route_restarts_instead_of_pausing(self):
-        engine = _engine()
-
-        intent = self._kick(engine)
-
-        self.assertEqual(intent.action, ACTION_ENTER_COOP_MODE)
-        self.assertEqual(engine._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
-
-    def test_being_kicked_is_said_out_loud(self):
-        engine = _engine()
+        engine.step(UNKNOWN_STATE, 0.95)
 
         with self.assertLogs("wechat_helper.team_workflow", level="INFO") as caught:
-            self._kick(engine)
+            engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot())
 
-        self.assertTrue(
-            any("请离" in line for line in caught.output),
-            msg=f"被请离没有记录，日志里只有：{caught.output}",
+        self.assertTrue(any("请离" in line for line in caught.output))
+
+    def test_starting_the_battle_is_not_a_kick(self):
+        """队长真的开局了才是正常路径，这里说「被请离」就是在误导。"""
+        engine = _engine()
+        engine.step("MEMBER_WAITING", 0.95)
+
+        with self.assertLogs("wechat_helper.team_workflow", level="INFO") as caught:
+            engine.step("BATTLE", 0.95)
+            logging.getLogger("wechat_helper.team_workflow").info("占位")
+
+        self.assertFalse(any("请离" in line for line in caught.output))
+
+    def test_the_log_says_where_it_actually_landed(self):
+        """回到哪儿是变的。写死一个页面名，看日志的人会照着去找错地方。"""
+        engine = _engine()
+        engine.step("MEMBER_WAITING", 0.95)
+
+        with self.assertLogs("wechat_helper.team_workflow", level="INFO") as caught:
+            engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot())
+
+        self.assertTrue(any("RECRUIT_CHANNEL" in line for line in caught.output))
+
+    def test_the_route_carries_on_from_wherever_it_landed(self):
+        engine = _engine(layers=())
+
+        engine.step("MEMBER_WAITING", 0.95)
+        intent = engine.step(
+            "RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(300, 700))
         )
+
+        self.assertEqual(intent.action, ACTION_JOIN_TEAM)
+        self.assertEqual(engine._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
 
     def test_a_kicked_round_does_not_burn_a_daily_battle(self):
         class _Progress:
@@ -466,18 +508,24 @@ class KickedOutTests(unittest.TestCase):
         progress = _Progress()
         engine = _engine()
         engine.daily_progress = progress
+        engine.step("MEMBER_WAITING", 0.95)
 
-        self._kick(engine)
+        engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot())
 
         self.assertEqual(progress.completed, 0)
 
-    def test_the_new_round_filters_difficulty_again(self):
-        """不清这个标记的话，第一轮之后就再也不会打开难度筛选了。"""
+    def test_the_difficulty_filter_is_verified_again(self):
+        """回到招募频道时筛选**很可能还在**，但重新确认一次几乎不花钱：
+
+        弹框打开后能读到每一行的勾选状态，还勾着就立刻关掉。留着标记去赌它
+        还在，赌错了就是整轮都在抢别的层的队伍。
+        """
         engine = _engine()
         engine.session.difficulty_filtered = True
         engine.session.difficulty_ticked.add("第10层")
+        engine.step("MEMBER_WAITING", 0.95)
 
-        self._kick(engine)
+        engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot())
 
         self.assertFalse(engine.session.difficulty_filtered)
         self.assertEqual(engine.session.difficulty_ticked, set())
