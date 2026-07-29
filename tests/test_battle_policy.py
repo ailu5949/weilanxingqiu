@@ -3,8 +3,12 @@ import unittest
 from wechat_helper.policy.battle_policy import (
     BOARD_SLOT_COUNT,
     BattleSnapshot,
+    BoardUnlockFloor,
+    ForcedMergeConfirmer,
     HeroMergeRule,
+    MergeDecision,
     MergeRules,
+    _board_is_stuck,
     choose_battle_action,
     decide_merge,
     find_merge_pair,
@@ -793,6 +797,137 @@ class WaitInvariantTests(unittest.TestCase):
         )
 
         self.assertEqual(choose_battle_action(snapshot), "wait")
+
+
+class BoardUnlockFloorTests(unittest.TestCase):
+    """已解锁格数只增不减——这是游戏硬规则，可以直接当单调下界用。
+
+    起因是 2026-07-29 的一次实机运行：单局 737 个合成决策帧里，已解锁读数**下降了
+    110 次**，而格子在一局之内只会解锁、绝不会重新锁上。僵局判据恰恰是
+    「已解锁 < 12 且 占用 >= 已解锁」——读少一格就会凭空判出僵局，而僵局是
+    唯一一条会绕过使用者全部配置的规则。13 次僵局判定里有 10 次的读数低于
+    本局此前出现过的最大值，两个不该出现的 4 星安妮都出自其中。
+    """
+
+    def test_a_reading_below_the_history_is_raised_back(self):
+        floor = BoardUnlockFloor()
+
+        self.assertEqual(floor.observe(10), 10)
+        self.assertEqual(floor.observe(9), 10, "格子不会重新锁上，读少了就是读错了")
+
+    def test_the_misread_from_the_live_log_no_longer_looks_stuck(self):
+        """日志 161 行现场：连续 6 帧 9/10，第 7 帧读成 9/9，破例合掉两个 3 星安妮。"""
+        floor = BoardUnlockFloor()
+        for _ in range(6):
+            floor.observe(10)
+
+        unlocked = floor.observe(9)
+
+        self.assertEqual(unlocked, 10)
+        self.assertFalse(
+            _board_is_stuck(9, unlocked),
+            msg="9 个英雄坐在 10 个已解锁格里，还空着一格，不是僵局",
+        )
+
+    def test_a_genuine_unlock_is_followed_immediately(self):
+        """抬的是下界，不是把读数钉死——真解锁了要立刻跟上。"""
+        floor = BoardUnlockFloor()
+        floor.observe(7)
+
+        self.assertEqual(floor.observe(8), 8)
+
+    def test_an_unreadable_frame_keeps_the_floor(self):
+        """这一帧没读出来，不代表已经解锁的格子消失了。"""
+        floor = BoardUnlockFloor()
+        floor.observe(11)
+
+        self.assertEqual(floor.observe(None), 11)
+
+    def test_the_floor_starts_empty(self):
+        """一局都还没看过时不能编造数量——僵局判据拿到 None 会保守地不当僵局。"""
+        self.assertIsNone(BoardUnlockFloor().observe(None))
+
+    def test_reset_forgets_the_previous_battle(self):
+        """新的一局从 7 格重新开始；把上一局的 12 带过去，僵局就永远判不出来了。"""
+        floor = BoardUnlockFloor()
+        floor.observe(12)
+
+        floor.reset()
+
+        self.assertEqual(floor.observe(7), 7)
+
+
+class ForcedMergeConfirmerTests(unittest.TestCase):
+    """破例合成前要求连续多帧都判定为僵局。
+
+    单调下界治的是「读少了」，但读数也可能连着几帧一起偏，或者占用数被读多。
+    僵局是唯一会绕过配置的通道，且合成不可逆——代价完全不对称：漏判最多几百
+    毫秒后再合（下一帧还会重新判），误判则直接破掉使用者的全部设置。
+
+    页面识别早就因为单帧抖动加了连续帧确认（`ContinuousStateConfirmer`），
+    这里用的是同一个思路。
+    """
+
+    @staticmethod
+    def _forced(pair=(0, 1)):
+        return MergeDecision(pair=pair, reason="棋盘僵局：破例合 安妮3星", forced=True)
+
+    @staticmethod
+    def _normal(pair=(2, 3)):
+        return MergeDecision(pair=pair, reason="同星级里最低，先合低星")
+
+    def test_a_single_stuck_frame_does_not_merge(self):
+        confirmer = ForcedMergeConfirmer(frames=3)
+
+        decided = confirmer.confirm(self._forced())
+
+        self.assertIsNone(decided.pair, msg="只凭一帧就破例，正是实机上出事的方式")
+
+    def test_merges_once_enough_consecutive_frames_agree(self):
+        confirmer = ForcedMergeConfirmer(frames=3)
+
+        first = confirmer.confirm(self._forced())
+        second = confirmer.confirm(self._forced())
+        third = confirmer.confirm(self._forced())
+
+        self.assertIsNone(first.pair)
+        self.assertIsNone(second.pair)
+        self.assertEqual(third.pair, (0, 1), msg="确实卡住了就得放行，否则棋盘真会锁死")
+
+    def test_one_disagreeing_frame_restarts_the_streak(self):
+        confirmer = ForcedMergeConfirmer(frames=3)
+        confirmer.confirm(self._forced())
+        confirmer.confirm(self._forced())
+
+        confirmer.confirm(self._normal())  # 这一帧说没卡住
+
+        self.assertIsNone(confirmer.confirm(self._forced()).pair)
+        self.assertIsNone(confirmer.confirm(self._forced()).pair)
+        self.assertEqual(confirmer.confirm(self._forced()).pair, (0, 1))
+
+    def test_normal_merges_are_never_delayed(self):
+        """确认只针对破例通道。常规合成照常，一帧都不等。"""
+        confirmer = ForcedMergeConfirmer(frames=3)
+
+        self.assertEqual(confirmer.confirm(self._normal()).pair, (2, 3))
+
+    def test_a_held_back_decision_says_so_in_its_reason(self):
+        """不动作的时候更需要解释自己——否则日志里只会看到「没合」。"""
+        confirmer = ForcedMergeConfirmer(frames=3)
+
+        decided = confirmer.confirm(self._forced())
+
+        self.assertIn("待确认", decided.reason)
+        self.assertIn("1/3", decided.reason)
+
+    def test_reset_clears_the_streak(self):
+        confirmer = ForcedMergeConfirmer(frames=3)
+        confirmer.confirm(self._forced())
+        confirmer.confirm(self._forced())
+
+        confirmer.reset()
+
+        self.assertIsNone(confirmer.confirm(self._forced()).pair, msg="新的一局重新数")
 
 
 if __name__ == "__main__":

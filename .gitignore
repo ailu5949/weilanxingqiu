@@ -9,3 +9,4 @@ cache/
 dist/
 build/
 *.spec
+docs/logs.txt

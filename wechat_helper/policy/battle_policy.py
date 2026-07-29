@@ -26,7 +26,7 @@
 只认强化会让程序在「攒够强化费」之前长时间空闲，白白浪费银币产出。
 """
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping, Sequence
 
 #: 英雄星级的默认上限。4 星是游戏里的终态，两个 4 星放在一起也不会合并。
@@ -150,6 +150,88 @@ def _board_is_stuck(heroes_on_board: int | None, unlocked_slots: int | None) -> 
     if heroes_on_board is None or unlocked_slots is None:
         return False
     return unlocked_slots < BOARD_SLOT_COUNT and heroes_on_board >= unlocked_slots
+
+
+class BoardUnlockFloor:
+    """已解锁格数的**单调下界**：格子只会解锁，绝不会重新锁上。
+
+    这条是游戏硬规则，因此可以直接拿来纠正识别层的读数。实机日志
+    （2026-07-29 实机跑的一局，737 个合成决策帧）里已解锁读数**下降了 110 次**，
+    根因是解锁判据的信号间隔本就极窄（已解锁最低 0.297、未解锁最高 0.289，
+    只差 0.008，标定时就记着这个风险）。
+
+    读少一格的后果不对称地严重：僵局判据是「已解锁 < 12 且 占用 >= 已解锁」，
+    而僵局是**唯一一条会绕过使用者全部配置的规则**。实机上 13 次僵局判定有
+    10 次的读数低于本局此前出现过的最大值，两个不该出现的 4 星安妮都出自其中。
+
+    注意抬的是**下界**不是把读数钉死：真解锁了立刻跟上，否则僵局就永远判不出来，
+    棋盘真锁死时反而没人救。每局开始必须 `reset`——把上一局的 12 带过去，
+    `unlocked < 12` 永远为假，这条保护通道会整局失效。
+    """
+
+    def __init__(self) -> None:
+        self._seen: int | None = None
+
+    def observe(self, unlocked: int | None) -> int | None:
+        """喂进本帧读数，返回**应当采信**的已解锁格数。
+
+        读不出来（``None``）时沿用历史最大值：这一帧没看清，不代表已经解锁的
+        格子消失了。一局都还没看过时如实返回 ``None``——`_board_is_stuck`
+        拿到 ``None`` 会保守地不当僵局处理，比编一个数字安全。
+        """
+        if unlocked is None:
+            return self._seen
+        self._seen = unlocked if self._seen is None else max(self._seen, unlocked)
+        return self._seen
+
+    def reset(self) -> None:
+        """新的一局：忘掉上一局的解锁进度。"""
+        self._seen = None
+
+
+#: 破例合成需要连续几帧都判定为僵局才放行。
+#:
+#: 3 帧 ≈ 0.8 秒（截图间隔 150ms + 识别耗时）。选 3 是因为代价完全不对称：
+#: 多等一帧的成本是几百毫秒（下一帧还会重新判），而误判一次就直接破掉使用者
+#: 的全部合成设置，且合成不可逆。
+FORCED_MERGE_CONFIRM_FRAMES = 3
+
+
+class ForcedMergeConfirmer:
+    """破例合成前要求连续多帧都判定为僵局。
+
+    `BoardUnlockFloor` 治的是「读少了」，但读数也可能连着几帧一起偏，或者
+    占用格数被读多。页面识别早就因为单帧抖动加了连续帧确认
+    （`ContinuousStateConfirmer`），僵局这条通道比页面识别更该有——它是唯一
+    会绕过配置的规则，却一直只看单帧。
+
+    **只拦破例通道**：常规合成一帧都不等。
+    """
+
+    def __init__(self, frames: int = FORCED_MERGE_CONFIRM_FRAMES) -> None:
+        self._frames = frames
+        self._streak = 0
+
+    def confirm(self, decision: "MergeDecision") -> "MergeDecision":
+        """放行或压住一个决策；压住时把理由改写成「待确认」，不静默吞掉。"""
+        if not decision.forced:
+            self._streak = 0
+            return decision
+        self._streak += 1
+        if decision.pair is None or self._streak >= self._frames:
+            return decision
+        return replace(
+            decision,
+            pair=None,
+            reason=(
+                f"棋盘僵局待确认（{self._streak}/{self._frames} 帧）："
+                f"本帧本会「{decision.reason}」，先不合"
+            ),
+        )
+
+    def reset(self) -> None:
+        """新的一局：确认帧数重新数起。"""
+        self._streak = 0
 
 
 def _pick_pair(

@@ -35,7 +35,14 @@ from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
 from wechat_helper.page_signatures import UNKNOWN_STATE
-from wechat_helper.policy.battle_policy import BattleSnapshot, MergeRules, decide_merge
+from wechat_helper.policy.battle_policy import (
+    BattleSnapshot,
+    BoardUnlockFloor,
+    ForcedMergeConfirmer,
+    MergeDecision,
+    MergeRules,
+    decide_merge,
+)
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
@@ -55,6 +62,15 @@ UPGRADE_STATES = frozenset(_UPGRADE_STATES)
 
 #: 需要识别棋盘格位与银币/费用的页面状态。
 BATTLE_STATE = "BATTLE"
+
+#: 这些页面一出现就说明已经不在战斗里，本局的棋盘记忆该清零了。
+#:
+#: **刻意不包含 `UNKNOWN`**：战斗内换页（弹强化面板、开宝箱）必然经过未知
+#: 画面，照它清零等于每选一次技能就把本局的解锁进度忘光，下界形同虚设。
+#: 也**刻意不包含 `BOSS_CHEST`/`VICTORY_RESULT`**——那两页仍属于本局。
+OUT_OF_BATTLE_STATES = frozenset(
+    {"HOME", "MAIN_CITY", "COOP_IDLE", "TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"}
+)
 
 #: 模板取材的参考尺度。识别前会把画面缩放到这个尺寸。
 #:
@@ -126,6 +142,10 @@ class AutomationRunner:
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
         self._last_merge_log: str | None = None
+        #: 本局的棋盘记忆：已解锁格数的单调下界，以及僵局的连续帧确认。
+        #: 都是**每局**状态，离开战斗时清零（见 `OUT_OF_BATTLE_STATES`）。
+        self._unlock_floor = BoardUnlockFloor()
+        self._forced_confirmer = ForcedMergeConfirmer()
         #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
         self._point_source = point_source
         self._client_size: tuple[int, int] | None = None
@@ -353,6 +373,13 @@ class AutomationRunner:
 
         self._log_state_change(state, detection.confidence)
 
+        if state in OUT_OF_BATTLE_STATES:
+            # 已经回到大厅／主城：上一局的解锁进度与僵局确认都不作数了。
+            # 带进新的一局的话，`已解锁 < 12` 会一直为假，僵局这条保护通道
+            # 整局失效——棋盘真锁死时就再也没人打破它。
+            self._unlock_floor.reset()
+            self._forced_confirmer.reset()
+
         lobby = self._detector.detect(frame) if state in self._lobby_states else None
         if lobby is not None:
             logger.debug("组队大厅快照：%s", lobby)
@@ -441,11 +468,8 @@ class AutomationRunner:
         occupied = getattr(board, "occupied_count", None)
         unlocked = getattr(board, "unlocked_count", None)
         slots = self._board_slots(frame, board)
-        decision = decide_merge(
-            slots,
-            self._merge_rules,
-            heroes_on_board=occupied,
-            unlocked_slots=unlocked,
+        decision, unlocked = self._merge_decision_from_slots(
+            slots, heroes_on_board=occupied, unlocked_slots=unlocked
         )
         self._log_merge_decision(slots, decision, occupied, unlocked)
         return decision.pair
@@ -516,12 +540,35 @@ class AutomationRunner:
         与策略层各自的单测都会是绿的（与之前「动作名对不上区域名」是同一类
         接缝问题）。
         """
-        return decide_merge(
+        return self._merge_decision_from_slots(
+            slots, heroes_on_board=heroes_on_board, unlocked_slots=unlocked_slots
+        )[0].pair
+
+    def _merge_decision_from_slots(
+        self,
+        slots: list[tuple[str, int | None] | None],
+        *,
+        heroes_on_board: int | None = None,
+        unlocked_slots: int | None = None,
+    ) -> tuple[MergeDecision, int | None]:
+        """合成决策的**唯一**入口：先纠正已解锁读数，再决策，最后确认破例。
+
+        返回决策与**纠正后**的已解锁格数——日志要打的是实际据以判断的那个数，
+        打原始读数会让人对着日志也复现不出决策。
+
+        两道保护都挂在这里而不是各调用点，是因为它们防的正好是「某条路径漏接」：
+        `_find_merge_pair`（生产路径）与 `_merge_pair_from_slots`（配置接线用）
+        曾经各自直接调 `decide_merge`，只在其中一条上加保护，另一条就会悄悄
+        绕过去，而两边的测试都是绿的。
+        """
+        unlocked = self._unlock_floor.observe(unlocked_slots)
+        decision = decide_merge(
             slots,
             self._merge_rules,
             heroes_on_board=heroes_on_board,
-            unlocked_slots=unlocked_slots,
-        ).pair
+            unlocked_slots=unlocked,
+        )
+        return self._forced_confirmer.confirm(decision), unlocked
 
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
         """把导致暂停的那一帧存盘，并按上限滚动清理。绝不因存盘失败而中断流程。"""

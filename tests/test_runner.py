@@ -618,14 +618,28 @@ class ForcedMergeWiringTests(unittest.TestCase):
             **kwargs,
         )
 
+    @staticmethod
+    def _confirmed(runner, slots, **counts):
+        """连喂 `FORCED_MERGE_CONFIRM_FRAMES` 帧，返回确认之后的那一次结果。
+
+        僵局强制合成现在要连续多帧确认才放行（起因见 2026-07-29 实机日志：单帧
+        误读导致破例合出 4 星安妮）。本组用例关心的是「限制会不会让路、按什么
+        顺序让路」，不是确认机制本身——那由 `ForcedMergeConfirmationWiringTests`
+        单独覆盖，所以这里直接把确认窗口喂满。
+        """
+        from wechat_helper.policy.battle_policy import FORCED_MERGE_CONFIRM_FRAMES
+
+        pair = None
+        for _ in range(FORCED_MERGE_CONFIRM_FRAMES):
+            pair = runner._merge_pair_from_slots(slots, **counts)  # noqa: SLF001
+        return pair
+
     def test_deadlocked_board_merges_despite_every_limit(self):
         """七格坐满、只开了 7 格：星级上限、保留数量、总数门槛全部让路。"""
         runner = self._runner()
         slots = [("安妮", 3), ("安妮", 3)] + [("雪姬", 4)] * 5
 
-        pair = runner._merge_pair_from_slots(  # noqa: SLF001
-            slots, heroes_on_board=7, unlocked_slots=7
-        )
+        pair = self._confirmed(runner, slots, heroes_on_board=7, unlocked_slots=7)
 
         self.assertEqual(pair, (0, 1))
 
@@ -643,9 +657,7 @@ class ForcedMergeWiringTests(unittest.TestCase):
         runner = self._runner()
         slots = [("安妮", 1), ("安妮", 1), ("雪姬", 2), ("雪姬", 2)] + [("河掌柜", 4)] * 3
 
-        pair = runner._merge_pair_from_slots(  # noqa: SLF001
-            slots, heroes_on_board=7, unlocked_slots=7
-        )
+        pair = self._confirmed(runner, slots, heroes_on_board=7, unlocked_slots=7)
 
         self.assertEqual(pair, (2, 3), msg="雪姬排在安妮之前，即便安妮星级更低")
 
@@ -662,7 +674,10 @@ class ForcedMergeWiringTests(unittest.TestCase):
             [_star(3), _star(3)] + [_star(4)] * 5
         )
 
-        pair = runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=7))  # noqa: SLF001
+        from wechat_helper.policy.battle_policy import FORCED_MERGE_CONFIRM_FRAMES
+
+        for _ in range(FORCED_MERGE_CONFIRM_FRAMES):
+            pair = runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=7))  # noqa: SLF001
 
         self.assertEqual(
             pair, (0, 1), msg="棋盘坐满且未开满 12，应强制合成——说明 unlocked 传到了"
@@ -679,6 +694,164 @@ class ForcedMergeWiringTests(unittest.TestCase):
             config.merge_rules.merge_priority,
         )
         self.assertEqual(runner._merge_rules, config.merge_rules)  # noqa: SLF001
+
+
+class UnlockFloorWiringTests(unittest.TestCase):
+    """已解锁格数的单调下界必须接在**生产路径**上，否则等于没做。
+
+    实机日志里已解锁读数在单局 737 帧中下降了 110 次，而僵局判据
+    正是「已解锁 < 12 且 占用 >= 已解锁」。策略层有 `BoardUnlockFloor` 但
+    `_find_merge_pair` 不用它的话，纯逻辑单测照样全绿、实机照样破例合成——
+    这个项目已经在「动作名 vs 区域名」「星级上限没传下去」上栽过两次。
+    """
+
+    def _runner(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            merge_rules=MergeRules(
+                heroes={"安妮": HeroMergeRule(max_star=3, min_keep=0)},
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
+        )
+
+    @staticmethod
+    def _stub(runner):
+        from wechat_helper.hero_detector import HeroIdentity
+
+        runner._hero_detector = _StubHeroDetector(  # noqa: SLF001
+            [HeroIdentity(hero="安妮", score=0.9)] * 2
+            + [HeroIdentity(hero="雪姬", score=0.9)] * 7
+        )
+        runner._star_detector = _StubStarDetector(  # noqa: SLF001
+            [_star(3), _star(3)] + [_star(4)] * 7
+        )
+
+    def test_a_sustained_misread_cannot_trigger_a_forced_merge(self):
+        """复刻日志第 161 行：连续 6 帧 9/10，随后读成 9/9 就破例合了两个 3 星安妮。
+
+        **误读必须持续到超过确认窗口**，否则这条用例证明不了下界接上了——
+        只夹一帧的话连续帧确认会先把它拦下来，把下界拆掉测试照样绿。
+        （初版就是这么写的，拆掉接线验证时才发现它根本没在守。）
+        """
+        runner = self._runner()
+        self._stub(runner)
+
+        for _ in range(6):
+            runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=10))  # noqa: SLF001
+        pairs = [
+            runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
+            for _ in range(4)
+        ]
+
+        self.assertEqual(
+            pairs,
+            [None] * 4,
+            msg="已经见过 10 格，读成 9 格是误读——格子不会重新锁上，读多久都一样",
+        )
+
+    def test_a_real_unlock_is_still_followed(self):
+        """抬的是下界不是钉死读数：真解锁了要立刻跟上。
+
+        守的是「把下界实现成『第一帧读数说了算』或误用 min()」这类反向错误——
+        那样解锁之后僵局就永远判不出来，棋盘真锁死时没人救。
+        """
+        runner = self._runner()
+        self._stub(runner)
+
+        runner._find_merge_pair(_frame(), _board(occupied=5, unlocked=7))  # noqa: SLF001
+        pairs = [
+            runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
+            for _ in range(3)
+        ]
+
+        self.assertEqual(pairs[-1], (0, 1), msg="9 格比历史 7 格更高，是真解锁，僵局成立")
+
+    def test_leaving_the_battle_resets_the_floor(self):
+        """把上一局的 12 格带进新的一局，僵局就再也判不出来，棋盘真锁死时没人救。"""
+        runner = self._runner()
+        self._stub(runner)
+        runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=12))  # noqa: SLF001
+
+        runner._tracker = _FakeTracker("TEAM_LOBBY_EMPTY")  # noqa: SLF001
+        runner.tick(_frame(), timestamp_ms=1000.0)
+
+        runner._tracker = _FakeTracker("BATTLE")  # noqa: SLF001
+        for _ in range(3):
+            pair = runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=7))  # noqa: SLF001
+        self.assertEqual(pair, (0, 1), msg="新的一局应从 7 格重新起算")
+
+    def test_switching_pages_inside_a_battle_does_not_reset(self):
+        """战斗内换页（强化面板、宝箱）不算离开战斗，清零会让下界白记。"""
+        runner = self._runner()
+        self._stub(runner)
+        runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=10))  # noqa: SLF001
+
+        runner._tracker = _FakeTracker("UPGRADE_SELECTION")  # noqa: SLF001
+        runner.tick(_frame(), timestamp_ms=1000.0)
+
+        runner._tracker = _FakeTracker("BATTLE")  # noqa: SLF001
+        pairs = [
+            runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
+            for _ in range(4)
+        ]
+        self.assertEqual(pairs, [None] * 4, msg="下界应当还记得 10 格")
+
+
+class ForcedMergeConfirmationWiringTests(unittest.TestCase):
+    """破例合成必须连续多帧确认。单调下界治不了「连着几帧一起读错」。"""
+
+    def _runner(self):
+        return UnlockFloorWiringTests._runner(self)
+
+    def test_one_stuck_frame_does_not_break_the_star_cap(self):
+        runner = self._runner()
+        UnlockFloorWiringTests._stub(runner)
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
+
+        self.assertIsNone(pair, msg="一帧就破例，正是实机上合出 4 星安妮的方式")
+
+    def test_a_persistent_deadlock_still_breaks_through(self):
+        """确认不是禁止——棋盘真卡住时必须放行，否则再也召唤不了。"""
+        runner = self._runner()
+        UnlockFloorWiringTests._stub(runner)
+
+        pairs = [
+            runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
+            for _ in range(3)
+        ]
+
+        self.assertEqual(pairs[-1], (0, 1))
+        self.assertEqual(pairs[:-1], [None, None])
+
+    def test_the_held_back_frames_say_why_in_the_log(self):
+        runner = self._runner()
+        UnlockFloorWiringTests._stub(runner)
+
+        with self.assertLogs("wechat_helper.runner", level=logging.INFO) as logs:
+            runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
+
+        self.assertTrue(
+            any("待确认" in line for line in logs.output),
+            msg=f"不动作的时候更需要解释自己：{logs.output}",
+        )
 
 
 class MergeDecisionLoggingTests(unittest.TestCase):
