@@ -857,6 +857,66 @@ class BoardUnlockFloorTests(unittest.TestCase):
         self.assertEqual(floor.observe(7), 7)
 
 
+class BoardFullIsSeparateFromTheUnlockFloorTests(unittest.TestCase):
+    """「棋盘未满不合成」必须看**本帧**有没有空位，不能拿单调下界去比。
+
+    这是 `BoardUnlockFloor` 上线当天就发作的回归。下界为了防僵局误判**抬高**
+    已解锁格数，而 `board_full` 原本是 `占用 >= 已解锁`——两者本是同一份快照里
+    的两个数（已解锁 = 空 + 占用），相减等价于「没有空格」。下界一介入，比较
+    的就变成「本帧占用」对「历史最高已解锁」，于是：
+
+        实机 10:54，棋盘反复读到 10/12、11/12，占用永远够不着被抬高的 12，
+        `board_full` 恒为假 → 设了「棋盘未满不合成」的安妮**永久**不合成，
+        而此时已解锁已达 12，僵局逃生通道又按设计关闭了。
+
+    方向也正好相反：抬高已解锁对僵局判定是保守的（少破例），对这条规则却是
+    有害的（多挡下）。同一个数字喂给两个方向相反的消费者，就该分开传。
+    """
+
+    @staticmethod
+    def _rules():
+        return MergeRules(
+            heroes={"安妮": HeroMergeRule(max_star=3, min_keep=0, merge_only_when_full=True)},
+            default_hero=HeroMergeRule(min_keep=0),
+        )
+
+    def test_a_full_board_merges_even_when_the_floor_reads_higher(self):
+        """本帧 11 个英雄坐满 11 个已解锁格；下界记着 12，不该因此挡下。"""
+        slots = [("安妮", 1), ("安妮", 1)] + [("雪姬", 4)] * 9
+
+        decision = decide_merge(
+            slots,
+            self._rules(),
+            heroes_on_board=11,
+            unlocked_slots=12,  # 下界抬上来的
+            board_full=True,  # 本帧的事实：没有空格
+        )
+
+        self.assertEqual(decision.pair, (0, 1))
+        self.assertEqual(decision.rejected, ())
+
+    def test_a_board_with_room_left_still_holds_the_hero_back(self):
+        """规则本身没被削弱：真有空位时照旧不合。"""
+        slots = [("安妮", 1), ("安妮", 1)] + [("雪姬", 4)] * 8
+
+        decision = decide_merge(
+            slots, self._rules(), heroes_on_board=10, unlocked_slots=12, board_full=False
+        )
+
+        self.assertIsNone(decision.pair)
+        self.assertIn("棋盘未满不合成", "".join(decision.rejected))
+
+    def test_falls_back_to_deriving_it_when_not_told(self):
+        """纯逻辑调用方不传时仍按 `占用 >= 已解锁` 推导，行为不变。"""
+        slots = [("安妮", 1), ("安妮", 1)] + [("雪姬", 4)] * 9
+
+        decision = decide_merge(
+            slots, self._rules(), heroes_on_board=11, unlocked_slots=11
+        )
+
+        self.assertEqual(decision.pair, (0, 1))
+
+
 class ForcedMergeConfirmerTests(unittest.TestCase):
     """破例合成前要求连续多帧都判定为僵局。
 

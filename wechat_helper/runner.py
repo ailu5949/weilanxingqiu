@@ -550,6 +550,7 @@ class AutomationRunner:
         *,
         heroes_on_board: int | None = None,
         unlocked_slots: int | None = None,
+        board_full: bool | None = None,
     ) -> tuple[MergeDecision, int | None]:
         """合成决策的**唯一**入口：先纠正已解锁读数，再决策，最后确认破例。
 
@@ -561,12 +562,19 @@ class AutomationRunner:
         曾经各自直接调 `decide_merge`，只在其中一条上加保护，另一条就会悄悄
         绕过去，而两边的测试都是绿的。
         """
+        if board_full is None and unlocked_slots is not None and heroes_on_board is not None:
+            # 用**本帧原始读数**推导，不能用下面抬高后的值：下界抬高已解锁数
+            # 对僵局判定是保守的（少破例），对「棋盘未满不合成」却是有害的
+            # （占用永远够不着历史最高，规则退化成「永不合成」）。同一个数字
+            # 喂给两个方向相反的消费者，就必须分开算。
+            board_full = heroes_on_board >= unlocked_slots
         unlocked = self._unlock_floor.observe(unlocked_slots)
         decision = decide_merge(
             slots,
             self._merge_rules,
             heroes_on_board=heroes_on_board,
             unlocked_slots=unlocked,
+            board_full=board_full,
         )
         return self._forced_confirmer.confirm(decision), unlocked
 

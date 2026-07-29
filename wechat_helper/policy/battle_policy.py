@@ -262,6 +262,7 @@ def decide_merge(
     *,
     heroes_on_board: int | None = None,
     unlocked_slots: int | None = None,
+    board_full: bool | None = None,
 ) -> MergeDecision:
     """在「每格是哪个英雄、几星」中选出一对可合成的格子，**并说明理由**。
 
@@ -329,8 +330,16 @@ def decide_merge(
 
     # 棋盘是否坐满。拿不到数量时按「没坐满」处理——`merge_only_when_full`
     # 的本意就是保守等待，不确定时应当等而不是抢跑。
+    #
+    # **调用方应当直接告诉我们本帧有没有空格**，而不是让这里拿两个数去比。
+    # 已解锁 = 空 + 占用，所以 `占用 >= 已解锁` 本来等价于「没有空格」——
+    # 前提是两个数出自**同一帧**。一旦调用方对已解锁做了跨帧修正
+    # （`BoardUnlockFloor` 为防僵局误判会把它抬到本局最大值），这个等价就断了，
+    # 比较变成「本帧占用」对「历史最高已解锁」，`board_full` 会系统性地偏假，
+    # 设了 `merge_only_when_full` 的英雄就再也合不了（实机 10:54 的回归）。
     total = heroes_on_board if heroes_on_board is not None else sum(on_board.values())
-    board_full = unlocked_slots is not None and total >= unlocked_slots
+    if board_full is None:
+        board_full = unlocked_slots is not None and total >= unlocked_slots
 
     # 逐对筛出「满足全部配置限制」的候选，同时记下每个被挡下的候选的原因。
     allowed: dict[tuple[str, int], list[int]] = {}
@@ -425,10 +434,15 @@ def find_merge_pair(
     *,
     heroes_on_board: int | None = None,
     unlocked_slots: int | None = None,
+    board_full: bool | None = None,
 ) -> tuple[int, int] | None:
     """:func:`decide_merge` 的简写：只要那一对，不要理由。"""
     return decide_merge(
-        slots, rules, heroes_on_board=heroes_on_board, unlocked_slots=unlocked_slots
+        slots,
+        rules,
+        heroes_on_board=heroes_on_board,
+        unlocked_slots=unlocked_slots,
+        board_full=board_full,
     ).pair
 
 

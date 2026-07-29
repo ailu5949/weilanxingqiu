@@ -814,6 +814,76 @@ class UnlockFloorWiringTests(unittest.TestCase):
         self.assertEqual(pairs, [None] * 4, msg="下界应当还记得 10 格")
 
 
+class BoardFullWiringTests(unittest.TestCase):
+    """「棋盘未满不合成」必须用**本帧**的空格数，不能用被下界抬高的已解锁数。
+
+    实机回归现场（2026-07-29 10:54）：棋盘反复读到 10/12、11/12，占用够不着
+    被抬高的 12，设了「棋盘未满不合成」的安妮一次都合不了；而已解锁已达 12，
+    僵局逃生通道按设计关闭，于是永久卡住——日志里就是那两行
+    「安妮1星被挡（棋盘未满不合成）；暴风3星被挡（最高星级=3）」无限重复。
+    """
+
+    def _runner(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            merge_rules=MergeRules(
+                heroes={
+                    "安妮": HeroMergeRule(max_star=3, min_keep=0, merge_only_when_full=True)
+                },
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
+        )
+
+    @staticmethod
+    def _stub(runner, count):
+        from wechat_helper.hero_detector import HeroIdentity
+
+        runner._hero_detector = _StubHeroDetector(  # noqa: SLF001
+            [HeroIdentity(hero="安妮", score=0.9)] * 2
+            + [HeroIdentity(hero="雪姬", score=0.9)] * (count - 2)
+        )
+        runner._star_detector = _StubStarDetector(  # noqa: SLF001
+            [_star(1), _star(1)] + [_star(4)] * (count - 2)
+        )
+
+    def test_a_board_full_this_frame_merges_even_after_the_floor_saw_more(self):
+        runner = self._runner()
+        self._stub(runner, 11)
+        # 先见过 12 格，把下界顶上去——正是实机上发生的事。
+        runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=12))  # noqa: SLF001
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=11, unlocked=11))  # noqa: SLF001
+
+        self.assertEqual(
+            pair, (0, 1), msg="本帧 11 个英雄坐满 11 格，没有空位，就该合"
+        )
+
+    def test_room_left_still_holds_the_hero_back(self):
+        runner = self._runner()
+        self._stub(runner, 10)
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=10, unlocked=12))  # noqa: SLF001
+
+        self.assertIsNone(pair, msg="还空着两格，这条规则本身没被削弱")
+
+
 class ForcedMergeConfirmationWiringTests(unittest.TestCase):
     """破例合成必须连续多帧确认。单调下界治不了「连着几帧一起读错」。"""
 
