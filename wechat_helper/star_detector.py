@@ -82,6 +82,7 @@ from wechat_helper.board_detector import (
     BoardSnapshot,
     SlotState,
     _slot_region,
+    slot_region_for,
     _sub_patch,
 )
 
@@ -271,7 +272,9 @@ class StarDetector:
         templates.extend(_synthesise_missing(templates, detector, anchor_image))
         return cls(anchor=anchor, templates=tuple(templates), **options)
 
-    def estimate_offset(self, gray: np.ndarray) -> tuple[int, int] | None:
+    def estimate_offset(
+        self, gray: np.ndarray, *, mirrored: bool = False
+    ) -> tuple[int, int] | None:
         """估计整盘偏移：取各格锚点命中位置的中位数，只采信高分格。
 
         棋盘是刚性网格，同一帧里所有格子的偏移必然一致（实测 77 个可信格
@@ -284,7 +287,7 @@ class StarDetector:
         hits = [
             hit
             for hit in (
-                _anchor_hit(gray, index, self._anchor, self._padding)
+                _anchor_hit(gray, index, self._anchor, self._padding, mirrored)
                 for index in range(len(CANDIDATE_SLOTS))
             )
             if hit is not None and hit[2] >= self._min_anchor_score
@@ -296,19 +299,28 @@ class StarDetector:
             int(np.median([hit[1] for hit in hits])),
         )
 
-    def detect(self, frame: Image.Image, slot_index: int, hero: str) -> StarLevel | None:
-        """识别单个格子的星级；对齐失败、素材未覆盖或区分度不足时返回 ``None``。"""
+    def detect(
+        self, frame: Image.Image, slot_index: int, hero: str, *, mirrored: bool = False
+    ) -> StarLevel | None:
+        """识别单个格子的星级；对齐失败、素材未覆盖或区分度不足时返回 ``None``。
+
+        `mirrored=True` 读右侧（当队员时自己的棋盘）。整盘偏移的估计也会跟着
+        镜像——它靠各格台座下沿对齐，不镜像的话就是拿队友棋盘去对齐自己这一侧，
+        偏移估歪了后面每一格都白搭。
+        """
         gray = _to_gray(frame)
-        offset = self.estimate_offset(gray)
+        offset = self.estimate_offset(gray, mirrored=mirrored)
         if offset is None:
             return None
-        return self._detect_gray(gray, slot_index, hero, offset)
+        return self._detect_gray(gray, slot_index, hero, offset, mirrored)
 
     def detect_board(
         self,
         frame: Image.Image,
         board: BoardSnapshot,
         identities,
+        *,
+        mirrored: bool = False,
     ) -> tuple[StarLevel | None, ...]:
         """按棋盘快照逐格识别，只处理「已占用且认出了英雄」的格子。
 
@@ -320,7 +332,7 @@ class StarDetector:
         改用 :meth:`identify` 联合判定兜底，而不是当作空格丢掉。
         """
         gray = _to_gray(frame)
-        offset = self.estimate_offset(gray)
+        offset = self.estimate_offset(gray, mirrored=mirrored)
         if offset is None:
             return tuple(None for _ in board.slots)
 
@@ -331,9 +343,11 @@ class StarDetector:
                 continue
             identity = identities[index] if index < len(identities) else None
             if identity is not None:
-                results.append(self._detect_gray(gray, index, identity.hero, offset))
+                results.append(
+                    self._detect_gray(gray, index, identity.hero, offset, mirrored)
+                )
                 continue
-            joint = self._identify_gray(gray, index, offset)
+            joint = self._identify_gray(gray, index, offset, mirrored)
             results.append(
                 StarLevel(star=joint.star, score=joint.score, margin=joint.margin)
                 if joint is not None
@@ -341,7 +355,9 @@ class StarDetector:
             )
         return tuple(results)
 
-    def identify(self, frame: Image.Image, slot_index: int) -> HeroStar | None:
+    def identify(
+        self, frame: Image.Image, slot_index: int, *, mirrored: bool = False
+    ) -> HeroStar | None:
         """不依赖 `HeroDetector`，直接从对齐后的格子图判出英雄与星级。
 
         实测联合判定的留一法成绩与「先定身份再判星级」完全相同（判对 42、
@@ -350,15 +366,19 @@ class StarDetector:
         更快），认不出来时才走这条路，把原本只能作废的格子救回来。
         """
         gray = _to_gray(frame)
-        offset = self.estimate_offset(gray)
+        offset = self.estimate_offset(gray, mirrored=mirrored)
         if offset is None:
             return None
-        return self._identify_gray(gray, slot_index, offset)
+        return self._identify_gray(gray, slot_index, offset, mirrored)
 
     def _identify_gray(
-        self, gray: np.ndarray, slot_index: int, offset: tuple[int, int]
+        self,
+        gray: np.ndarray,
+        slot_index: int,
+        offset: tuple[int, int],
+        mirrored: bool = False,
     ) -> HeroStar | None:
-        patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE)
+        patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE, mirrored)
         if patch is None:
             return None
 
@@ -380,10 +400,15 @@ class StarDetector:
         )
 
     def _detect_gray(
-        self, gray: np.ndarray, slot_index: int, hero: str, offset: tuple[int, int]
+        self,
+        gray: np.ndarray,
+        slot_index: int,
+        hero: str,
+        offset: tuple[int, int],
+        mirrored: bool = False,
     ) -> StarLevel | None:
         # 查询窗口留出滑动余量；模板本身按精确格位裁（见 build）。
-        patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE)
+        patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE, mirrored)
         if patch is None:
             return None
 
@@ -494,11 +519,17 @@ def _synthesise_missing(
 
 
 def _anchor_hit(
-    gray: np.ndarray, slot_index: int, anchor: np.ndarray, padding: float
+    gray: np.ndarray,
+    slot_index: int,
+    anchor: np.ndarray,
+    padding: float,
+    mirrored: bool = False,
 ) -> tuple[int, int, float] | None:
     """在格位附近找台座下沿，返回 ``(dx, dy, 匹配分)``——相对标称位置的偏移。"""
     height, width = gray.shape
-    left, top, right, bottom = _slot_region(slot_index).to_pixels(width, height)
+    left, top, right, bottom = slot_region_for(slot_index, mirrored=mirrored).to_pixels(
+        width, height
+    )
     slot_width, slot_height = right - left, bottom - top
     pad_x, pad_y = int(slot_width * padding), int(slot_height * padding)
 
@@ -520,6 +551,7 @@ def _patch_at(
     slot_index: int,
     offset: tuple[int, int],
     tolerance: int = 0,
+    mirrored: bool = False,
 ) -> np.ndarray | None:
     """按标称格位加整盘偏移裁出窗口，四周可多留 `tolerance` 像素。越界返回 ``None``。
 
@@ -528,7 +560,9 @@ def _patch_at(
     残差——在 47x47 的小块上，2 像素足以把相似度从 0.7 打到 0.38。
     """
     height, width = gray.shape
-    left, top, right, bottom = _slot_region(slot_index).to_pixels(width, height)
+    left, top, right, bottom = slot_region_for(slot_index, mirrored=mirrored).to_pixels(
+        width, height
+    )
     slot_width, slot_height = right - left, bottom - top
 
     base_x = left + offset[0]

@@ -40,7 +40,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from wechat_helper.board_detector import BoardSnapshot, SlotState, _slot_region
+from wechat_helper.board_detector import BoardSnapshot, SlotState, slot_region_for
 from wechat_helper.vision import Region
 
 #: 单格英雄模板目录（每个英雄一个子目录），与 `assets.catalog` 使用同一份素材。
@@ -125,12 +125,17 @@ class HeroDetector:
         return self._identify_gray(gray, slot)
 
     def identify_board(
-        self, frame: Image.Image, board: BoardSnapshot
+        self, frame: Image.Image, board: BoardSnapshot, *, mirrored: bool = False
     ) -> tuple[HeroIdentity | None, ...]:
-        """按 `BoardSnapshot` 逐格识别，只处理标为 `OCCUPIED` 的格子。"""
+        """按 `BoardSnapshot` 逐格识别，只处理标为 `OCCUPIED` 的格子。
+
+        `mirrored=True` 读右侧（当队员时自己的棋盘）。**必须与传给
+        `BoardDetector.detect` 的那个值一致**，否则会拿一侧的格子状态去指导
+        另一侧的识别。
+        """
         gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
         return tuple(
-            self._identify_gray(gray, _slot_region(index))
+            self._identify_gray(gray, slot_region_for(index, mirrored=mirrored))
             if state is SlotState.OCCUPIED
             else None
             for index, state in enumerate(board.slots)

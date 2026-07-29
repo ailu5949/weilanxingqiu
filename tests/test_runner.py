@@ -51,9 +51,12 @@ class _FakeDetector:
     def __init__(self, snapshot=None):
         self.snapshot = snapshot
         self.calls = 0
+        #: 最近一次被要求读哪一侧的棋盘（当队员时自己的棋盘在右侧）。
+        self.mirrored = None
 
-    def detect(self, frame):
+    def detect(self, frame, *, mirrored=False):
         self.calls += 1
+        self.mirrored = mirrored
         return self.snapshot
 
 
@@ -475,7 +478,8 @@ class _StubHeroDetector:
     def __init__(self, identities):
         self._identities = identities
 
-    def identify_board(self, frame, board):
+    def identify_board(self, frame, board, *, mirrored=False):
+        self.mirrored = mirrored
         return self._identities
 
 
@@ -483,7 +487,8 @@ class _StubStarDetector:
     def __init__(self, stars):
         self._stars = stars
 
-    def detect_board(self, frame, board, identities):
+    def detect_board(self, frame, board, identities, *, mirrored=False):
+        self.mirrored = mirrored
         return self._stars
 
     def identify(self, frame, index):
@@ -1540,3 +1545,101 @@ class RecruitWiringTests(unittest.TestCase):
             runner._engine._difficulty_layers,  # noqa: SLF001
             load_runtime_config().roles["队员"].difficulty_layers,
         )
+
+class MirroredBoardWiringTests(unittest.TestCase):
+    """当队员时棋盘在右侧——三个识别器与**合成拖动的坐标**都得跟着镜像。
+
+    这里一共三根线，漏任何一根都不会报错，只会安静地做错事：
+
+    - 棋盘状态读成队友的 → 合成决策全部基于别人的场面；
+    - 身份/星级读成队友的 → 同上，而且各自的单测照样全绿；
+    - **拖动坐标没镜像 → 真的去拖队友的棋盘**。前两根线错了只是决策不对，
+      这一根错了是把鼠标点到了不该点的地方。
+
+    本项目已经在这类接缝上栽过好几次（`runner` 只认 `UPGRADE_SELECTION`、
+    `min_state_confidence` 两处各算各的……），所以每根线都单独钉一条。
+    """
+
+    class _RecordingBoard:
+        def __init__(self):
+            self.calls = []
+
+        def detect(self, frame, *, mirrored=False):
+            self.calls.append(mirrored)
+            from wechat_helper.board_detector import BoardSnapshot, SlotState
+
+            return BoardSnapshot(slots=tuple([SlotState.LOCKED] * 12))
+
+        def slot_region(self, index, *, mirrored=False):
+            from wechat_helper.board_detector import BoardDetector
+
+            return BoardDetector.build().slot_region(index, mirrored=mirrored)
+
+    def _runner(self, mode, board):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            board_detector=board,
+            resource_detector=_FakeDetector(_resources()),
+            engine=TeamWorkflowEngine(
+                controller=controller, min_confidence=0.6, team_mode=mode
+            ),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+        )
+
+    def test_the_member_route_reads_the_right_hand_board(self):
+        from wechat_helper.config import TeamMode
+
+        board = self._RecordingBoard()
+        self._runner(TeamMode.MEMBER_JOIN, board).tick(_frame(), 1000.0)
+
+        self.assertEqual(board.calls, [True])
+
+    def test_the_captain_route_reads_the_left_hand_board(self):
+        from wechat_helper.config import TeamMode
+
+        board = self._RecordingBoard()
+        self._runner(TeamMode.CAPTAIN_RECRUIT, board).tick(_frame(), 1000.0)
+
+        self.assertEqual(board.calls, [False])
+
+    def test_the_merge_drag_lands_on_the_member_own_board(self):
+        """这一条最要紧：漏了就是把英雄拖到队友的棋盘上去。
+
+        断言的是**客户区里的实际像素**，不是相对坐标——坐标换算也在这条线上，
+        只比相对值的话，换算处漏了镜像照样看不出来。
+        """
+        from wechat_helper.config import TeamMode
+
+        points = {}
+        for mode in (TeamMode.CAPTAIN_RECRUIT, TeamMode.MEMBER_JOIN):
+            runner = AutomationRunner.build(
+                _running_controller(), runtime_config=_config(team_mode=mode)
+            )
+            slot_point = runner._engine._slot_point  # noqa: SLF001
+            points[mode] = [slot_point(index) for index in range(12)]
+
+        width = _config().client_size[0]
+        for index in range(12):
+            with self.subTest(格位=index):
+                left = points[TeamMode.CAPTAIN_RECRUIT][index]
+                right = points[TeamMode.MEMBER_JOIN][index]
+
+                self.assertLess(left[0], width / 2, msg="队长的格子应该在左半边")
+                self.assertGreater(right[0], width / 2, msg="队员的格子应该在右半边")
+                self.assertEqual(left[1], right[1], msg="镜像只翻左右，不动上下")
+                self.assertAlmostEqual(left[0] + right[0], width, delta=2)

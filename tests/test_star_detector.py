@@ -303,6 +303,107 @@ class BoardScanTests(unittest.TestCase):
         for star in recognised:
             self.assertIn(star.star, (1, 2, 3, 4))
 
+class MirroredStarTests(unittest.TestCase):
+    """队员坐在右侧时的星级识别。
+
+    真值由使用者对着逐格标注图给出，含身份、星级与朝向——**全部朝左**，与队长
+    自己那一侧一样。这正是当初选择「镜像格位而不是镜像画面」的理由：镜像画面
+    会把朝向翻成朝右，模板就得另备一套。
+
+    这里连带钉住整盘偏移的估计：`estimate_offset` 靠一个**固定格位**上的台座
+    下沿去对齐，那个格位同样要跟着镜像，否则它会拿队友棋盘上的台座去对齐自己
+    这一侧——偏移估歪了，后面每一格都白搭。
+    """
+
+    _TRUTH = {
+        "测试/队员战斗图2.png": {
+            0: ("雪姬", 2), 1: ("雪姬", 4), 2: ("雪姬", 3), 3: ("河掌柜", 3),
+            5: ("暴风", 2), 7: ("雪姬", 1), 8: ("暴风", 4), 9: ("暴风", 3),
+            10: ("暴风", 1), 11: ("雪姬", 1),
+        },
+        "测试/队员战斗图3.png": {
+            2: ("雪姬", 3), 3: ("河掌柜", 3), 4: ("安妮", 2), 5: ("暴风", 2),
+            6: ("安妮", 3), 7: ("安妮", 1), 8: ("暴风", 4), 9: ("暴风", 3),
+            11: ("雪姬", 1),
+        },
+        "组队当队员/队员战斗页.png": {
+            3: ("安妮", 2), 5: ("安妮", 1), 6: ("安妮", 2), 7: ("暴风", 1),
+            9: ("雪姬", 1), 10: ("河掌柜", 1),
+        },
+    }
+
+    #: 允许「认不出」的比例上限。认不出不是错——那一格记成 `(英雄, None)`，
+    #: 计数算它、配对不算它，决策照常。真正不能容忍的是**认错**。
+    #:
+    #: 归一化到参考尺度之后实测 25 格全部认出，因此这里卡得很紧：再有认不出的
+    #: 说明确实退化了，而不是"素材本来就覆盖不全"。
+    _MAX_UNKNOWN_RATIO = 0.05
+
+    @staticmethod
+    def _frame(name):
+        """按**运行时的方式**加载：不是参考尺度就等比缩放过去。
+
+        这一步不能省。`队员战斗页.png` 是 482×899——DPI 虚拟化下被降采样的
+        尺寸（见 `docs` 里关于 per-monitor DPI 感知那一段）。不归一化的话整盘
+        偏移根本估不出来，25 格里那 6 格会全军覆没，而且**两侧都估不出**，
+        与镜像毫无关系。差点把这笔账记到镜像头上。
+        """
+        from wechat_helper.runner import REFERENCE_CLIENT_SIZE
+
+        with Image.open("用户游戏截图/" + name) as source:
+            frame = source.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        return frame
+
+    def test_never_reports_a_wrong_star_level(self):
+        """认错星级会直接导致错误合成——4 星不可合成正是靠星级判出来的。"""
+        detector = StarDetector.build()
+        wrong = []
+
+        for name, truth in self._TRUTH.items():
+            frame = self._frame(name)
+            for index, (hero, star) in truth.items():
+                got = detector.detect(frame, index, hero, mirrored=True)
+                if got is not None and got.star != star:
+                    wrong.append((name, index, hero, star, got.star))
+
+        self.assertEqual(wrong, [], msg=f"星级认错：{wrong}")
+
+    def test_reads_most_of_the_board(self):
+        detector = StarDetector.build()
+        total = unknown = 0
+
+        for name, truth in self._TRUTH.items():
+            frame = self._frame(name)
+            for index, (hero, _star) in truth.items():
+                total += 1
+                if detector.detect(frame, index, hero, mirrored=True) is None:
+                    unknown += 1
+
+        self.assertLessEqual(
+            unknown / total,
+            self._MAX_UNKNOWN_RATIO,
+            msg=f"{total} 格里有 {unknown} 格认不出，超出容忍",
+        )
+
+    def test_without_the_mirror_it_reads_the_teammate_board_instead(self):
+        """不传 `mirrored` 就是在读队友的棋盘——必须看得出差别。"""
+        detector = StarDetector.build()
+        name = "测试/队员战斗图2.png"
+        frame = self._frame(name)
+        cells = list(self._TRUTH[name].items())
+
+        def stars(mirrored):
+            return [
+                None if s is None else s.star
+                for s in (
+                    detector.detect(frame, i, h, mirrored=mirrored) for i, (h, _) in cells
+                )
+            ]
+
+        self.assertNotEqual(stars(True), stars(False))
+
 
 if __name__ == "__main__":
     unittest.main()

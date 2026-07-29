@@ -35,6 +35,7 @@ import time
 from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
+from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import (
     BattleSnapshot,
@@ -260,6 +261,10 @@ class AutomationRunner:
             }
 
         board_detector = BoardDetector.build()
+        #: 当队员时自己的棋盘在右侧——合成拖动的坐标必须跟着镜像，否则会真的
+        #: 把英雄拖到队友的棋盘上去。路线在整次运行里是固定的，所以在装配时
+        #: 定下来即可。
+        mirrored_board = config.team_mode is TeamMode.MEMBER_JOIN
         holder: dict[str, tuple[int, int]] = {"size": tuple(config.client_size)}
 
         def slot_point(index: int) -> tuple[int, int] | None:
@@ -270,7 +275,10 @@ class AutomationRunner:
             同源，不能各按各的。
             """
             try:
-                return _centre(board_detector.slot_region(index), holder["size"])
+                return _centre(
+                    board_detector.slot_region(index, mirrored=mirrored_board),
+                    holder["size"],
+                )
             except IndexError:
                 return None
 
@@ -454,6 +462,14 @@ class AutomationRunner:
             lobby=lobby,
         )
 
+    def _board_is_mirrored(self) -> bool:
+        """当队员时自己的棋盘在右侧，识别与拖动坐标都要镜像。
+
+        从引擎的组队路线推出来，而不是另开一个开关：两处各配一遍就一定会有
+        分叉的那天，而这条线错了的表现是"安静地读队友的棋盘"，不报任何错。
+        """
+        return self._engine.team_mode is TeamMode.MEMBER_JOIN
+
     def _detect_battle(self, frame: Image.Image) -> BattleSnapshot | None:
         """把棋盘与资源两次识别合成一份战斗快照，供 `battle_policy` 决策。
 
@@ -466,7 +482,8 @@ class AutomationRunner:
         if self._board_detector is None or self._resource_detector is None:
             return None
 
-        board = self._board_detector.detect(frame)
+        mirrored = self._board_is_mirrored()
+        board = self._board_detector.detect(frame, mirrored=mirrored)
         resources = self._resource_detector.detect(frame)
         merge_pair = self._find_merge_pair(frame, board)
         logger.debug(
@@ -502,7 +519,7 @@ class AutomationRunner:
         # 60/60，身份识别则会漏；照身份数会数少，把合成白白挡下来。
         occupied = getattr(board, "occupied_count", None)
         unlocked = getattr(board, "unlocked_count", None)
-        slots = self._board_slots(frame, board)
+        slots = self._board_slots(frame, board, mirrored=self._board_is_mirrored())
         decision, unlocked = self._merge_decision_from_slots(
             slots, heroes_on_board=occupied, unlocked_slots=unlocked
         )
@@ -543,7 +560,9 @@ class AutomationRunner:
             self._merge_log_window.append(key)
         logger.info(message)
 
-    def _board_slots(self, frame: Image.Image, board) -> list[tuple[str, int | None] | None]:
+    def _board_slots(
+        self, frame: Image.Image, board, *, mirrored: bool = False
+    ) -> list[tuple[str, int | None] | None]:
         """把每格识别成 ``(英雄, 星级)``；星级认不出时保留 ``(英雄, None)``。
 
         **星级没认出来不等于这格没英雄。** 原实现在星级为 `None` 时直接记
@@ -553,8 +572,10 @@ class AutomationRunner:
         拒掉。星级未知率实测约 12.5%，三个里有一个未知的概率约三分之一，
         不是可以忽略的边角情况。
         """
-        identities = self._hero_detector.identify_board(frame, board)
-        stars = self._star_detector.detect_board(frame, board, identities)
+        identities = self._hero_detector.identify_board(frame, board, mirrored=mirrored)
+        stars = self._star_detector.detect_board(
+            frame, board, identities, mirrored=mirrored
+        )
 
         slots: list[tuple[str, int | None] | None] = []
         for index, star in enumerate(stars):

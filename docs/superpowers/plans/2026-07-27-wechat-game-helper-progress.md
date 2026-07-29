@@ -93,11 +93,11 @@ OpenCV 模板匹配            已完成
 队员路线：页面识别         已完成（4 个新状态，含修复 TEAM_READY 误判）
 队员路线：状态机分支       已完成（TeamMode.MEMBER_JOIN）
 队员路线：视觉层           已完成（RecruitDetector，抢队与难度筛选已接通）
-队员棋盘镜像               受阻（缺右侧有英雄的截图，见待解决问题七）
+队员棋盘镜像               已完成（识别与拖动坐标均已接线，余两格见待解决问题七）
 后台/最小化运行            不支持（固有限制，见待解决问题四）
 ```
 
-测试：`python -m unittest discover -s tests` 当前 **656 项全部通过**。
+测试：`python -m unittest discover -s tests` 当前 **677 项全部通过**。
 
 ## 按顺序的任务清单
 

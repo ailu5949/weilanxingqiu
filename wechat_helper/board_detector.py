@@ -153,6 +153,24 @@ def _slot_region(index: int) -> Region:
     )
 
 
+def slot_region_for(index: int, *, mirrored: bool = False) -> Region:
+    """第 `index` 个候选格位的相对区域；`mirrored=True` 取右侧（队员自己那块）。
+
+    独立成模块级函数，是因为**棋盘、英雄、星级三个检测器都要用同一份几何**。
+    各自算各自的话，只要有一处漏了镜像，读到的就是队友的棋盘，而三者的单测
+    可以全绿——本项目已经在这类接缝上栽过好几次。
+    """
+    region = _slot_region(index)
+    if not mirrored:
+        return region
+    return Region(
+        x=1.0 - region.x - region.width,
+        y=region.y,
+        width=region.width,
+        height=region.height,
+    )
+
+
 def _sub_patch(gray, region: Region, x0: float, x1: float, y0: float, y1: float, size):
     height, width = gray.shape
     left, top, right, bottom = region.to_pixels(width, height)
@@ -215,15 +233,7 @@ class BoardDetector:
         的英雄同样朝左，翻完就成了朝右，身份识别得改用另一套模板，还得保证每个
         英雄每个星级两个朝向的模板都齐。镜像格位则什么都不动。
         """
-        region = _slot_region(index)
-        if not mirrored:
-            return region
-        return Region(
-            x=1.0 - region.x - region.width,
-            y=region.y,
-            width=region.width,
-            height=region.height,
-        )
+        return slot_region_for(index, mirrored=mirrored)
 
     def detect(self, frame: Image.Image, *, mirrored: bool = False) -> BoardSnapshot:
         """判定 12 个候选格位的状态。`mirrored=True` 读右侧（队员自己的棋盘）。
