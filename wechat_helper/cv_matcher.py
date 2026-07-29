@@ -228,6 +228,91 @@ class TemplateMatcher:
             return None
         return Detection(name=name, score=best_score, box=best_box)
 
+    def locate_all(
+        self,
+        frame: Image.Image,
+        name: str,
+        region: Region,
+        *,
+        threshold: float,
+        limit: int = 32,
+        scale: float = 1.0,
+    ) -> tuple[Detection, ...]:
+        """把 `region` 内**每一处**匹配都找出来，不只是最高分那一个。
+
+        用于同一个图案在区域里重复出现、而要挑其中特定一个的场景：招募频道里
+        每张队伍卡片都有一个一模一样的「加入」按钮，要点的是**最底部**那个
+        （列表动态刷新，最新的队伍在最下面），而最底部那个未必得分最高。
+
+        返回的框互不重叠：`cv2.matchTemplate` 在真实匹配位置周围一两个像素处
+        分数同样很高，不抑制的话一个按钮会被报成十几个。这里取到一个峰值后就
+        把它周围一个模板大小的邻域清零，再找下一个。
+
+        `limit` 是**硬上限**而不是调优项：这是个常驻程序，阈值一旦配低（或
+        换了张对比度很低的画面），不封顶就会一次返回上万个框。达到上限时按
+        分数从高到低保留。找不到任何匹配返回空元组——招募列表可能真的一个
+        队伍都没有，那不是异常。
+        """
+        raw_templates = self._raw_templates.get(name)
+        if not raw_templates or limit <= 0:
+            return ()
+
+        frame_gray = pil_to_gray_ndarray(frame)
+        image_height, image_width = frame_gray.shape
+        left, top, right, bottom = region.to_pixels(image_width, image_height)
+
+        if left < 0 or top < 0 or right > image_width or bottom > image_height or right <= left or bottom <= top:
+            return ()
+
+        roi_gray = frame_gray[top:bottom, left:right]
+        roi_height, roi_width = roi_gray.shape
+
+        found: list[Detection] = []
+        for template_gray in raw_templates:
+            template = template_gray
+            if scale != 1.0:
+                scaled_width = max(1, round(template_gray.shape[1] * scale))
+                scaled_height = max(1, round(template_gray.shape[0] * scale))
+                template = cv2.resize(
+                    template_gray, (scaled_width, scaled_height), interpolation=cv2.INTER_LINEAR
+                )
+
+            template_height, template_width = template.shape
+            if template_height > roi_height or template_width > roi_width:
+                continue
+
+            result = cv2.matchTemplate(roi_gray, template, cv2.TM_CCOEFF_NORMED)
+            result = np.nan_to_num(result, nan=0.0)
+
+            while len(found) < limit:
+                _min_val, max_val, _min_loc, max_loc = cv2.minMaxLoc(result)
+                score = max(0.0, min(1.0, float(max_val)))
+                if score < threshold:
+                    break
+                loc_x, loc_y = max_loc
+                found.append(
+                    Detection(
+                        name=name,
+                        score=score,
+                        box=(
+                            left + loc_x,
+                            top + loc_y,
+                            left + loc_x + template_width,
+                            top + loc_y + template_height,
+                        ),
+                    )
+                )
+                # 抑制这一处峰值周围一个模板大小的邻域，避免同一个目标被重复报出。
+                suppress_left = max(0, loc_x - template_width // 2)
+                suppress_top = max(0, loc_y - template_height // 2)
+                result[
+                    suppress_top : loc_y + template_height // 2 + 1,
+                    suppress_left : loc_x + template_width // 2 + 1,
+                ] = -1.0
+
+        found.sort(key=lambda detection: detection.score, reverse=True)
+        return tuple(found[:limit])
+
     def locate(
         self,
         frame: Image.Image,

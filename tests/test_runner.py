@@ -1430,3 +1430,113 @@ class MergeLogVolumeTests(unittest.TestCase):
         logged = self._emit(runner, [first] + others + [first])
 
         self.assertIn("没有可合的一对", logged[-1])
+
+
+class RecruitWiringTests(unittest.TestCase):
+    """队员路线的视觉层必须真的接通。
+
+    这是本项目已经栽过好几次的**接缝**：两边各自的单测全绿，装配处却漏了一根
+    线。引擎在招募频道拿不到 `RecruitSnapshot` 时的设计行为是「这一帧不动作、
+    也不暂停」——正是为了抢队伍点空这种常态。可一旦 runner 根本不去调检测器，
+    表现就变成**永远**不动作、永远不报错、日志里只有一句「等下一帧」。
+    """
+
+    def _runner(self, state, *, recruit_detector, layers=("第10层",)):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+        from wechat_helper.config import TeamMode
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker(state),
+            detector=_FakeDetector(),
+            recruit_detector=recruit_detector,
+            engine=TeamWorkflowEngine(
+                controller=controller,
+                min_confidence=0.6,
+                team_mode=TeamMode.MEMBER_JOIN,
+                difficulty_layers=layers,
+            ),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+        )
+
+    class _StubDetector:
+        def __init__(self, snapshot):
+            self.snapshot = snapshot
+            self.calls = 0
+
+        def detect(self, frame):
+            self.calls += 1
+            return self.snapshot
+
+    def test_the_recruit_snapshot_reaches_the_engine(self):
+        from wechat_helper.policy.member_policy import RecruitSnapshot
+        from wechat_helper.team_workflow import ACTION_JOIN_TEAM
+
+        stub = self._StubDetector(
+            RecruitSnapshot(picker_present=False, join_point=(312, 806))
+        )
+        runner = self._runner("RECRUIT_CHANNEL", recruit_detector=stub)
+
+        report = runner.tick(_frame(), 1000.0)
+
+        self.assertEqual(stub.calls, 1)
+        self.assertIsNotNone(report.intent)
+        self.assertEqual(report.intent.action, ACTION_JOIN_TEAM)
+        self.assertEqual(report.intent.point, (312, 806))
+
+    def test_the_picker_page_also_gets_a_snapshot(self):
+        """弹框页拿不到快照会**暂停**，接缝断在这里的表现是流程直接停摆。"""
+        from wechat_helper.policy.member_policy import DifficultyRow, RecruitSnapshot
+        from wechat_helper.team_workflow import ACTION_TICK_DIFFICULTY_LAYER
+
+        stub = self._StubDetector(
+            RecruitSnapshot(
+                picker_present=True,
+                visible_layers=(DifficultyRow("第10层", False, point=(420, 630)),),
+            )
+        )
+        runner = self._runner("RECRUIT_DIFFICULTY_PICKER", recruit_detector=stub)
+
+        report = runner.tick(_frame(), 1000.0)
+
+        self.assertEqual(stub.calls, 1)
+        self.assertEqual(report.intent.action, ACTION_TICK_DIFFICULTY_LAYER)
+
+    def test_pages_outside_the_recruit_flow_do_not_pay_for_the_detection(self):
+        """每帧都跑一遍招募频道识别是白花的时间，何况战斗页每 150 毫秒一帧。"""
+        stub = self._StubDetector(None)
+        runner = self._runner("BATTLE", recruit_detector=stub)
+
+        runner.tick(_frame(), 1000.0)
+
+        self.assertEqual(stub.calls, 0)
+
+    def test_the_assembled_runner_really_has_a_recruit_detector(self):
+        """`AutomationRunner.build` 漏接的话，上面几条用桩的测试照样全绿。"""
+        from wechat_helper.recruit_detector import RecruitDetector
+
+        runner = AutomationRunner.build(controller=_running_controller())
+
+        self.assertIsInstance(runner._recruit_detector, RecruitDetector)  # noqa: SLF001
+
+    def test_the_member_difficulty_layers_reach_the_engine(self):
+        """配置里那份「难度层数」不接过来，筛选就永远是空清单——直接去抢队。"""
+        from wechat_helper.config import load_runtime_config
+
+        runner = AutomationRunner.build(controller=_running_controller())
+
+        self.assertEqual(
+            runner._engine._difficulty_layers,  # noqa: SLF001
+            load_runtime_config().roles["队员"].difficulty_layers,
+        )

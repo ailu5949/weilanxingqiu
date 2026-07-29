@@ -1,0 +1,319 @@
+# -*- coding: utf-8 -*-
+"""招募频道视觉检测：把一帧画面变成 `RecruitSnapshot`。
+
+「视觉层 → 策略层」之间的适配器，只回答「画面上有什么」，不回答「该点哪个」
+——后者在 `wechat_helper.policy.member_policy` 与 `team_workflow` 里，纯逻辑、
+可无图测试。
+
+三件事：
+
+- **有没有「选择难度」控件**。关卡打得少的账号页面上根本没有它，这不是识别
+  失败，因此单独成一项而不是「难度区域认没认出来」的副产品；
+- **最底部那个「加入」按钮在哪**。x 是固定的（六张采集全在 0.611），y 不是：
+  列表可以停在任意滚动位置，实测 0.584~0.793。因此在一段**比一个卡片间距更高**
+  的区间里搜——高度大于间距，就保证区间里一定有一个完整按钮——再取最靠下的；
+- **难度弹框里当前可见的 5 行**：层名与勾选状态。
+
+难度层的识别方式值得说明，因为直觉的做法是错的。**整条标签当模板行不通**：
+「合作模式-彩虹1层」与「合作模式-彩虹3层」九个字有八个一样，归一化互相关被共通
+部分主导，实测 1.000 vs 0.997——区分度 0.003，等于抛硬币。收窄到「合作模式-」
+之后那一截也只到 0.05。管用的是把**变化的部分单独拆出来**分两步：
+
+1. 先判形态：这一行是「彩虹N层」还是「第N层」。两组字形完全不同，余量 0.41 以上；
+2. 再按形态去对应位置读数字——两种形态数字的 x 位置不同（「彩虹」比「第」宽）。
+   彩虹数字余量 0.33 以上，第N层数字 0.24 以上。
+
+勾选状态**看颜色不看模板**：勾上时复选框是绿底白勾，未勾是暗色空框。实测绿色
+像素占比 0.181~0.187（已勾）对 **0.000**（未勾），完全分离，比任何模板都干净。
+
+所有屏幕区域取自 `config/regions.json`；行内各个小框是**相对于行本身**的偏移
+（不是屏幕坐标），因此作为模块常量给出，并在注释里写明量取来源。字模一律在
+运行时从 `用户游戏截图/` 裁剪，不在代码里嵌图片——与页面锚点同一套做法。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from wechat_helper.cv_matcher import TemplateMatcher
+from wechat_helper.policy.member_policy import DifficultyRow, RecruitSnapshot
+from wechat_helper.config import load_regions_config
+from wechat_helper.vision import Region
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SCREENSHOT_ROOT = _PROJECT_ROOT / "用户游戏截图"
+
+#: 难度弹框一屏显示几行。
+VISIBLE_ROW_COUNT = 5
+
+#: 「加入」按钮的匹配阈值。实测真实按钮 0.92~0.98，非招募页面一个都匹配不上。
+JOIN_MATCH_THRESHOLD = 0.70
+#: 一屏最多找几个「加入」——搜索区间只有一个多卡片间距高，正常 1~2 个。
+#: 封顶是防止阈值配歪时返回上万个框（这是个常驻程序）。
+JOIN_MATCH_LIMIT = 6
+
+#: 「选择难度」控件在不在的阈值。实测有控件 0.948~1.000，无控件账号 0.209。
+PICKER_MATCH_THRESHOLD = 0.60
+#: 行形态（彩虹/第）的阈值。实测正例 0.849~1.000，另一形态 0.360~0.437。
+FORM_MATCH_THRESHOLD = 0.60
+#: 数字字模的阈值。实测正例恒为 1.000（含跨采集），次高 0.762。
+#: 取 0.80 卡在两者之间——认不出宁可留空，绝不凑一个最接近的：凑出来的后果是
+#: 勾上一个没配置过的难度，而日志里看起来一切正常。
+DIGIT_MATCH_THRESHOLD = 0.80
+#: 复选框判定为「已勾选」的绿色像素占比。实测已勾 0.181~0.187、未勾 0.000。
+TICKED_GREEN_RATIO = 0.05
+
+#: 行内各小框的位置，表示为**相对于行框自身**的比例 `(x, y, 宽, 高)`。
+#:
+#: 量取来源（参考截图 561×1040，行框 x 200~460、y 605~660，行高 55 像素）：
+#: 「合作模式-」占 x 219~297；彩虹形的「彩虹」在 301~339、数字 341~351、「层」
+#: 354~371；第形的「第」在 301~319、数字 322~344、「层」346~364；复选框 407~433。
+_FORM_BOX = (0.381, 0.164, 0.085, 0.473)
+_RAINBOW_DIGIT_BOX = (0.535, 0.164, 0.054, 0.473)
+_PLAIN_DIGIT_BOX = (0.462, 0.164, 0.100, 0.473)
+_CHECKBOX_BOX = (0.796, 0.182, 0.100, 0.509)
+
+#: 字模取材：(参考截图, 行号, 该行显示的层名)。
+#: 彩虹 1~5 层与第 10~12 层各来自一张截图；两张互为对方的独立验证集。
+_LAYER_SAMPLES = (
+    ("初始进入的难度选择.png", 0, "彩虹1层"),
+    ("初始进入的难度选择.png", 1, "彩虹2层"),
+    ("初始进入的难度选择.png", 2, "彩虹3层"),
+    ("初始进入的难度选择.png", 3, "彩虹4层"),
+    ("初始进入的难度选择.png", 4, "彩虹5层"),
+    ("招募频道_选择难度_勾选上已经配置的难度层数.png", 0, "第10层"),
+    ("招募频道_选择难度_勾选上已经配置的难度层数.png", 1, "第11层"),
+    ("招募频道_选择难度_勾选上已经配置的难度层数.png", 2, "第12层"),
+)
+
+#: 「加入」按钮与「选择难度」控件的字模取材。
+_JOIN_SAMPLE = ("组队当队员/聊天窗_招募频道.png", (0.517, 0.358, 0.19, 0.037))
+_PICKER_SAMPLE = ("组队当队员/聊天窗_招募频道.png", "选择难度控件")
+
+_MEMBER_SHOTS = "组队当队员/"
+
+
+def _sub_box(row: Region, box: tuple[float, float, float, float]) -> Region:
+    """把「相对于行框」的比例框换算成屏幕相对坐标。"""
+    x, y, width, height = box
+    return Region(
+        row.x + row.width * x,
+        row.y + row.height * y,
+        row.width * width,
+        row.height * height,
+    )
+
+
+class RecruitDetector:
+    """招募频道的视觉检测器。"""
+
+    def __init__(
+        self,
+        *,
+        matcher: TemplateMatcher,
+        regions: dict[str, Region],
+        row_pitch: float,
+        join_reference_width: int,
+    ) -> None:
+        self._matcher = matcher
+        self._regions = regions
+        self._row_pitch = row_pitch
+        #: 「加入」字模取材图的宽度。`locate_all` 的模板不随画面缩放，要按
+        #: 「本帧宽度 / 取材图宽度」把模板缩到本帧的尺度。
+        self._join_reference_width = join_reference_width
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        regions: dict[str, Region] | None = None,
+        screenshot_root: str | Path = DEFAULT_SCREENSHOT_ROOT,
+    ) -> "RecruitDetector":
+        """从参考截图裁出全部字模。取材失败一律直接报错，不静默降级。"""
+        regions = regions if regions is not None else load_regions_config()
+        root = Path(screenshot_root)
+        matcher = TemplateMatcher()
+        cache: dict[str, Image.Image] = {}
+
+        def reference(name: str) -> Image.Image:
+            if name not in cache:
+                path = root / name
+                if not path.exists():
+                    raise FileNotFoundError(f"招募频道字模取材截图不存在：{path}")
+                cache[name] = Image.open(path).convert("RGB")
+            return cache[name]
+
+        def register(key: str, image: Image.Image, region: Region) -> None:
+            left, top, right, bottom = region.to_pixels(image.width, image.height)
+            matcher.register(key, image.crop((left, top, right, bottom)))
+
+        first_row = regions["难度弹框首行"]
+        row_pitch = first_row.height
+
+        join_image, join_box = _JOIN_SAMPLE
+        register("加入按钮", reference(join_image), Region(*join_box))
+        join_reference_width = reference(join_image).width
+        picker_image, picker_region = _PICKER_SAMPLE
+        register("选择难度控件", reference(picker_image), regions[picker_region])
+
+        forms_done: set[str] = set()
+        for filename, index, layer in _LAYER_SAMPLES:
+            image = reference(_MEMBER_SHOTS + filename)
+            row = Region(
+                first_row.x, first_row.y + row_pitch * index, first_row.width, first_row.height
+            )
+            form = "彩虹" if layer.startswith("彩虹") else "第"
+            if form not in forms_done:
+                register(f"行形态_{form}", image, _sub_box(row, _FORM_BOX))
+                forms_done.add(form)
+            digit_box = _RAINBOW_DIGIT_BOX if form == "彩虹" else _PLAIN_DIGIT_BOX
+            register(f"层名_{layer}", image, _sub_box(row, digit_box))
+
+        return cls(
+            matcher=matcher,
+            regions=regions,
+            row_pitch=row_pitch,
+            join_reference_width=join_reference_width,
+        )
+
+    def detect(self, frame: Image.Image) -> RecruitSnapshot:
+        """读出这一帧招募频道上的可操作内容。"""
+        rows = self._read_rows(frame)
+        scroll_from, scroll_to = self._scroll_gesture(frame) if rows else (None, None)
+        return RecruitSnapshot(
+            picker_present=self._picker_present(frame),
+            join_point=self._join_point(frame),
+            visible_layers=rows,
+            scroll_from=scroll_from,
+            scroll_to=scroll_to,
+        )
+
+    def _picker_present(self, frame: Image.Image) -> bool:
+        detection = self._matcher.match_tolerant(
+            frame,
+            "选择难度控件",
+            self._regions["选择难度控件"],
+            threshold=PICKER_MATCH_THRESHOLD,
+            padding=0.02,
+        )
+        return detection is not None
+
+    def _join_point(self, frame: Image.Image) -> tuple[int, int] | None:
+        """最底部那个**完整**「加入」按钮的中心。
+
+        `locate_all` 的模板不随画面缩放，因此按「本帧宽度 / 参考图宽度」传入
+        `scale`。被列表下沿裁掉一半的按钮自然匹配不上——那正是想要的：点一个
+        只露出半截的按钮，点击点可能已经落在列表外面。
+        """
+        band = self._regions["加入按钮搜索带"]
+        scale = frame.width / self._join_reference_width
+        found = self._matcher.locate_all(
+            frame,
+            "加入按钮",
+            band,
+            threshold=JOIN_MATCH_THRESHOLD,
+            limit=JOIN_MATCH_LIMIT,
+            scale=scale,
+        )
+        if not found:
+            return None
+        lowest = max(found, key=lambda detection: detection.box[3])
+        left, top, right, bottom = lowest.box
+        return ((left + right) // 2, (top + bottom) // 2)
+
+    def _row_region(self, index: int) -> Region:
+        first = self._regions["难度弹框首行"]
+        return Region(
+            first.x, first.y + self._row_pitch * index, first.width, first.height
+        )
+
+    def _read_rows(self, frame: Image.Image) -> tuple[DifficultyRow, ...]:
+        rows: list[DifficultyRow] = []
+        for index in range(VISIBLE_ROW_COUNT):
+            row = self._row_region(index)
+            form = self._row_form(frame, row)
+            if form is None:
+                # 这一行不是难度行——弹框没开时那块地方是别人的队伍卡片。
+                return ()
+            rows.append(
+                DifficultyRow(
+                    name=self._row_layer(frame, row, form),
+                    ticked=self._row_ticked(frame, row),
+                    point=self._checkbox_point(frame, row),
+                )
+            )
+        return tuple(rows)
+
+    def _row_form(self, frame: Image.Image, row: Region) -> str | None:
+        box = _sub_box(row, _FORM_BOX)
+        best_form, best_score = None, 0.0
+        for form in ("彩虹", "第"):
+            detection = self._matcher.match_tolerant(
+                frame, f"行形态_{form}", box, threshold=0.0, padding=0.008
+            )
+            score = detection.score if detection is not None else 0.0
+            if score > best_score:
+                best_form, best_score = form, score
+        if best_score < FORM_MATCH_THRESHOLD:
+            return None
+        return best_form
+
+    def _row_layer(self, frame: Image.Image, row: Region, form: str) -> str | None:
+        box = _sub_box(row, _RAINBOW_DIGIT_BOX if form == "彩虹" else _PLAIN_DIGIT_BOX)
+        best_layer, best_score = None, 0.0
+        for _filename, _index, layer in _LAYER_SAMPLES:
+            if not layer.startswith(form):
+                continue
+            detection = self._matcher.match_tolerant(
+                frame, f"层名_{layer}", box, threshold=0.0, padding=0.008
+            )
+            score = detection.score if detection is not None else 0.0
+            if score > best_score:
+                best_layer, best_score = layer, score
+        if best_score < DIGIT_MATCH_THRESHOLD:
+            # 没有字模的层（例如第 6 层）留空，绝不凑一个最接近的——凑出来会
+            # 勾上一个没配置过的难度，而日志里看起来一切正常。
+            return None
+        return best_layer
+
+    def _row_ticked(self, frame: Image.Image, row: Region) -> bool:
+        left, top, right, bottom = _sub_box(row, _CHECKBOX_BOX).to_pixels(
+            frame.width, frame.height
+        )
+        patch = np.asarray(frame.crop((left, top, right, bottom)), dtype=float)
+        if patch.size == 0:
+            return False
+        red, green, blue = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        greenish = ((green > red + 25) & (green > blue + 25)).mean()
+        return bool(greenish >= TICKED_GREEN_RATIO)
+
+    def _checkbox_point(self, frame: Image.Image, row: Region) -> tuple[int, int]:
+        left, top, right, bottom = _sub_box(row, _CHECKBOX_BOX).to_pixels(
+            frame.width, frame.height
+        )
+        return ((left + right) // 2, (top + bottom) // 2)
+
+    def _scroll_gesture(
+        self, frame: Image.Image
+    ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
+        """拖动列表的起止点：沿标签一侧竖直拖过四行的距离。
+
+        方向是**往下**拖（终点 y 大于起点 y），因为普通层在彩虹段上方，要让
+        内容往下走才看得见。x 取在标签一侧、离复选框列有距离——万一这一下被
+        当成点击而不是拖动，落在复选框上就会误勾或误撤一层。
+        """
+        start_row = self._row_region(0)
+        end_row = self._row_region(VISIBLE_ROW_COUNT - 1)
+        column = start_row.x + start_row.width * 0.30
+        width, height = frame.width, frame.height
+        start = (
+            round(column * width),
+            round((start_row.y + start_row.height / 2) * height),
+        )
+        end = (
+            round(column * width),
+            round((end_row.y + end_row.height / 2) * height),
+        )
+        return start, end

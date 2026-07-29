@@ -170,6 +170,18 @@ ACTION_CLOSE_DIFFICULTY_PICKER = "难度弹框外空白处"
 #: 坐标由意图自带：列表动态刷新、最新的在最下面，按钮位置每帧都可能不同。
 ACTION_JOIN_TEAM = "加入按钮"
 
+#: 一轮找队里最多拖多少次难度列表就放弃筛选。
+#:
+#: 没有这个上限就是个死循环：配置里写了一个认不出的层（例如还没有字模的第 6
+#: 层），或者列表里根本没有那一层，「还差哪些没勾」永远非空，于是每一帧都产生
+#: 一个拖动意图——弹框里的列表被无休止地拖来拖去，程序**看起来在正常工作**，
+#: 日志也没有异常，但这一轮永远进不了队。
+#:
+#: 到点就放弃筛选、关掉弹框去抢队，与「没有难度控件就整段跳过」是同一个取舍：
+#: 进错层比整条路线卡死轻得多。取 8：列表约 17 项、一屏 5 行、一次拖 4 行，
+#: 走完全程约 4 次，留一倍余量。
+MAX_DIFFICULTY_SCROLLS = 8
+
 #: 需要三选一选卡的页面状态 → 该面板上**有没有刷新按钮**。
 #:
 #: 两种面板三张卡的位置完全一样，只有标题和刷新按钮不同：
@@ -231,6 +243,8 @@ class TeamSessionVariables:
     #: 队员路线：本轮已经勾上的难度层。弹框一次只露 5 行，勾完往下拖之后
     #: 先前那些行就看不见了，只看当前画面判断不出"是不是都勾完了"。
     difficulty_ticked: set = field(default_factory=set)
+    #: 队员路线：本轮**连续白拖**了多少次（拖了但没勾到任何新的层）。
+    difficulty_scrolls: int = 0
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -244,6 +258,7 @@ class TeamSessionVariables:
         self.board_snapshot = None
         self.difficulty_filtered = False
         self.difficulty_ticked = set()
+        self.difficulty_scrolls = 0
 
 
 class TeamWorkflowEngine:
@@ -586,6 +601,15 @@ class TeamWorkflowEngine:
 
         seen = ticked | {row.name for row in recruit.visible_layers if row.ticked}
         remaining = layers_still_to_tick(self._difficulty_layers, frozenset(seen))
+        if remaining and self.session.difficulty_scrolls >= MAX_DIFFICULTY_SCROLLS:
+            logger.info(
+                "难度列表拖了 %s 次仍然找不到 %s，放弃筛选直接去抢队——"
+                "进错层比整条路线卡死轻",
+                self.session.difficulty_scrolls,
+                "、".join(remaining),
+            )
+            remaining = ()
+
         if remaining:
             if recruit.scroll_from is None or recruit.scroll_to is None:
                 self._log_wait_once(
@@ -660,6 +684,10 @@ class TeamWorkflowEngine:
             layer = intent.reason.removeprefix("勾选「").removesuffix("」")
             if layer:
                 self.session.difficulty_ticked.add(layer)
+                # 勾到东西说明方向没错，先前那些拖动不算"白拖"。
+                self.session.difficulty_scrolls = 0
+        elif intent.action == ACTION_SCROLL_DIFFICULTY_LIST:
+            self.session.difficulty_scrolls += 1
         elif intent.action == ACTION_CLOSE_DIFFICULTY_PICKER:
             # 关掉弹框才算这一轮筛完。提前置位的话，关弹框那一下要是被门控拒了，
             # 弹框会一直挡着下面的「加入」按钮，而程序以为已经在抢队了。

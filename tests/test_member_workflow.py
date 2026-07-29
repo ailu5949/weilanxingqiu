@@ -29,6 +29,7 @@ from wechat_helper.team_workflow import (
     ACTION_SCROLL_DIFFICULTY_LIST,
     ACTION_SWITCH_TO_RECRUIT_TAB,
     ACTION_TICK_DIFFICULTY_LAYER,
+    MAX_DIFFICULTY_SCROLLS,
     TeamWorkflowEngine,
 )
 
@@ -355,6 +356,57 @@ class SessionMemoryTests(unittest.TestCase):
 
         self.assertFalse(engine.session.difficulty_filtered)
         self.assertEqual(engine.session.difficulty_ticked, set())
+
+
+class ScrollGiveUpTests(unittest.TestCase):
+    """找不到就一直拖 —— 这个死循环必须有底。
+
+    配置里写了一个认不出的层（例如第 6 层还没有字模），或者列表里根本没有那
+    一层，`layers_still_to_tick` 永远非空，于是每一帧都产生一个拖动意图。表现
+    是弹框里的列表被无休止地拖来拖去，程序**看起来在正常工作**，日志也没有
+    任何异常，但这一轮永远进不了队。
+
+    到点就放弃筛选、关掉弹框去抢队——与「没有难度控件就整段跳过」是同一个
+    取舍：进错层比整条路线卡死轻得多。
+    """
+
+    def _scroll_once(self, engine):
+        snapshot = _snapshot(visible_layers=_rows(("彩虹1层", False), ("彩虹2层", False)))
+        intent = engine.step("RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=snapshot)
+        if intent is not None:
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return intent
+
+    def test_gives_up_after_a_bounded_number_of_scrolls(self):
+        engine = _engine(layers=("第10层",))
+
+        actions = [self._scroll_once(engine).action for _ in range(MAX_DIFFICULTY_SCROLLS + 1)]
+
+        self.assertEqual(actions[-1], ACTION_CLOSE_DIFFICULTY_PICKER)
+        self.assertEqual(set(actions[:-1]), {ACTION_SCROLL_DIFFICULTY_LIST})
+
+    def test_finding_a_layer_resets_the_patience(self):
+        """拖到东西了就说明方向没错，不该把这些拖动算进"白拖"的账里。"""
+        engine = _engine(layers=("第10层", "第11层"))
+        for _ in range(MAX_DIFFICULTY_SCROLLS - 1):
+            self._scroll_once(engine)
+
+        ticked = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95,
+            recruit=_snapshot(visible_layers=_rows(("第10层", False), ("彩虹1层", False))),
+        )
+        engine.notify_result(ticked, ActionOutcome.EXECUTED)
+
+        self.assertEqual(self._scroll_once(engine).action, ACTION_SCROLL_DIFFICULTY_LIST)
+
+    def test_a_new_round_starts_with_full_patience(self):
+        engine = _engine(layers=("第10层",))
+        for _ in range(MAX_DIFFICULTY_SCROLLS + 1):
+            self._scroll_once(engine)
+
+        engine.reset_session()
+
+        self.assertEqual(self._scroll_once(engine).action, ACTION_SCROLL_DIFFICULTY_LIST)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,13 @@ logger = logging.getLogger(__name__)
 #: 需要组队大厅画面快照的页面状态；其余状态不必做这次模板匹配。
 LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 
+#: 需要跑招募频道识别的页面状态（队员路线）。
+#:
+#: 单列一份而不是在 `tick` 里写死状态名，理由与 `UPGRADE_STATES` 一样：曾经
+#: `runner` 只认 `UPGRADE_SELECTION`，新增满星面板后引擎拿到的 `cards` 恒为
+#: `None`，每次弹出就直接暂停，而引擎自己的单测全是绿的。
+RECRUIT_STATES = frozenset({"RECRUIT_CHANNEL", "RECRUIT_DIFFICULTY_PICKER"})
+
 #: 需要识别三张强化卡片的页面状态。
 #:
 #: **直接取自引擎**而不是在这里另写一份：曾经这里写死了 `"UPGRADE_SELECTION"`，
@@ -119,6 +126,7 @@ class AutomationRunner:
         tracker,
         detector,
         engine: TeamWorkflowEngine,
+        recruit_detector=None,
         executor: ActionExecutor,
         card_detector=None,
         board_detector=None,
@@ -129,11 +137,13 @@ class AutomationRunner:
         unknown_capture_dir=None,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
+        recruit_states: frozenset[str] = RECRUIT_STATES,
         merge_rules: MergeRules | None = None,
     ) -> None:
         self._controller = controller
         self._tracker = tracker
         self._detector = detector
+        self._recruit_detector = recruit_detector
         self._card_detector = card_detector
         self._board_detector = board_detector
         self._resource_detector = resource_detector
@@ -146,6 +156,7 @@ class AutomationRunner:
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
+        self._recruit_states = recruit_states
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
@@ -179,6 +190,7 @@ class AutomationRunner:
         )
         from wechat_helper.daily_progress import DailyProgress
         from wechat_helper.lobby_detector import TeamLobbyDetector
+        from wechat_helper.recruit_detector import RecruitDetector
         from wechat_helper.policy.skill_policy import load_skill_priorities
         from wechat_helper.upgrade_detector import UpgradeCardDetector
         from wechat_helper.workflow import WorkflowStateTracker
@@ -266,6 +278,7 @@ class AutomationRunner:
             controller=controller,
             tracker=WorkflowStateTracker.build(),
             detector=TeamLobbyDetector.build(regions=regions),
+            recruit_detector=RecruitDetector.build(regions=regions),
             card_detector=UpgradeCardDetector.build(regions=regions),
             board_detector=board_detector,
             resource_detector=ResourceDetector.build(regions=regions),
@@ -279,6 +292,7 @@ class AutomationRunner:
                 invite_timeout_seconds=config.invite_timeout_seconds,
                 chest_retry_seconds=config.chest_retry_seconds,
                 skill_priorities=tuple(load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)),
+                difficulty_layers=config.roles["队员"].difficulty_layers,
                 slot_point=slot_point,
                 daily_progress=DailyProgress(
                     config.daily_progress_file, limit=config.daily_battle_limit
@@ -394,6 +408,11 @@ class AutomationRunner:
             # 而不是因为上一局记过就被吞掉。
             self._merge_log_window.clear()
 
+        recruit = (
+            self._recruit_detector.detect(frame)
+            if state in self._recruit_states and self._recruit_detector is not None
+            else None
+        )
         lobby = self._detector.detect(frame) if state in self._lobby_states else None
         if lobby is not None:
             logger.debug("组队大厅快照：%s", lobby)
@@ -406,7 +425,9 @@ class AutomationRunner:
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
         was_running = self._controller.state is RuntimeState.RUNNING
-        intent = self._engine.step(state, detection.confidence, lobby, cards, battle)
+        intent = self._engine.step(
+            state, detection.confidence, lobby, cards, battle, recruit
+        )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
             # 说不出「看见了什么」——而那正是排查所需的唯一证据。
