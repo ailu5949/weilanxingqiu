@@ -31,7 +31,9 @@ from wechat_helper.team_workflow import (
     ACTION_SCROLL_DIFFICULTY_LIST,
     ACTION_SWITCH_TO_RECRUIT_TAB,
     ACTION_TICK_DIFFICULTY_LAYER,
+    ACTION_SUMMON,
     MAX_DIFFICULTY_SCROLLS,
+    MAX_POINTLESS_SUMMONS,
     TeamWorkflowEngine,
 )
 
@@ -548,3 +550,93 @@ class KickedOutTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PointlessSummonGuardTests(unittest.TestCase):
+    """棋盘明明满了却一直点召唤——这个死循环必须有底。
+
+    实机撞上的：队员棋盘上有一格（格 1）锁着却被读成空的，于是程序永远认为
+    还有空位，一帧接一帧地点「召唤」。点下去什么也不会发生（真的没位置），
+    棋盘状态一成不变，于是下一帧继续点。日志里全是
+    「动作『召唤按钮』结果：executed」，看起来一切正常。
+
+    根因在视觉层（格 0/1 锁着时判不准，见 `docs/待解决问题.md` 七），短期修不掉；
+    但**不该让一个识别缺陷变成无限循环**。这里的判据不依赖任何规则推算，只看
+    观测事实：召唤了几次而场上英雄数一点没涨，那这个「空位」就是假的。
+
+    停的只是召唤。强化、合成照常——真有可合成的对子仍然会合，合掉之后腾出位置，
+    英雄数一变这个计数就清零，召唤自然恢复。
+    """
+
+    def _battle(self, *, occupied, unlocked=9, merge_pair=None):
+        from wechat_helper.policy.battle_policy import BattleSnapshot
+
+        return BattleSnapshot(
+            hero_count=occupied,
+            unlocked_slots=unlocked,
+            occupied_slots=occupied,
+            merge_pair=merge_pair,
+            can_afford_summon=True,
+            can_afford_upgrade=False,
+            summon_cost=110,
+            upgrade_cost=900,
+        )
+
+    def _summon_round(self, engine, occupied, unlocked=9):
+        intent = engine.step(
+            "BATTLE", 0.95, battle=self._battle(occupied=occupied, unlocked=unlocked)
+        )
+        if intent is not None:
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return intent
+
+    def test_stops_summoning_once_it_is_clearly_going_nowhere(self):
+        engine = _engine()
+
+        actions = [self._summon_round(engine, 8) for _ in range(MAX_POINTLESS_SUMMONS + 2)]
+
+        self.assertEqual(actions[0].action, ACTION_SUMMON)
+        self.assertIsNone(actions[-1], msg=f"仍在召唤：{[getattr(a, 'action', None) for a in actions]}")
+
+    def test_it_never_pauses_the_run(self):
+        """停的只是召唤这一个动作，不是整条流程——战斗还得打下去。"""
+        engine = _engine()
+
+        for _ in range(MAX_POINTLESS_SUMMONS + 2):
+            self._summon_round(engine, 8)
+
+        self.assertEqual(engine._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
+
+    def test_a_summon_that_actually_lands_resets_the_patience(self):
+        """真的召出来了就说明位置是真的，先前那些不算白点。"""
+        engine = _engine()
+        for _ in range(MAX_POINTLESS_SUMMONS - 1):
+            self._summon_round(engine, 8)
+
+        # 用 10 格：占用 9 时仍有空位，否则"棋盘满了"本来就不该召唤，
+        # 测的就成了另一回事。
+        self._summon_round(engine, 9, unlocked=10)
+
+        self.assertEqual(self._summon_round(engine, 9, unlocked=10).action, ACTION_SUMMON)
+
+    def test_merging_still_happens_after_summoning_is_given_up(self):
+        """合成不受影响——合掉一对腾出位置，正是走出这个局面的唯一出路。"""
+        from wechat_helper.team_workflow import ACTION_MERGE
+
+        engine = _engine()
+        engine._slot_point = lambda index: (100 + index, 200)  # noqa: SLF001
+        for _ in range(MAX_POINTLESS_SUMMONS + 2):
+            self._summon_round(engine, 8)
+
+        intent = engine.step("BATTLE", 0.95, battle=self._battle(occupied=8, merge_pair=(2, 5)))
+
+        self.assertEqual(intent.action, ACTION_MERGE)
+
+    def test_a_new_battle_starts_with_full_patience(self):
+        engine = _engine()
+        for _ in range(MAX_POINTLESS_SUMMONS + 2):
+            self._summon_round(engine, 8)
+
+        engine.reset_session()
+
+        self.assertEqual(self._summon_round(engine, 8).action, ACTION_SUMMON)

@@ -180,6 +180,21 @@ MEMBER_IN_TEAM_STATES = frozenset(
     {"MEMBER_WAITING", "BATTLE", "BOSS_CHEST", "VICTORY_RESULT", "FAILURE_RESULT"}
 )
 
+#: 连续召唤多少次而场上英雄数一点没涨，就认定这个「空位」是假的、停止召唤。
+#:
+#: 实机撞上的死循环：队员棋盘上锁着的格子被读成空的（见 `docs/待解决问题.md`
+#: 「七」），于是程序永远认为还有位置，一帧接一帧地点召唤。点下去什么也不会
+#: 发生（真的没位置），棋盘状态一成不变，下一帧继续点——日志里全是
+#: 「召唤按钮 executed」，看起来一切正常。
+#:
+#: 判据刻意**不依赖任何规则推算**（那条路已经否掉过一次，见「七」），只看
+#: 观测事实：召唤了几次而英雄数没变，那个空位就是假的。停的也只是召唤这一个
+#: 动作——强化、合成照常，合掉一对腾出位置正是走出这个局面的唯一出路，英雄数
+#: 一变计数就清零，召唤自然恢复。
+#:
+#: 取 3：真实的召唤下一帧就能看到英雄数增加，连着三次没动静不可能是巧合。
+MAX_POINTLESS_SUMMONS = 3
+
 #: 一轮找队里最多拖多少次难度列表就放弃筛选。
 #:
 #: 没有这个上限就是个死循环：配置里写了一个认不出的层（例如还没有字模的第 6
@@ -255,6 +270,8 @@ class TeamSessionVariables:
     difficulty_ticked: set = field(default_factory=set)
     #: 队员路线：本轮**连续白拖**了多少次（拖了但没勾到任何新的层）。
     difficulty_scrolls: int = 0
+    #: 连续「召唤了但场上英雄数没涨」的次数。
+    pointless_summons: int = 0
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -269,6 +286,7 @@ class TeamSessionVariables:
         self.difficulty_filtered = False
         self.difficulty_ticked = set()
         self.difficulty_scrolls = 0
+        self.pointless_summons = 0
 
 
 class TeamWorkflowEngine:
@@ -347,6 +365,8 @@ class TeamWorkflowEngine:
         self._kicked_rounds = 0
         #: 队员是否正处在"已加入队伍"的那一段（等队长开局 → 战斗）。
         self._member_in_team = False
+        #: 上一帧读到的场上英雄数，用来判断召唤到底有没有落地。
+        self._last_occupied_slots: int | None = None
 
     @property
     def team_mode(self) -> TeamMode:
@@ -739,6 +759,8 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_SUMMON:
             # 每召唤 5 次随机解锁 1 格；只统计确认成功的召唤，被拒绝的不算。
             self.session.summon_count += 1
+            # 先记一笔"召唤过了"；下一帧如果英雄数涨了会被清零。
+            self.session.pointless_summons += 1
         elif intent.action == ACTION_TICK_DIFFICULTY_LAYER:
             # 记下这一层已经勾过。弹框一次只露 5 行，勾完往下拖之后先前那些行
             # 就看不见了——不记的话会以为它还没勾，拖回去再点一次，那是取消勾选。
@@ -879,10 +901,22 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_battle_snapshot_missing")
             return None
 
+        # 场上英雄数一变，先前那些「白召唤」就不算数了：位置是真的。
+        if battle.occupied_slots != self._last_occupied_slots:
+            self._last_occupied_slots = battle.occupied_slots
+            self.session.pointless_summons = 0
+
         action = choose_battle_action(battle)
         if action == "merge":
             return self._make_merge_intent(state, confidence, battle.merge_pair)
         if action == "summon":
+            if self.session.pointless_summons >= MAX_POINTLESS_SUMMONS:
+                self._log_wait_once(
+                    f"连续召唤 {self.session.pointless_summons} 次场上英雄数都没变"
+                    f"（读到 {battle.occupied_slots} 个、{battle.unlocked_slots} 格已解锁），"
+                    "判定那个空位是误读，暂停召唤；强化与合成照常"
+                )
+                return None
             return self._make_intent(ACTION_SUMMON, state, confidence)
         if action == "upgrade":
             return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
