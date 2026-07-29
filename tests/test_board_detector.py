@@ -283,7 +283,8 @@ class MirroredBoardTests(unittest.TestCase):
     朝右，身份识别得改用另一套模板。镜像格位则什么都不动。
     """
 
-    #: 使用者确认的逐格真值。
+    #: 逐格真值。前三张由使用者对着标注图确认；后两张（`队员战斗图2/3`）是
+    #: 目前**唯一**能看到格 0、1、2 解锁形态的样本，尚待使用者复核。
     _TRUTH = {
         "队员战斗页.png": (
             "locked locked locked occupied empty occupied occupied occupied "
@@ -294,6 +295,16 @@ class MirroredBoardTests(unittest.TestCase):
         ),
         "进入战斗页，机关激活动画，等待2秒即可.png": (
             "locked locked locked locked empty empty empty empty empty empty empty locked"
+        ),
+        # 12 格全解锁——终于有了格 0、1、2 站着人的样子。
+        "../测试/队员战斗图2.png": (
+            "occupied occupied occupied occupied empty occupied empty occupied "
+            "occupied occupied occupied occupied"
+        ),
+        # 同一局更早：格 0 还锁着，格 1、10 空。
+        "../测试/队员战斗图3.png": (
+            "locked empty occupied occupied occupied occupied occupied occupied "
+            "occupied occupied empty occupied"
         ),
     }
 
@@ -337,10 +348,14 @@ class MirroredBoardTests(unittest.TestCase):
     def test_the_two_known_bad_cells_are_still_bad(self):
         """把已知的坑钉住，免得哪天"顺手修好了"却没人发现可以放开限制。
 
-        格 0 在镜像后正好压在蓝色机关塔上，纹理 0.143~0.145，而真正站人的格子
-        是 0.129~0.168——**区间重叠**，没有哪个阈值分得开。格 1 的台座分
-        0.269~0.305，而真空格是 0.282~0.762，同样重叠。三张截图里这两格全都
-        锁着，右侧它们解锁之后长什么样，目前一个样本都没有。
+        五张实机截图 60 格上，判错的只有这两格，而且**只在它们锁着的时候**：
+
+        - 格 0 在镜像位置上正好压着蓝色机关塔，纹理 0.143~0.145，而真正站人的
+          格子是 0.129~0.201——**区间重叠**，没有哪个阈值分得开；
+        - 格 1 锁着时台座分 0.269~0.305，而真空格最低 0.282，同样重叠。
+
+        `队员战斗图2/3` 补上了格 0、1、2 解锁之后的样子，两张全对（12/12），
+        说明**解锁之后判得准**，判不准的是"锁着"这一档。
         """
         detector = BoardDetector.build()
         wrong = set()
@@ -355,6 +370,31 @@ class MirroredBoardTests(unittest.TestCase):
             set(self._UNCALIBRATED),
             msg="右侧判错的格位变了——要么修好了可以缩小 _UNCALIBRATED，要么退化了",
         )
+
+    def test_the_only_mistake_is_calling_a_locked_cell_unlocked(self):
+        """错的方向只有一个，而这个方向恰好是安全的那个。
+
+        把锁着的格子读成已解锁，会让「已解锁格数」偏大，于是「棋盘坐满」更难
+        成立、**僵局强制合成更不容易被触发**——僵局是唯一一条会让所有合成限制
+        统统让路的规则，宁可它少触发。
+
+        反过来（把解锁的读成锁着）才是危险方向：那正是当初误合出两个 4 星安妮
+        的那条路径。这条测试就是防止哪天改动把错误方向翻过来。
+        """
+        detector = BoardDetector.build()
+
+        for name in self._TRUTH:
+            got = detector.detect(self._frame(name), mirrored=True).slots
+            want = self._expected(name)
+            for index in range(12):
+                if got[index] is want[index]:
+                    continue
+                with self.subTest(截图=name, 格位=index):
+                    self.assertIs(
+                        want[index],
+                        SlotState.LOCKED,
+                        msg="出现了「把已解锁的格子读成锁着」——这是危险方向",
+                    )
 
     def test_the_left_side_reading_is_untouched(self):
         """默认仍读左侧：队长路线一个字都不该受影响。"""
