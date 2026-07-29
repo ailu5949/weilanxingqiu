@@ -85,3 +85,29 @@ def layers_still_to_tick(
 def all_layers_ticked(configured: tuple[str, ...], checked: frozenset[str]) -> bool:
     """配置要的层是否都已勾上。"""
     return not layers_still_to_tick(configured, checked)
+
+
+#: 难度列表刚点开时，**第一可见行**是这一层。
+#:
+#: 实机截图 `初始进入的难度选择.png`：一屏 5 行，自上而下是彩虹1~5层。而另一张
+#: 已勾选的截图里第一可见行是「第10层」，其下依次是第11、第12、彩虹1、彩虹2层
+#: ——两张拼起来说明整个列表自上而下难度递增，且**第10~12层在彩虹段上方**。
+#: 因此首次点开要选普通层，得**往回拖**（视野向上）。
+FIRST_VISIBLE_LAYER_ON_OPEN = "彩虹1层"
+
+
+def difficulty_filter_applies(picker_present: bool, configured: tuple[str, ...]) -> bool:
+    """这一局要不要去动难度筛选。
+
+    **有的账号根本没有「选择难度」这个控件**——关卡打得少时招募频道里不显示它
+    （实机截图 `无难度选择的账号招募频道截图.png`）。使用者的原话：「这个时候
+    选择的难度就可以不用管了，不然还要匹配对话框中的难度层数太麻烦，有队就进
+    就行了」。
+
+    所以控件不在时**整段跳过**，直接去抢队伍——而不是暂停等人来看。这与队长
+    路线「拿不准就暂停」的取舍不同：这里「拿不准」的是一个**筛选条件**，跳过它
+    最坏是进到别的层的队伍；而暂停的代价是整条路线在这类账号上完全不可用。
+
+    配置了却没有控件，也照样跳过：控件不存在时那份配置无处可用，不是错误。
+    """
+    return picker_present and bool(configured)

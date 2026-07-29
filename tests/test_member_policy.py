@@ -103,5 +103,40 @@ class DifficultyTickTests(unittest.TestCase):
         self.assertFalse(all_layers_ticked(("第10层", "第11层"), frozenset({"第10层"})))
 
 
+
+class OptionalDifficultyPickerTests(unittest.TestCase):
+    """没有「选择难度」控件的账号要**整段跳过**，不能卡住。
+
+    关卡打得少的账号，招募频道里根本不显示难度筛选（实机截图
+    `无难度选择的账号招募频道截图.png`）。使用者的原话：「这个时候选择的难度就
+    可以不用管了，不然还要匹配对话框中的难度层数太麻烦，有队就进就行了」。
+
+    这与队长路线「拿不准就暂停」的取舍**刻意不同**：这里拿不准的只是一个筛选
+    条件，跳过它最坏是进到别的层的队伍；而暂停的代价是整条队员路线在这类账号上
+    完全不可用。
+    """
+
+    def test_skips_when_the_picker_is_absent(self):
+        from wechat_helper.policy.member_policy import difficulty_filter_applies
+
+        self.assertFalse(difficulty_filter_applies(False, ("第10层", "第11层")))
+
+    def test_applies_when_the_picker_is_there_and_layers_are_configured(self):
+        from wechat_helper.policy.member_policy import difficulty_filter_applies
+
+        self.assertTrue(difficulty_filter_applies(True, ("第10层",)))
+
+    def test_nothing_configured_means_nothing_to_do(self):
+        from wechat_helper.policy.member_policy import difficulty_filter_applies
+
+        self.assertFalse(difficulty_filter_applies(True, ()))
+
+    def test_the_first_visible_row_on_open_is_recorded(self):
+        """首次点开停在彩虹1层，普通层在它**上方**——滚动方向全靠这条。"""
+        from wechat_helper.policy.member_policy import FIRST_VISIBLE_LAYER_ON_OPEN
+
+        self.assertEqual(FIRST_VISIBLE_LAYER_ON_OPEN, "彩虹1层")
+
+
 if __name__ == "__main__":
     unittest.main()
