@@ -72,7 +72,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Callable
 import logging
 import time
@@ -86,6 +86,12 @@ from wechat_helper.policy.team_policy import (
     ChallengeDecision,
     TeamLobbySnapshot,
     decide_challenge,
+)
+from wechat_helper.policy.member_policy import (
+    RecruitSnapshot,
+    difficulty_filter_applies,
+    layers_still_to_tick,
+    next_layer_to_tick,
 )
 from wechat_helper.runtime import RuntimeController
 
@@ -141,6 +147,28 @@ ACTION_SUMMON = "召唤按钮"
 #: 注意它只是**打开面板**，选哪张卡由 :meth:`TeamWorkflowEngine._decide_upgrade`
 #: 在下一个页面状态里决定。
 ACTION_OPEN_UPGRADE = "强化按钮"
+
+#: 合作模式待机页点击右侧聊天图标，打开聊天窗——**队员路线**的入口。
+#: 队长在同一页点的是「开始挑战」，两条路线从这里分岔。
+ACTION_OPEN_CHAT = "聊天入口"
+#: 聊天窗停在别的频道时，点左侧「招募」页签切过去。
+ACTION_SWITCH_TO_RECRUIT_TAB = "招募页签"
+#: 招募频道底部的「选择难度」控件，点开难度筛选弹框。
+#: **这个控件不一定存在**：关卡打得少的账号页面上没有它，此时整段跳过。
+ACTION_OPEN_DIFFICULTY_PICKER = "选择难度控件"
+#: 勾选难度弹框里的某一层。坐标随拖动而变，由意图自带（`CLICK_AT`）。
+ACTION_TICK_DIFFICULTY_LAYER = "难度层勾选"
+#: 目标层不在当前视野里时拖动难度列表。
+#:
+#: 方向是**往回拖**（内容下移、视野上移）：实机截图证实首次点开时第一可见行
+#: 是「彩虹1层」，而第10~12层在它上方。这个方向记反了的表现是"一直勾不到"。
+ACTION_SCROLL_DIFFICULTY_LIST = "难度列表拖动"
+#: 勾完之后点弹框外的空白处关掉它，否则弹框会挡住下面的「加入」按钮。
+ACTION_CLOSE_DIFFICULTY_PICKER = "难度弹框外空白处"
+#: 点击招募列表里最底部那个「加入」按钮。
+#:
+#: 坐标由意图自带：列表动态刷新、最新的在最下面，按钮位置每帧都可能不同。
+ACTION_JOIN_TEAM = "加入按钮"
 
 #: 需要三选一选卡的页面状态 → 该面板上**有没有刷新按钮**。
 #:
@@ -198,6 +226,11 @@ class TeamSessionVariables:
     slot_unlocked: bool = False
     upgrade_refresh_used: bool = False
     board_snapshot: object | None = None
+    #: 队员路线：本轮找队的难度筛选是否已经做完（做完才去抢队伍）。
+    difficulty_filtered: bool = False
+    #: 队员路线：本轮已经勾上的难度层。弹框一次只露 5 行，勾完往下拖之后
+    #: 先前那些行就看不见了，只看当前画面判断不出"是不是都勾完了"。
+    difficulty_ticked: set = field(default_factory=set)
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -209,6 +242,8 @@ class TeamSessionVariables:
         self.slot_unlocked = False
         self.upgrade_refresh_used = False
         self.board_snapshot = None
+        self.difficulty_filtered = False
+        self.difficulty_ticked = set()
 
 
 class TeamWorkflowEngine:
@@ -245,6 +280,7 @@ class TeamWorkflowEngine:
         slot_point: Callable[[int], tuple[int, int] | None] | None = None,
         daily_progress=None,
         unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
+        difficulty_layers: tuple[str, ...] = (),
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -258,6 +294,8 @@ class TeamWorkflowEngine:
         # 但合成拖动的目标又必须是具体坐标，因此用回调把这件事交出去。
         self._slot_point = slot_point
         self._unknown_grace_seconds = unknown_grace_seconds
+        #: 队员路线要在招募频道勾上的难度层，来自「角色配置 → 队员 → 难度层数」。
+        self._difficulty_layers = tuple(difficulty_layers)
 
         self.session = TeamSessionVariables()
         #: 当日局数计数器（`daily_progress.DailyProgress` 或等价对象）。
@@ -326,6 +364,7 @@ class TeamWorkflowEngine:
         lobby: TeamLobbySnapshot | None = None,
         cards: list[SkillChoice] | None = None,
         battle: BattleSnapshot | None = None,
+        recruit: RecruitSnapshot | None = None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -365,7 +404,7 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_low_confidence")
             return None
 
-        return self._decide(state, confidence, lobby, cards, battle)
+        return self._decide(state, confidence, lobby, cards, battle, recruit)
 
     def _handle_unknown_state(self) -> None:
         """未知页面：宽限期内静静等待，超时才暂停。
@@ -396,8 +435,11 @@ class TeamWorkflowEngine:
         lobby: TeamLobbySnapshot | None = None,
         cards: list[SkillChoice] | None = None,
         battle: BattleSnapshot | None = None,
+        recruit: RecruitSnapshot | None = None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
+        if self._team_mode is TeamMode.MEMBER_JOIN:
+            return self._decide_member_join(state, confidence, cards, battle, recruit)
         return self._decide_captain_recruit(state, confidence, lobby, cards, battle)
 
     def _decide_captain_recruit(
@@ -436,6 +478,140 @@ class TeamWorkflowEngine:
         if state == "FAILURE_RESULT":
             return self._decide_failure()
         return None
+
+    def _decide_member_join(
+        self,
+        state: str,
+        confidence: float,
+        cards: list[SkillChoice] | None,
+        battle: BattleSnapshot | None,
+        recruit: RecruitSnapshot | None,
+    ) -> ActionIntent | None:
+        """`TeamMode.MEMBER_JOIN`：去招募频道抢别人已经开好的队。
+
+        前半段（首页/主城）与队长路线一样，合作模式待机页开始分岔：队长在那里
+        点「开始挑战」自己开队，队员要去聊天窗找队。战斗之后的三段（战斗、
+        宝箱、结算）两条路线完全一致，直接复用。
+        """
+        if state == "HOME":
+            return self._make_intent(ACTION_RETURN_TO_TERRITORY, state, confidence)
+        if state == "MAIN_CITY":
+            return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
+        if state == "COOP_IDLE":
+            return self._make_intent(ACTION_OPEN_CHAT, state, confidence)
+        if state == "CHAT_OTHER_CHANNEL":
+            return self._make_intent(ACTION_SWITCH_TO_RECRUIT_TAB, state, confidence)
+        if state == "RECRUIT_CHANNEL":
+            return self._decide_recruit_channel(state, confidence, recruit)
+        if state == "RECRUIT_DIFFICULTY_PICKER":
+            return self._decide_difficulty_picker(state, confidence, recruit)
+        if state == "MEMBER_WAITING":
+            self._log_wait_once("已加入队伍，等队长点挑战——这一页不点任何东西")
+            return None
+        if state == "TEAM_READY":
+            # 队员理论上到不了这里（那是队长视角的页面）。真到了也不能点挑战：
+            # 开局是队长的事，队员点那个位置只会点到「等待队长进入挑战」。
+            self._log_wait_once("队员路线撞见队长视角的组队页，不发起挑战")
+            return None
+        if state == "BATTLE":
+            return self._decide_battle(state, confidence, battle)
+        if state == "BOSS_CHEST":
+            return self._decide_boss_chest(state, confidence)
+        if state in UPGRADE_STATES:
+            return self._decide_upgrade(
+                state, confidence, cards, can_refresh=UPGRADE_STATES[state]
+            )
+        if state == "VICTORY_RESULT":
+            return self._decide_victory(state, confidence)
+        if state == "FAILURE_RESULT":
+            return self._decide_failure()
+        return None
+
+    def _decide_recruit_channel(
+        self, state: str, confidence: float, recruit: RecruitSnapshot | None
+    ) -> ActionIntent | None:
+        """招募频道：先把难度筛出来，然后抢最底部那个「加入」。
+
+        **读不出来不暂停。** 这与队长路线「拿不准就暂停」刻意相反：招募列表
+        动态刷新、很多人抢，点空、列表空、按钮刚好滚出视野都是常态，暂停会让
+        整条路线每隔几秒就要人工按一次 F8。这一页也没有任何"点错了会出事"的
+        东西——最坏是这一帧什么都没做。
+        """
+        if recruit is None:
+            self._log_wait_once("招募频道这一帧没读出内容，等下一帧")
+            return None
+
+        if (
+            not self.session.difficulty_filtered
+            and difficulty_filter_applies(recruit.picker_present, self._difficulty_layers)
+        ):
+            return self._make_intent(ACTION_OPEN_DIFFICULTY_PICKER, state, confidence)
+
+        if recruit.join_point is None:
+            self._log_wait_once("这一帧没有可点的「加入」，等新队伍刷出来")
+            return None
+
+        return replace(
+            self._make_intent(ACTION_JOIN_TEAM, state, confidence),
+            kind=ActionKind.CLICK_AT,
+            point=recruit.join_point,
+        )
+
+    def _decide_difficulty_picker(
+        self, state: str, confidence: float, recruit: RecruitSnapshot | None
+    ) -> ActionIntent | None:
+        """难度弹框：勾还没勾的 → 看不见就拖 → 都勾完了就关掉。
+
+        这里**读不出来要暂停**，与招募频道相反：弹框是自己点开的页面，读不出
+        说明识别出了问题，而在一个看不懂的弹框上乱点是有代价的（可能取消掉
+        已经勾上的层，也可能点到别处）。
+        """
+        if recruit is None:
+            self._controller.pause("pause_difficulty_snapshot_missing")
+            logger.info("难度弹框认不出内容，已暂停——不在看不懂的弹框上点击")
+            return None
+
+        ticked = frozenset(self.session.difficulty_ticked)
+        row = next_layer_to_tick(self._difficulty_layers, recruit.visible_layers, ticked)
+        if row is not None:
+            if row.point is None:
+                self._log_wait_once(f"「{row.name}」认出来了但没定位到坐标，等下一帧")
+                return None
+            return replace(
+                self._make_intent(ACTION_TICK_DIFFICULTY_LAYER, state, confidence),
+                kind=ActionKind.CLICK_AT,
+                point=row.point,
+                reason=f"勾选「{row.name}」",
+            )
+
+        seen = ticked | {row.name for row in recruit.visible_layers if row.ticked}
+        remaining = layers_still_to_tick(self._difficulty_layers, frozenset(seen))
+        if remaining:
+            if recruit.scroll_from is None or recruit.scroll_to is None:
+                self._log_wait_once(
+                    f"还差 {'、'.join(remaining)}，但没量出拖动坐标，这一帧不拖"
+                )
+                return None
+            return replace(
+                self._make_intent(ACTION_SCROLL_DIFFICULTY_LIST, state, confidence),
+                kind=ActionKind.DRAG,
+                drag_from=recruit.scroll_from,
+                drag_to=recruit.scroll_to,
+                reason=f"还差 {'、'.join(remaining)}，不在视野里，往回拖",
+            )
+
+        return self._make_intent(ACTION_CLOSE_DIFFICULTY_PICKER, state, confidence)
+
+    def _log_wait_once(self, reason: str) -> None:
+        """记录"这一帧为什么不动作"，同一原因不重复刷屏。
+
+        不动作的时候比动作时更需要解释自己——否则日志里只有一片空白，看的人
+        无从判断是"在正常等待"还是"卡住了"。
+        """
+        if reason == self._last_wait_reason:
+            return
+        self._last_wait_reason = reason
+        logger.info(reason)
 
     def _decide_failure(self) -> ActionIntent | None:
         """战斗失败：**暂停，什么都不点**。
@@ -478,6 +654,16 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_SUMMON:
             # 每召唤 5 次随机解锁 1 格；只统计确认成功的召唤，被拒绝的不算。
             self.session.summon_count += 1
+        elif intent.action == ACTION_TICK_DIFFICULTY_LAYER:
+            # 记下这一层已经勾过。弹框一次只露 5 行，勾完往下拖之后先前那些行
+            # 就看不见了——不记的话会以为它还没勾，拖回去再点一次，那是取消勾选。
+            layer = intent.reason.removeprefix("勾选「").removesuffix("」")
+            if layer:
+                self.session.difficulty_ticked.add(layer)
+        elif intent.action == ACTION_CLOSE_DIFFICULTY_PICKER:
+            # 关掉弹框才算这一轮筛完。提前置位的话，关弹框那一下要是被门控拒了，
+            # 弹框会一直挡着下面的「加入」按钮，而程序以为已经在抢队了。
+            self.session.difficulty_filtered = True
 
     def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
         """邀请弹窗：发布招募 → 一键邀请 → **关掉弹窗**。

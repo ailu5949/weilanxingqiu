@@ -67,6 +67,17 @@ class ActionKind(Enum):
     """动作意图的类型：点击 / 拖动 / 等待。"""
 
     CLICK = "click"
+    #: 坐标由意图自己携带的点击。
+    #:
+    #: `CLICK` 的坐标一律从 `click_points` 查表，好处是坐标只有一处来源；但
+    #: 有些目标**没有固定位置**可登记——招募频道里最底部那个「加入」按钮随
+    #: 列表滚动上下移动，难度弹框里某一层的复选框位置随拖动而变。这类目标
+    #: 只能由视觉层现场定位、把坐标放进意图里。
+    #:
+    #: 安全性不因此放松：禁止清单（`请离按钮` 等）的检查在动作类型之前进行，
+    #: 对所有类型一视同仁；跳过的只有"必须事先登记坐标"这一条——那条对自带
+    #: 坐标的动作本来就无从谈起。
+    CLICK_AT = "click_at"
     DRAG = "drag"
     WAIT = "wait"
 
@@ -149,6 +160,8 @@ class ActionIntent:
     reason: str = ""
     drag_from: tuple[int, int] | None = None
     drag_to: tuple[int, int] | None = None
+    #: `ActionKind.CLICK_AT` 的目标坐标（客户区像素）。其余类型不使用。
+    point: tuple[int, int] | None = None
     wait_seconds: float = 0.0
 
 
@@ -369,7 +382,9 @@ class ActionExecutor:
         # 拖动的真实合成实现要到 Task 8 才接入（`drag=None`）——在此之前一律
         # 视同 dry_run，只记录日志，不冒充"已执行"。
         drag_not_yet_implemented = intent.kind is ActionKind.DRAG and self._drag is None
-        if intent.kind in (ActionKind.CLICK, ActionKind.DRAG) and (self._dry_run or drag_not_yet_implemented):
+        if intent.kind in (ActionKind.CLICK, ActionKind.CLICK_AT, ActionKind.DRAG) and (
+            self._dry_run or drag_not_yet_implemented
+        ):
             detail = (
                 "拖动尚未接入真实合成实现，仅记录日志"
                 if drag_not_yet_implemented and not self._dry_run
@@ -440,6 +455,10 @@ class ActionExecutor:
         if intent.kind is ActionKind.CLICK:
             point = self._click_points[intent.action]  # 门控阶段已确认存在
             self._click(hwnd, point[0], point[1])
+        elif intent.kind is ActionKind.CLICK_AT:
+            if intent.point is None:
+                raise ValueError(f"点击动作「{intent.action}」缺少坐标")
+            self._click(hwnd, intent.point[0], intent.point[1])
         elif intent.kind is ActionKind.DRAG:
             if intent.drag_from is None or intent.drag_to is None:
                 raise ValueError(f"拖动动作「{intent.action}」缺少起止坐标")

@@ -76,6 +76,12 @@ class TeamMode(Enum):
     #: 自己当队长，招募野区队友。
     CAPTAIN_RECRUIT = "captain_recruit"
 
+    #: 当队员，去招募频道抢别人已经开好的队。
+    #:
+    #: 与队长路线消耗的资源不同：队长花自己的挑战票，队员花的是队长的
+    #: （加入队伍后那一页明写着「本次合作券由队长提供」）。
+    MEMBER_JOIN = "member_join"
+
 
 @dataclass(frozen=True)
 class RuntimeConfig:

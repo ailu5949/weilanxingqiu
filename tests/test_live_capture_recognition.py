@@ -378,3 +378,220 @@ class ChestCloseClickTests(unittest.TestCase):
 
         overlaps = x < bx + bw and bx < x + w and y < by + bh and by < y + h
         self.assertFalse(overlaps, msg="关宝箱的点击区压在宝箱本身上")
+
+
+#: 队员路线的实机截图。同一页面多张不同采集，才谈得上验证。
+MEMBER_SHOTS = "用户游戏截图/组队当队员"
+
+RECRUIT_CHANNEL_FRAMES = (
+    f"{MEMBER_SHOTS}/聊天窗_招募频道.png",
+    f"{MEMBER_SHOTS}/招募频道_过滤后的其他人员发起的组队.png",
+    f"{MEMBER_SHOTS}/招募频道_点击加入提示错误【该队伍已经满员】.png",
+    f"{MEMBER_SHOTS}/招募频道_点击弹框外空白处，关闭选择难度.png",
+    # 另一个账号、另一个客户区尺寸（482×899），且**没有难度筛选控件**。
+    f"{MEMBER_SHOTS}/无难度选择的账号招募频道截图.png",
+    f"{MEMBER_SHOTS}/无难度选择的账号招募频道截图_2.png",
+)
+
+DIFFICULTY_PICKER_FRAMES = (
+    f"{MEMBER_SHOTS}/初始进入的难度选择.png",
+    f"{MEMBER_SHOTS}/招募频道_选择难度_勾选上已经配置的难度层数.png",
+    f"{MEMBER_SHOTS}/招募频道_根据配置的层数，往下拖动到对应层数位置.png",
+)
+
+
+class MemberRouteRecognitionTests(unittest.TestCase):
+    """队员路线的页面识别。"""
+
+    def test_the_member_waiting_page_is_not_mistaken_for_a_full_captain_team(self):
+        """**这条是回归测试，暴露的是一个早就存在的坑。**
+
+        队员加入别人的队之后，页面右下角同样有「方案」图标，中间偏右同样有一个
+        黄框双字按钮（队员是「退队」，队长是「请离」）。拿 TEAM_READY 原本那两个
+        锚点去打分，队员的等待页得到 请离=0.854、方案=0.982——**两个全过线**。
+
+        TEAM_READY 只要求命中 2 个，于是队员等队长开局的页面会被判成「队伍已满，
+        可以点挑战了」，接着去点挑战按钮的位置、并按一局战斗计入每日局数。
+
+        分开的依据是**挑战按钮本身**：队长页是「挑战」，队员页那个位置是
+        「等待队长进入挑战」，得分只有 0.232。
+        """
+        for path in (f"{MEMBER_SHOTS}/加入队伍后.png",):
+            with self.subTest(截图=path):
+                tracker = WorkflowStateTracker.build()
+
+                self.assertNotEqual(_confirm(tracker, _load(path)), "TEAM_READY")
+
+    def test_team_ready_alone_already_rejects_the_member_page(self):
+        """把 TEAM_READY 单独拎出来判——不靠 MEMBER_WAITING 命中更多锚点来赢。
+
+        上面那条「不能认成 TEAM_READY」其实证明不了 TEAM_READY 自己收紧了：
+        分类器先比命中数，MEMBER_WAITING 有 3 个锚点全中，本来就压得住。可一旦
+        某次实机采集里 MEMBER_WAITING 只中了 2 个，两边就打平，而打平的后果是
+        去点挑战按钮的位置、并按一局计入每日局数。
+
+        真正的闸门是 TEAM_READY 自己要求三个锚点全中。这条测试把别的状态全部
+        移开，直接检验那道闸。
+        """
+        from wechat_helper.config import load_runtime_config
+        from wechat_helper.page_signatures import (
+            AnchorPageClassifier,
+            build_anchor_matcher,
+            load_page_signatures,
+        )
+
+        # 必须按**运行时**的门槛加载。`load_page_signatures()` 不传参时用的是
+        # 模块默认的 0.88，而实机跑的是 config/runtime.json 里的 0.60——拿 0.88
+        # 去测，「请离」0.854 会自己落榜，这条测试就会因为一个跟被测逻辑无关的
+        # 原因通过。（写这条时正是这样：把闸门拆掉它照样绿。）
+        signatures = load_page_signatures(
+            default_min_confidence=load_runtime_config().min_state_confidence
+        )
+        only_ready = {"TEAM_READY": signatures["TEAM_READY"]}
+        classifier = AnchorPageClassifier(only_ready, build_anchor_matcher(only_ready))
+
+        frame = _load(f"{MEMBER_SHOTS}/加入队伍后.png")
+
+        self.assertEqual(classifier.classify(frame).state, "UNKNOWN")
+
+    def test_the_captain_side_still_recognises_a_full_team(self):
+        """收紧 TEAM_READY 不能把队长路线一起收死——用**另一次独立采集**验。"""
+        tracker = WorkflowStateTracker.build()
+
+        self.assertEqual(_confirm(tracker, _load("用户游戏截图/匹配到队友.png")), "TEAM_READY")
+
+    def test_the_lobby_without_a_teammate_is_still_not_ready(self):
+        """人还没来就点挑战，等于一个人开团。"""
+        for path in ("用户游戏截图/等待邀请界面.png", "用户游戏截图/Windows图3_组队大厅.png"):
+            with self.subTest(截图=path):
+                tracker = WorkflowStateTracker.build()
+
+                self.assertNotEqual(_confirm(tracker, _load(path)), "TEAM_READY")
+
+    def test_the_member_waiting_page_has_its_own_state(self):
+        tracker = WorkflowStateTracker.build()
+
+        self.assertEqual(
+            _confirm(tracker, _load(f"{MEMBER_SHOTS}/加入队伍后.png")), "MEMBER_WAITING"
+        )
+
+    def test_the_recruit_channel_is_recognised_across_accounts(self):
+        """六张里有两张来自另一个账号、另一个客户区尺寸，且没有难度筛选控件。"""
+        for path in RECRUIT_CHANNEL_FRAMES:
+            with self.subTest(截图=path):
+                tracker = WorkflowStateTracker.build()
+
+                self.assertEqual(_confirm(tracker, _load(path)), "RECRUIT_CHANNEL")
+
+    def test_another_chat_channel_is_not_the_recruit_channel(self):
+        """认错了就会在公会频道里干等着「加入」按钮出现。"""
+        tracker = WorkflowStateTracker.build()
+
+        self.assertEqual(
+            _confirm(tracker, _load(f"{MEMBER_SHOTS}/聊天窗_公会频道.png")), "CHAT_OTHER_CHANNEL"
+        )
+
+    def test_the_open_difficulty_picker_wins_over_the_channel_underneath(self):
+        """弹框是画在招募频道**之上**的浮层：标题、侧栏、底部控件全都还露着。
+
+        因此两个状态的锚点会同时命中，靠「命中锚点数更多者优先」分胜负——
+        弹框状态要求命中 4 个，而招募频道最多只有 3 个锚点。认不出弹框的后果
+        是：以为还没点开，于是反复点「选择难度」，一开一关永远勾不上。
+        """
+        for path in DIFFICULTY_PICKER_FRAMES:
+            with self.subTest(截图=path):
+                tracker = WorkflowStateTracker.build()
+
+                self.assertEqual(_confirm(tracker, _load(path)), "RECRUIT_DIFFICULTY_PICKER")
+
+    def test_the_closed_picker_falls_back_to_the_plain_channel(self):
+        """关掉弹框后必须退回招募频道，否则会一直以为弹框还开着。"""
+        tracker = WorkflowStateTracker.build()
+        path = f"{MEMBER_SHOTS}/招募频道_点击弹框外空白处，关闭选择难度.png"
+
+        self.assertEqual(_confirm(tracker, _load(path)), "RECRUIT_CHANNEL")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class DifficultyPickerCloseClickTests(unittest.TestCase):
+    """关难度弹框那一下点在哪。
+
+    「点击弹出框的空白部分」听着随便，实际这一页上到处是能点坏事的东西：左边
+    是频道页签（点了就切走），中间是别人的队伍卡片和「加入」按钮（点了就进了
+    别人的队，而且很可能不是配置要的层），底部是「选择难度」控件本身（点了等于
+    又开一次，一开一关永远抢不了队）。
+    """
+
+    _MIN_STABILITY = 0.85
+
+    @staticmethod
+    def _region(name):
+        import json
+
+        with open("config/regions.json", encoding="utf-8") as handle:
+            return json.load(handle)[name]
+
+    @staticmethod
+    def _overlaps(a, b):
+        ax, ay, aw, ah = a
+        bx, by, bw, bh = b
+        return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+    def test_the_click_area_is_outside_the_dialog(self):
+        """点在弹框里就是在勾层，不是在关它。"""
+        self.assertFalse(
+            self._overlaps(self._region("难度弹框外空白处"), self._region("难度弹框区域"))
+        )
+
+    def test_the_click_area_does_not_reopen_the_picker(self):
+        self.assertFalse(
+            self._overlaps(self._region("难度弹框外空白处"), self._region("选择难度控件"))
+        )
+
+    def test_the_click_area_is_not_on_the_channel_tabs(self):
+        """点到左侧页签会切走频道，整条找队流程从头再来。"""
+        self.assertFalse(
+            self._overlaps(self._region("难度弹框外空白处"), self._region("招募页签"))
+        )
+
+    def test_the_click_area_is_blank_on_every_capture(self):
+        """「空白处」得真的空白——七张实机采集里这一块必须都是纯色底。
+
+        这里不拿相似度当证据：一块纯色贴到另一块纯色上，归一化互相关本来就
+        接近 1，等于什么也没验。直接量**这一块自己在每张图里的标准差**才说明
+        问题——为 0 就是纯色，说明既没有队伍卡片也没有按钮飘到这里。
+        """
+        import numpy as np
+
+        from wechat_helper.vision import Region
+
+        x, y, w, h = self._region("难度弹框外空白处")
+        captures = (
+            f"{MEMBER_SHOTS}/初始进入的难度选择.png",
+            f"{MEMBER_SHOTS}/招募频道_选择难度_勾选上已经配置的难度层数.png",
+            f"{MEMBER_SHOTS}/招募频道_根据配置的层数，往下拖动到对应层数位置.png",
+            f"{MEMBER_SHOTS}/聊天窗_招募频道.png",
+            f"{MEMBER_SHOTS}/招募频道_过滤后的其他人员发起的组队.png",
+            f"{MEMBER_SHOTS}/招募频道_点击加入提示错误【该队伍已经满员】.png",
+            # 另一个账号、另一个客户区尺寸，且右侧还飘着「合作邀请（1）」浮标。
+            f"{MEMBER_SHOTS}/无难度选择的账号招募频道截图_2.png",
+        )
+
+        for path in captures:
+            with self.subTest(截图=path):
+                frame = _load(path)
+                left, top, right, bottom = Region(x, y, w, h).to_pixels(
+                    frame.width, frame.height
+                )
+                patch = np.asarray(frame.crop((left, top, right, bottom)).convert("L"), dtype=float)
+
+                self.assertLess(
+                    float(patch.std()), 3.0, msg="关难度弹框的点击区里有东西，不是空白处"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -111,3 +111,59 @@ def difficulty_filter_applies(picker_present: bool, configured: tuple[str, ...])
     配置了却没有控件，也照样跳过：控件不存在时那份配置无处可用，不是错误。
     """
     return picker_present and bool(configured)
+
+
+@dataclass(frozen=True)
+class DifficultyRow:
+    """难度弹框里**当前可见**的一行。
+
+    带坐标是因为这一行的位置随拖动而变，没有固定点可以事先登记——与棋盘格位
+    同类。名字取自行内文字「合作模式-第10层」的后半截，前缀恒定不参与识别。
+    """
+
+    name: str
+    ticked: bool
+    point: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class RecruitSnapshot:
+    """招募频道这一帧的可操作内容，由视觉层产出。
+
+    `picker_present` 单独成一项而不是"`选择难度`区域认没认出来"的副产品：
+    关卡打得少的账号根本没有这个控件，那不是识别失败，是页面本来就没有。
+    """
+
+    #: 底部有没有「选择难度」控件。没有就整段跳过难度筛选。
+    picker_present: bool
+    #: 最底部那个可点的「加入」按钮坐标；这一帧没有就是 ``None``（常态）。
+    join_point: tuple[int, int] | None = None
+    #: 难度弹框当前可见的行。弹框没开时为空。
+    visible_layers: tuple[DifficultyRow, ...] = ()
+    #: 拖动难度列表的起止坐标。目标层不在视野里时用它把列表拖回去。
+    #:
+    #: 由视觉层给而不是engine自己算：engine 不该知道任何像素几何，而弹框的
+    #: 位置和行高本来就是视觉层量出来的，同一处来源不会各算各的。
+    scroll_from: tuple[int, int] | None = None
+    scroll_to: tuple[int, int] | None = None
+
+
+def next_layer_to_tick(
+    configured: tuple[str, ...], visible: tuple[DifficultyRow, ...], ticked: frozenset[str]
+) -> DifficultyRow | None:
+    """可见行里第一个「配置要、但还没勾上」的层，按**配置顺序**挑。
+
+    `ticked` 是本轮已经勾过的层——弹框一次只露 5 行，勾完往下拖之后先前那些
+    行就看不见了，只看当前画面无法判断"是不是都勾完了"。
+
+    已经勾上的绝不再点：在这个控件上再点一次是**取消勾选**，比没勾还糟——
+    看起来像已经处理过了，实际把它撤了。
+    """
+    already = set(ticked) | {row.name for row in visible if row.ticked}
+    for layer in configured:
+        if layer in already:
+            continue
+        for row in visible:
+            if row.name == layer:
+                return row
+    return None

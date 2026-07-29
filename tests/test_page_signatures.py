@@ -49,6 +49,12 @@ _EXPECTED_STATE_FILES = (
     ("FAILURE_RESULT", "战斗失败.png"),
     # 首页：关掉任何子页面都会回到这里，是误操作后的兜底恢复起点。
     ("HOME", "windows图10_游戏主页面.png"),
+    # 以下四个是队员路线。MEMBER_WAITING 与 TEAM_READY 版式极像（同位置的
+    # 「退队」/「请离」、同一个「方案」图标），分开靠的是挑战按钮那一块。
+    ("MEMBER_WAITING", "组队当队员/加入队伍后.png"),
+    ("RECRUIT_CHANNEL", "组队当队员/聊天窗_招募频道.png"),
+    ("RECRUIT_DIFFICULTY_PICKER", "组队当队员/初始进入的难度选择.png"),
+    ("CHAT_OTHER_CHANNEL", "组队当队员/聊天窗_公会频道.png"),
 )
 
 
