@@ -433,7 +433,25 @@ class TeamWorkflowEngine:
             )
         if state == "VICTORY_RESULT":
             return self._decide_victory(state, confidence)
-        # 其余状态（失败结算等）交由后续任务处理。
+        if state == "FAILURE_RESULT":
+            return self._decide_failure()
+        return None
+
+    def _decide_failure(self) -> ActionIntent | None:
+        """战斗失败：**暂停，什么都不点**。
+
+        失败页与胜利页版式几乎一样，底部同是「双倍奖励」+「返回」。在这里点
+        「返回」会回到大厅、重置本局、开下一局——也就是**自动消耗下一张挑战
+        票**，正是 CLAUDE.md 明确禁止的那件事（「失败默认暂停，不自动消耗下
+        一张挑战票」）。要不要再来一局是使用者的决定，不是程序的。
+
+        也**不记入每日局数**：那个额度是给打完的局用的，输掉的不该占。
+        """
+        self._controller.pause("pause_battle_failed")
+        logger.info(
+            "战斗失败，已暂停。挑战票不会被自动消耗，确认后按 F8 继续；"
+            "本局不计入每日局数"
+        )
         return None
 
     def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:

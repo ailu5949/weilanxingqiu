@@ -44,6 +44,9 @@ _EXPECTED_STATE_FILES = (
     ("UPGRADE_BONUS_SELECTION", "测试/满星额外技能_安妮.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
+    # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），
+    # 必须单独成状态，否则会被判成胜利并点「返回」开下一局。
+    ("FAILURE_RESULT", "战斗失败.png"),
     # 首页：关掉任何子页面都会回到这里，是误操作后的兜底恢复起点。
     ("HOME", "windows图10_游戏主页面.png"),
 )

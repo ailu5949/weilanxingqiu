@@ -1104,3 +1104,53 @@ class DailyBattleLimitTests(unittest.TestCase):
         intent = engine.step("TEAM_READY", confidence=0.95, lobby=self._lobby())
 
         self.assertIsNotNone(intent)
+
+
+class BattleFailureTests(unittest.TestCase):
+    """战斗失败必须**暂停**，绝不自动开下一局。
+
+    CLAUDE.md 的规则原文：「失败默认暂停，不自动消耗下一张挑战票」。此前这条
+    规则**根本没有实现**——引擎里压根没有失败分支，而失败页在识别层又被判成
+    `VICTORY_RESULT`（版式几乎一样，底部同是「双倍奖励」+「返回」），于是走的
+    是胜利那条路：点「返回」→ 重置本局 → 记一局 → 开下一局。
+
+    三条性质都得守住，缺一条这规则就是空的：不产生任何意图（尤其不点「返回」）、
+    暂停并说明原因、**不计入每日局数**（输了不该占掉当天的额度）。
+    """
+
+    @staticmethod
+    def _engine(progress=None):
+        engine, controller, _clock = _build_engine()
+        if progress is not None:
+            engine.daily_progress = progress
+        return engine, controller
+
+    def test_failure_produces_no_intent_at_all(self):
+        engine, _controller = self._engine()
+
+        self.assertIsNone(
+            engine.step("FAILURE_RESULT", confidence=0.95),
+            msg="失败页上点「返回」就会开下一局，等于自动消耗下一张挑战票",
+        )
+
+    def test_failure_pauses_and_says_why(self):
+        engine, controller = self._engine()
+
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
+            engine.step("FAILURE_RESULT", confidence=0.95)
+
+        self.assertEqual(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_battle_failed")
+        self.assertTrue(
+            any("失败" in line for line in captured.output),
+            msg=f"暂停必须说明原因，实际：{captured.output}",
+        )
+
+    def test_a_lost_battle_does_not_use_up_a_daily_slot(self):
+        progress = _FakeDailyProgress()
+        engine, _controller = self._engine(progress)
+
+        engine.step("FAILURE_RESULT", confidence=0.95)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertEqual(progress.recorded, 0, msg="输了不该占掉当天的额度")

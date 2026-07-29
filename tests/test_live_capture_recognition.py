@@ -215,6 +215,48 @@ class BonusUpgradePageTests(unittest.TestCase):
                 self.assertEqual(_confirm(tracker, _load(path)), "UPGRADE_SELECTION")
 
 
+class FailureResultTests(unittest.TestCase):
+    """战斗失败页**绝不能**被当成胜利结算——那会直接消耗掉下一张挑战票。
+
+    失败页与胜利页的版式几乎一样：同样的皇冠、同样的奖励格、底部同样是
+    「双倍奖励」+「返回」两个按钮，只有横幅上的四个字不同。而 `VICTORY_RESULT`
+    原本的三个锚点里，**有两个在失败页上一模一样**：
+
+        战斗胜利横幅 0.841（差 0.039 没够着阈值）  双倍奖励按钮 0.985  返回按钮 0.996
+
+    三选二，于是失败页被判成 `VICTORY_RESULT`，置信度 **0.990**。后果是点「返回」
+    → `reset_session` → 计入每日局数 → 开下一局，把「失败默认暂停、不自动消耗
+    下一张挑战票」这条规则整条绕过去。使用者一直没输过，所以从没发作。
+
+    这与「队友卡片」是同一类问题：**有些锚点对这个区分毫无区分力**，调阈值救
+    不回来。修法不是把阈值往上抬，而是让那个真正有区分力的锚点**必须命中**
+    （两个状态都要求三个锚点全中），并给失败页单独立一个状态。
+    """
+
+    def test_the_failure_page_is_not_taken_for_a_victory(self):
+        tracker = WorkflowStateTracker.build()
+
+        self.assertNotEqual(_confirm(tracker, _load(FAILURE_FRAME)), "VICTORY_RESULT")
+
+    def test_the_failure_page_is_recognised(self):
+        tracker = WorkflowStateTracker.build()
+
+        self.assertEqual(_confirm(tracker, _load(FAILURE_FRAME)), "FAILURE_RESULT")
+
+    def test_the_victory_page_still_wins(self):
+        tracker = WorkflowStateTracker.build()
+
+        self.assertEqual(_confirm(tracker, _load(VICTORY_FRAME)), "VICTORY_RESULT")
+
+    def test_the_victory_page_is_not_taken_for_a_failure(self):
+        tracker = WorkflowStateTracker.build()
+
+        self.assertNotEqual(_confirm(tracker, _load(VICTORY_FRAME)), "FAILURE_RESULT")
+
+
+VICTORY_FRAME = "用户游戏截图/Windows图9_胜利结算.png"
+FAILURE_FRAME = "用户游戏截图/战斗失败.png"
+
 #: 宝箱奖励页的两种文案。评价词随开箱结果变化，颜色也跟着变。
 BOSS_CHEST_FRAMES = (
     "用户游戏截图/Windows图8_宝箱奖励.png",           # 蓝色「幸运！」
