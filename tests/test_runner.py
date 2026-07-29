@@ -1322,3 +1322,111 @@ class ClientSizeCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MergeLogVolumeTests(unittest.TestCase):
+    """合成日志必须压得住量——它占了实机日志的 89%。
+
+    实测一局 827 行日志里有 **737 行是合成决策**，其余（页面状态、动作意图与
+    结果）加起来才 90 行。所以"精简日志"要精简的就是这里，别处省不出东西。
+
+    原来的去重键是**整条消息**，而消息里带着逐格英雄星级——星级未知率约 12.5%，
+    某一格从「3星」变成「?星」整条就不同了，于是每帧都算新内容、照记不误。
+    改成只用**决策结果**（合了哪一对／为什么不合／挡下了谁）做键。
+
+    但只跟上一条比还不够：局面会在两三种结论之间**来回抖**（实测「没有可合的
+    一对」上榜 67 次），相邻去重挡不住交替。因此记住最近若干条，窗口内出现过
+    就跳过。实测 737 → 53 行。
+
+    **真正发生的合成永远不省。** 它是唯一会改变棋盘构成的动作，也是事后复盘
+    配置对不对的唯一凭据；为了省几行把它压掉，等于把这套日志最有用的部分删了。
+    """
+
+    def _runner(self, **overrides):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            **overrides,
+        )
+
+    @staticmethod
+    def _decision(reason, pair=None, rejected=()):
+        from wechat_helper.policy.battle_policy import MergeDecision
+
+        return MergeDecision(pair=pair, reason=reason, rejected=rejected)
+
+    def _emit(self, runner, decisions, slots=None):
+        slots = slots if slots is not None else [("雪姬", 1)]
+        with self.assertLogs("wechat_helper.runner", level="INFO") as captured:
+            logging.getLogger("wechat_helper.runner").info("（占位，保证至少一条）")
+            for index, decision in enumerate(decisions):
+                # 每帧的逐格局面都略有不同——正是实机上让去重失效的那种抖动。
+                jitter = slots + ([("暴风", None)] if index % 2 else [("暴风", 2)])
+                runner._log_merge_decision(jitter, decision, 7, 9)  # noqa: SLF001
+        return [line for line in captured.output if "合成决策" in line]
+
+    def test_the_same_verdict_is_logged_once_even_as_the_board_jitters(self):
+        runner = self._runner()
+        same = [self._decision("没有可合的一对")] * 20
+
+        logged = self._emit(runner, same)
+
+        self.assertEqual(len(logged), 1, msg=f"同一个结论刷了 {len(logged)} 行")
+
+    def test_two_verdicts_alternating_do_not_ping_pong(self):
+        """局面在两种结论之间来回抖时，不能交替刷屏——只跟上一条比是挡不住的。"""
+        runner = self._runner()
+        a = self._decision("没有可合的一对")
+        b = self._decision("没有可合的一对", rejected=("暴风3星被挡（最高星级=3）",))
+
+        logged = self._emit(runner, [a, b] * 15)
+
+        self.assertEqual(len(logged), 2, msg=f"来回抖动刷了 {len(logged)} 行")
+
+    def test_a_genuinely_new_verdict_is_logged_immediately(self):
+        """压的是重复，不是把日志关掉：新情况必须当场出现。"""
+        runner = self._runner()
+        decisions = [self._decision("没有可合的一对")] * 5
+        decisions.append(self._decision("场上英雄数下限=5，当前只有 3 个"))
+
+        logged = self._emit(runner, decisions)
+
+        self.assertEqual(len(logged), 2)
+        self.assertIn("场上英雄数下限", logged[-1])
+
+    def test_an_actual_merge_is_never_suppressed(self):
+        """真发生的合成一条都不能省——它是复盘配置对不对的唯一凭据。"""
+        runner = self._runner()
+        merge = self._decision("合 雪姬1星（同星级里最低，先合低星）", pair=(0, 1))
+
+        logged = self._emit(runner, [merge] * 6)
+
+        self.assertEqual(len(logged), 6, msg=f"合成被压掉了：只剩 {len(logged)} 行")
+
+    def test_an_old_verdict_can_be_logged_again_later(self):
+        """窗口滑过去之后允许再记一次，否则跑久了日志会彻底静默。"""
+        from wechat_helper.runner import MERGE_LOG_WINDOW
+
+        runner = self._runner()
+        first = self._decision("没有可合的一对")
+        others = [self._decision(f"情况{index}") for index in range(MERGE_LOG_WINDOW + 1)]
+
+        logged = self._emit(runner, [first] + others + [first])
+
+        self.assertIn("没有可合的一对", logged[-1])

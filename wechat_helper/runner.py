@@ -26,6 +26,7 @@
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 import logging
@@ -62,6 +63,13 @@ UPGRADE_STATES = frozenset(_UPGRADE_STATES)
 
 #: 需要识别棋盘格位与银币/费用的页面状态。
 BATTLE_STATE = "BATTLE"
+
+#: 合成日志的去重窗口：最近这么多条结论之内出现过，就不再重复记。
+#:
+#: 取 8 是拿实机日志量出来的——一局 737 条合成决策里其实只有 35 种不同结论，
+#: 8 足以覆盖它们来回抖动的周期（737 → 53 行），又不至于大到把真正的变化也
+#: 压掉（窗口滑过去之后同一条允许再记，否则跑久了日志会彻底静默）。
+MERGE_LOG_WINDOW = 8
 
 #: 这些页面一出现就说明已经不在战斗里，本局的棋盘记忆该清零了。
 #:
@@ -141,7 +149,10 @@ class AutomationRunner:
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
-        self._last_merge_log: str | None = None
+        #: 最近记过的若干条合成结论。**不是只跟上一条比**：局面会在两三种结论
+        #: 之间来回抖（实测「没有可合的一对」在相邻去重后仍上榜 67 次），相邻
+        #: 去重挡不住交替出现。
+        self._merge_log_window: deque[str] = deque(maxlen=MERGE_LOG_WINDOW)
         #: 本局的棋盘记忆：已解锁格数的单调下界，以及僵局的连续帧确认。
         #: 都是**每局**状态，离开战斗时清零（见 `OUT_OF_BATTLE_STATES`）。
         self._unlock_floor = BoardUnlockFloor()
@@ -379,6 +390,9 @@ class AutomationRunner:
             # 整局失效——棋盘真锁死时就再也没人打破它。
             self._unlock_floor.reset()
             self._forced_confirmer.reset()
+            # 去重窗口也清空：新的一局第一次出现的结论应当照常记下来，
+            # 而不是因为上一局记过就被吞掉。
+            self._merge_log_window.clear()
 
         lobby = self._detector.detect(frame) if state in self._lobby_states else None
         if lobby is not None:
@@ -482,8 +496,14 @@ class AutomationRunner:
         强制合成）。合成是唯一会**改变棋盘构成**的动作，理由不写出来，配置就
         没法验证。
 
-        同一局面每帧都记会把日志淹掉，因此相同内容只记一次；局面一变就会重新
-        输出，不会漏掉真正的变化。
+        **去重键只用「决策结果」，不含逐格局面。** 原先拿整条消息去重，而消息
+        里带着逐格英雄星级——星级未知率约 12.5%，某一格从「3星」变成「?星」
+        整条就不同了，于是每帧都算新内容。实测一局 827 行日志里 **737 行是合成
+        决策**，其余全部加起来才 90 行；要精简日志，能省的就在这里。
+
+        **真正发生的合成永远不省。** 它是唯一会改变棋盘构成的动作，也是事后
+        复盘配置对不对的唯一凭据；为了省几行把它压掉，等于把这套日志最有用的
+        部分删了。被压掉的只有「这一帧什么也没做」那类。
         """
         board_text = "、".join(
             f"{hero}{star}星" if star is not None else f"{hero}?星"
@@ -495,9 +515,11 @@ class AutomationRunner:
         )
         if decision.rejected:
             message += "｜被挡下：" + "；".join(decision.rejected)
-        if message == self._last_merge_log:
-            return
-        self._last_merge_log = message
+        if decision.pair is None:
+            key = f"{decision.reason}｜{decision.rejected}"
+            if key in self._merge_log_window:
+                return
+            self._merge_log_window.append(key)
         logger.info(message)
 
     def _board_slots(self, frame: Image.Image, board) -> list[tuple[str, int | None] | None]:
