@@ -246,10 +246,15 @@ class LoadRuntimeConfigTests(unittest.TestCase):
                 load_runtime_config(bad_path)
             self.assertIn("0.0～1.0", str(ctx.exception))
 
-    def test_team_mode_defaults_to_captain_recruit_in_shipped_config(self):
+    def test_the_shipped_config_resolves_to_a_supported_route(self):
+        """**不钉具体是哪条路线**——那一项使用者随时会改，钉住等于每次切换角色
+
+        都要顺手改测试，改着改着就没人在乎它红不红了。这里只保证它解析得出一个
+        受支持的取值。
+        """
         config = load_runtime_config()
 
-        self.assertIs(config.team_mode, TeamMode.CAPTAIN_RECRUIT)
+        self.assertIn(config.team_mode, tuple(TeamMode))
 
     def test_the_route_is_not_configured_in_the_system_file(self):
         """组队路线改由「当队长/当队员」两个开关决定，系统参数里不再保留。

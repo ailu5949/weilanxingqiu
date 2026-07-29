@@ -346,10 +346,23 @@ class BattleResultRecordingConfigTests(unittest.TestCase):
     堆东西，与「截图默认只留内存，仅异常/超时/调试时才落盘」是同一个考虑。
     """
 
-    def test_the_switch_is_off_by_default_in_the_shipped_file(self):
+    def test_the_switch_defaults_to_off_when_a_fresh_config_is_written(self):
+        """**不钉配置文件里当前的值**——那一项使用者随时会开关。
+
+        真正要保证的是「默认关」这件事写在文件的说明里，以及解析层认得 false。
+        钉住实际取值的话，使用者开一次记录就得顺手改一次测试。
+        """
         _system, user = _payloads()
 
-        self.assertFalse(user["记录战斗结果"])
+        self.assertTrue(
+            any("默认关闭" in line for line in user["说明"]),
+            msg="「记录战斗结果」默认关闭这件事得写在说明里",
+        )
+
+        payload = _valid_user_payload()
+        payload["记录战斗结果"] = False
+
+        self.assertFalse(_load_user(payload).record_battle_results)
 
     def test_turning_it_on_hands_the_runner_a_directory(self):
         payload = _valid_user_payload()

@@ -227,6 +227,10 @@ class AutomationRunner:
             ACTION_RETURN_TO_TERRITORY,
             ACTION_START_BATTLE,
             ACTION_START_CHALLENGE,
+            ACTION_OPEN_CHAT,
+            ACTION_SWITCH_TO_RECRUIT_TAB,
+            ACTION_OPEN_DIFFICULTY_PICKER,
+            ACTION_CLOSE_DIFFICULTY_PICKER,
         )
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.hero_detector import HeroDetector
@@ -254,6 +258,14 @@ class AutomationRunner:
             ACTION_SUMMON,
             ACTION_OPEN_UPGRADE,
             *ACTION_UPGRADE_CARDS,
+            # 队员路线。这份清单是手工维护的，漏一个的表现是实机上每帧
+            # `rejected_unregistered_action` 刷屏——
+            # `tests/test_captain_recruit_flow.py::EveryFixedPointActionIsRegisteredTests`
+            # 会从 `ACTION_*` 常量反查过来，忘了登记就在那里红。
+            ACTION_OPEN_CHAT,
+            ACTION_SWITCH_TO_RECRUIT_TAB,
+            ACTION_OPEN_DIFFICULTY_PICKER,
+            ACTION_CLOSE_DIFFICULTY_PICKER,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 

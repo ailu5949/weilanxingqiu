@@ -191,3 +191,87 @@ class TeamReadyToChallengeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
+    """引擎能产生的**每一个固定坐标动作**都必须登记过坐标。
+
+    这条测试的由来：队员路线实机第一次跑，在合作待机页产生「聊天入口」意图，
+    然后每一帧都被拒——`rejected_unregistered_action`。区域早就配进
+    `config/regions.json` 了，漏的是 `runner.build` 里那份**手工维护的可点击
+    动作清单**。四个新动作（聊天入口、招募页签、选择难度控件、难度弹框外空白处）
+    一个都没加进去。
+
+    所以这里不再逐个列举，而是**把清单反过来查**：从 `team_workflow` 里所有
+    `ACTION_*` 常量出发，凡是走固定坐标的，都必须能在点击点表里找到。将来再加
+    动作，忘了登记就会在这里红，而不是在实机上刷一屏警告。
+    """
+
+    #: 坐标由意图自带、不查表的动作，不参与本条校验。
+    _CARRIES_ITS_OWN_POINT = frozenset(
+        {
+            "合成拖动",  # 棋盘格位随决策变化
+            "加入按钮",  # 招募列表在滚，位置每帧不同
+            "难度层勾选",  # 弹框里的行随拖动而变
+            "难度列表拖动",  # 拖动手势，起止点由视觉层量出
+        }
+    )
+
+    @staticmethod
+    def _declared_actions() -> dict[str, str]:
+        """`team_workflow` 里所有 `ACTION_*` 常量 → 动作名。"""
+        import wechat_helper.team_workflow as workflow
+
+        actions: dict[str, str] = {}
+        for name in dir(workflow):
+            if not name.startswith("ACTION_"):
+                continue
+            value = getattr(workflow, name)
+            if isinstance(value, str):
+                actions[name] = value
+            elif isinstance(value, tuple):  # 三张强化卡片
+                for index, item in enumerate(value):
+                    actions[f"{name}[{index}]"] = item
+        return actions
+
+    def test_every_fixed_point_action_has_a_click_point(self):
+        from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
+        from wechat_helper.runner import AutomationRunner
+        from wechat_helper.runtime import RuntimeController
+
+        controller = RuntimeController()
+        controller.start()
+        runner = AutomationRunner.build(controller)
+        points = runner._executor._click_points  # noqa: SLF001
+
+        missing = {
+            constant: action
+            for constant, action in self._declared_actions().items()
+            if action not in self._CARRIES_ITS_OWN_POINT
+            and action not in FORBIDDEN_CLICK_ACTIONS
+            and action not in points
+        }
+
+        self.assertEqual(
+            missing,
+            {},
+            msg="这些动作引擎会产生，但没有登记坐标，实机上会每帧被拒："
+            f"{sorted(missing.values())}",
+        )
+
+    def test_every_fixed_point_action_has_a_region(self):
+        """漏在 `regions.json` 里的话，上一条会在装配时就 KeyError 而不是断言失败。"""
+        from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
+        from wechat_helper.config import load_regions_config
+
+        regions = load_regions_config()
+
+        missing = sorted(
+            action
+            for action in self._declared_actions().values()
+            if action not in self._CARRIES_ITS_OWN_POINT
+            and action not in FORBIDDEN_CLICK_ACTIONS
+            and action not in regions
+        )
+
+        self.assertEqual(missing, [])
