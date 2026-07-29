@@ -204,15 +204,42 @@ class BoardDetector:
         )
         return cls(edge_templates=templates, **thresholds)
 
-    def slot_region(self, index: int) -> Region:
-        """第 `index` 个候选格位的相对区域（行优先，0 起）。"""
-        return _slot_region(index)
+    def slot_region(self, index: int, *, mirrored: bool = False) -> Region:
+        """第 `index` 个候选格位的相对区域（行优先，0 起）。
 
-    def detect(self, frame: Image.Image) -> BoardSnapshot:
-        """判定 12 个候选格位的状态。"""
+        `mirrored=True` 返回**水平镜像**后的位置：当队员时自己的棋盘在右侧，
+        与队长那一侧完全镜像。
+
+        镜像的是**格位**而不是画面。两种做法在几何上等价（实测逐张命中数完全
+        相同），但镜像画面会把英雄的朝向一起翻过来——实机截图里队员自己棋盘上
+        的英雄同样朝左，翻完就成了朝右，身份识别得改用另一套模板，还得保证每个
+        英雄每个星级两个朝向的模板都齐。镜像格位则什么都不动。
+        """
+        region = _slot_region(index)
+        if not mirrored:
+            return region
+        return Region(
+            x=1.0 - region.x - region.width,
+            y=region.y,
+            width=region.width,
+            height=region.height,
+        )
+
+    def detect(self, frame: Image.Image, *, mirrored: bool = False) -> BoardSnapshot:
+        """判定 12 个候选格位的状态。`mirrored=True` 读右侧（队员自己的棋盘）。
+
+        **右侧的格 0 与格 1 目前判不准**，见
+        `tests/test_board_detector.py::MirroredBoardTests`：格 0 在镜像位置上
+        正好压着蓝色机关塔，纹理 0.143~0.145，而真正站人的格子是 0.129~0.168，
+        **区间重叠**；格 1 的台座分 0.269~0.305，真空格是 0.282~0.762，同样重叠。
+        两者都不是调阈值能解决的。手上三张队员战斗截图里这两格全都锁着，右侧
+        它们解锁之后长什么样，目前一个样本都没有——因此调用方在拿到镜像读数时
+        **不能把「已解锁格数」当准数用**（尤其不能据此判棋盘僵局）。
+        """
         gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
         states = tuple(
-            self._classify(gray, _slot_region(index)) for index in range(len(CANDIDATE_SLOTS))
+            self._classify(gray, self.slot_region(index, mirrored=mirrored))
+            for index in range(len(CANDIDATE_SLOTS))
         )
         return BoardSnapshot(slots=states)
 

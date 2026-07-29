@@ -266,3 +266,102 @@ class SlotUnlockRuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MirroredBoardTests(unittest.TestCase):
+    """队员坐在右侧，棋盘与队长完全镜像。
+
+    真值由使用者对着逐格编号的标注图给出（`用户游戏截图/测试/队员棋盘标注_*.png`）：
+
+    - `队员战斗页.png`：未解锁 0、1、2、11；空 4、8；其余站人
+      （3=2星安妮、5=1星安妮、6=2星安妮、7=1星暴风、9=1星雪姬、10=1星河掌柜，
+      **全部朝左**）；
+    - 两张波次 1 的：未解锁 0、1、2、3、11；空 4~10。
+
+    **镜像的是格位，不是画面。** 两种做法在几何上等价（实测命中数逐张相同），
+    但镜像画面会把英雄的朝向一起翻过来——使用者确认这些英雄都朝左，翻完就成了
+    朝右，身份识别得改用另一套模板。镜像格位则什么都不动。
+    """
+
+    #: 使用者确认的逐格真值。
+    _TRUTH = {
+        "队员战斗页.png": (
+            "locked locked locked occupied empty occupied occupied occupied "
+            "empty occupied occupied locked"
+        ),
+        "进入战斗页，当前用户作为队员在右侧格子，跟左侧完全镜像.png": (
+            "locked locked locked locked empty empty empty empty empty empty empty locked"
+        ),
+        "进入战斗页，机关激活动画，等待2秒即可.png": (
+            "locked locked locked locked empty empty empty empty empty empty empty locked"
+        ),
+    }
+
+    #: 右侧目前判不准的格位，见 `test_the_two_known_bad_cells_are_still_bad`。
+    _UNCALIBRATED = (0, 1)
+
+    @staticmethod
+    def _frame(name):
+        with Image.open("用户游戏截图/组队当队员/" + name) as source:
+            return source.convert("RGB")
+
+    def _expected(self, name):
+        return [SlotState(word) for word in self._TRUTH[name].split()]
+
+    def test_the_mirrored_slot_region_is_the_left_one_reflected(self):
+        detector = BoardDetector.build()
+
+        for index in range(12):
+            with self.subTest(格位=index):
+                left = detector.slot_region(index)
+                right = detector.slot_region(index, mirrored=True)
+
+                self.assertAlmostEqual(right.x, 1.0 - left.x - left.width, places=6)
+                self.assertEqual((right.y, right.width, right.height),
+                                 (left.y, left.width, left.height))
+
+    def test_reads_the_member_board_apart_from_the_uncalibrated_cells(self):
+        detector = BoardDetector.build()
+
+        for name in self._TRUTH:
+            with self.subTest(截图=name):
+                got = detector.detect(self._frame(name), mirrored=True).slots
+                want = self._expected(name)
+
+                for index in range(12):
+                    if index in self._UNCALIBRATED:
+                        continue
+                    with self.subTest(格位=index):
+                        self.assertIs(got[index], want[index])
+
+    def test_the_two_known_bad_cells_are_still_bad(self):
+        """把已知的坑钉住，免得哪天"顺手修好了"却没人发现可以放开限制。
+
+        格 0 在镜像后正好压在蓝色机关塔上，纹理 0.143~0.145，而真正站人的格子
+        是 0.129~0.168——**区间重叠**，没有哪个阈值分得开。格 1 的台座分
+        0.269~0.305，而真空格是 0.282~0.762，同样重叠。三张截图里这两格全都
+        锁着，右侧它们解锁之后长什么样，目前一个样本都没有。
+        """
+        detector = BoardDetector.build()
+        wrong = set()
+
+        for name in self._TRUTH:
+            got = detector.detect(self._frame(name), mirrored=True).slots
+            want = self._expected(name)
+            wrong |= {i for i in range(12) if got[i] is not want[i]}
+
+        self.assertEqual(
+            wrong,
+            set(self._UNCALIBRATED),
+            msg="右侧判错的格位变了——要么修好了可以缩小 _UNCALIBRATED，要么退化了",
+        )
+
+    def test_the_left_side_reading_is_untouched(self):
+        """默认仍读左侧：队长路线一个字都不该受影响。"""
+        detector = BoardDetector.build()
+        frame = self._frame("队员战斗页.png")
+
+        self.assertNotEqual(
+            list(detector.detect(frame).slots),
+            list(detector.detect(frame, mirrored=True).slots),
+        )
