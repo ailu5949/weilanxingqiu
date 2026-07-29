@@ -11,10 +11,10 @@
   "cache_dir": "cache",
   "save_error_screenshots": true,
   "max_error_screenshots": 100,
-  "team_mode": "captain_recruit",
   "chest_retry_seconds": 2.0,
   "action_cooldown_seconds": 0.5,
   "normalize_window_size": false,
   "unknown_grace_seconds": 20.0,
-  "每日局数文件": "cache/每日局数.json"
+  "每日局数文件": "cache/每日局数.json",
+  "battle_result_dir": "战斗记录"
 }

@@ -251,29 +251,14 @@ class LoadRuntimeConfigTests(unittest.TestCase):
 
         self.assertIs(config.team_mode, TeamMode.CAPTAIN_RECRUIT)
 
-    def test_unknown_team_mode_raises_config_error_listing_supported_values(self):
-        """组队路线是单选参数：填了未支持的值必须启动即失败，不能悄悄跑成别的路线。"""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            bad_path = Path(tmp_dir) / "runtime.json"
-            payload = dict(_VALID_RUNTIME_PAYLOAD, team_mode="join_public")
-            bad_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    def test_the_route_is_not_configured_in_the_system_file(self):
+        """组队路线改由「当队长/当队员」两个开关决定，系统参数里不再保留。
 
-            with self.assertRaises(ConfigError) as ctx:
-                load_runtime_config(bad_path)
-
-            message = str(ctx.exception)
-            self.assertIn("team_mode", message)
-            self.assertIn(TeamMode.CAPTAIN_RECRUIT.value, message)
-
-    def test_missing_team_mode_raises_config_error(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            bad_path = Path(tmp_dir) / "runtime.json"
-            payload = {k: v for k, v in _VALID_RUNTIME_PAYLOAD.items() if k != "team_mode"}
-            bad_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-
-            with self.assertRaises(ConfigError) as ctx:
-                load_runtime_config(bad_path)
-            self.assertIn("team_mode", str(ctx.exception))
+        原先 `team_mode` 只在这份文件里，而两个开关在用户设置里另存两个字段，
+        中间没有连线——把「当队员」打开跑的仍是队长路线，且毫无提示。两处都能
+        配就一定会有说不清以哪边为准的那天，所以这一项整个搬走而不是两边同步。
+        """
+        self.assertNotIn("team_mode", _VALID_RUNTIME_PAYLOAD)
 
     def test_identical_hotkeys_raise_config_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -641,7 +626,7 @@ class MergeRulesConfigTests(unittest.TestCase):
         import copy
 
         user = copy.deepcopy(_VALID_USER_PAYLOAD)
-        section = user["角色配置"]["队长"]["英雄合成规则"]
+        section = user["合作模式"]["队长"]["英雄合成规则"]
         section.update(overrides)
         return _load_payload(_VALID_RUNTIME_PAYLOAD.copy(), user).merge_rules
 
@@ -665,10 +650,10 @@ class MergeRulesConfigTests(unittest.TestCase):
 
         data = json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
 
-        self.assertTrue(data["角色配置"]["说明"], msg="角色配置本身也要有说明")
+        self.assertTrue(data["合作模式"]["说明"], msg="合作模式这一节本身也要有说明")
         for role in ("队长", "队员"):
             with self.subTest(角色=role):
-                self.assertTrue(data["角色配置"][role]["英雄合成规则"]["说明"])
+                self.assertTrue(data["合作模式"][role]["英雄合成规则"]["说明"])
 
     def test_reads_every_field_of_a_hero(self):
         rules = self._rules(

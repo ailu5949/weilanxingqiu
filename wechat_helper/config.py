@@ -182,6 +182,10 @@ class RuntimeConfig:
     #: 互相覆盖、每局一次的重写会不断改动一个本该稳定的文件。因此上限在这里
     #: （人写、程序只读），进度另存 `每日局数文件`（只有程序写）。
     daily_battle_limit: int
+    #: 开启后每局打完把结算页存一张；关闭则完全不写盘。
+    record_battle_results: bool
+    #: 战斗结果留档目录（系统参数：要改的是**记不记**，不是存到哪儿）。
+    battle_result_dir: Path
     #: 当日局数的存放位置，相对项目根目录。跨天自动清零。
     daily_progress_file: Path
 
@@ -221,7 +225,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "cache_dir",
     "save_error_screenshots",
     "max_error_screenshots",
-    "team_mode",
+    "battle_result_dir",
     "chest_retry_seconds",
     "action_cooldown_seconds",
     "normalize_window_size",
@@ -234,13 +238,12 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
 _USER_CONFIG_REQUIRED_KEYS = (
     "演练模式",
     "每天最多局数",
+    "记录战斗结果",
     "领取双倍奖励",
     "等待队友超时秒数",
     "点击后等待毫秒",
     "启动时切到前台",
-    "当队长",
-    "当队员",
-    "角色配置",
+    "合作模式",
 )
 
 #: 支持的角色。两者定位不同——队长偏辅助、队员偏输出，因此各带一套设置。
@@ -262,7 +265,7 @@ _DIFFICULTY_LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 def _parse_difficulty_layers(value: object, role: str) -> tuple[str, ...]:
     """解析并校验「难度层数」。写错了要当场报错——否则只会表现为「一直找不到
     队伍」，那是最难查的一类症状。"""
-    where = f"用户设置的「角色配置 → {role} → 难度层数」"
+    where = f"用户设置的「合作模式 → {role} → 难度层数」"
     if not isinstance(value, list) or not value:
         raise ConfigError(f"{where}必须是非空列表，例如 [\"第10层\", \"彩虹1层\"]")
     seen: list[str] = []
@@ -415,29 +418,29 @@ class RoleSettings:
 
 
 def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
-    """解析「角色配置」一节，两个角色都必须写全。"""
+    """解析「合作模式」下的两个角色小节，两个都必须写全。"""
     if not isinstance(value, dict):
-        raise ConfigError("用户设置中的「角色配置」必须是对象")
+        raise ConfigError("用户设置中的「合作模式」必须是对象")
     missing = [name for name in ROLE_NAMES if name not in value]
     if missing:
-        raise ConfigError(f"用户设置的「角色配置」缺少：{'、'.join(missing)}")
+        raise ConfigError(f"用户设置的「合作模式」缺少角色小节：{'、'.join(missing)}")
 
     roles: dict[str, RoleSettings] = {}
     root = _project_root()
     for name in ROLE_NAMES:
         section = value[name]
         if not isinstance(section, dict):
-            raise ConfigError(f"用户设置的「角色配置 → {name}」必须是对象")
+            raise ConfigError(f"用户设置的「合作模式 → {name}」必须是对象")
         for field_name in _ROLE_REQUIRED_FIELDS[name]:
             if field_name not in section:
-                raise ConfigError(f"用户设置的「角色配置 → {name}」缺少「{field_name}」")
+                raise ConfigError(f"用户设置的「合作模式 → {name}」缺少「{field_name}」")
         skill_file = section["技能优先级文件"]
         if not isinstance(skill_file, str) or not skill_file.strip():
-            raise ConfigError(f"用户设置的「角色配置 → {name} → 技能优先级文件」必须是非空路径")
+            raise ConfigError(f"用户设置的「合作模式 → {name} → 技能优先级文件」必须是非空路径")
         resolved = root / skill_file
         if not resolved.is_file():
             raise ConfigError(
-                f"用户设置的「角色配置 → {name} → 技能优先级文件」指向的文件不存在：{resolved}"
+                f"用户设置的「合作模式 → {name} → 技能优先级文件」指向的文件不存在：{resolved}"
             )
         roles[name] = RoleSettings(
             name=name,
@@ -466,19 +469,39 @@ def _parse_user_config(path: Path) -> dict:
     if missing:
         raise ConfigError(f"用户设置缺少必填项：{'、'.join(missing)}（文件：{path}）")
 
-    for name in ("演练模式", "领取双倍奖励", "启动时切到前台", "当队长", "当队员"):
+    for name in ("演练模式", "领取双倍奖励", "启动时切到前台"):
         if not isinstance(data[name], bool):
             raise ConfigError(f"用户设置中的「{name}」必须是 true 或 false")
 
-    if not data["当队长"] and not data["当队员"]:
+    coop = data["合作模式"]
+    if not isinstance(coop, dict):
+        raise ConfigError("用户设置中的「合作模式」必须是对象")
+    for name in ("启用", "当队长", "当队员"):
+        if name not in coop:
+            raise ConfigError(f"用户设置的「合作模式」缺少「{name}」")
+        if not isinstance(coop[name], bool):
+            raise ConfigError(f"用户设置的「合作模式 → {name}」必须是 true 或 false")
+    if not coop["启用"]:
+        # 目前只有合作模式这一块。将来别的活动各占一节，届时这里改成
+        # 「所有活动都没启用才报错」。
         raise ConfigError(
-            "用户设置中的「当队长」「当队员」不能都是 false——那等于什么都不做。"
-            "至少打开一个"
+            "用户设置的「合作模式 → 启用」是 false，而目前只实现了合作模式这一项，"
+            "关掉它等于什么都不做"
+        )
+
+    if not coop["当队长"] and not coop["当队员"]:
+        raise ConfigError(
+            "用户设置的「合作模式 → 当队长」「合作模式 → 当队员」不能都是 false"
+            "——那等于什么都不做。至少打开一个"
         )
 
     limit = data["每天最多局数"]
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
         raise ConfigError("用户设置中的「每天最多局数」必须是非负整数（0 表示不限制）")
+
+    record_results = data["记录战斗结果"]
+    if not isinstance(record_results, bool):
+        raise ConfigError("用户设置中的「记录战斗结果」必须是 true 或 false")
 
     timeout = data["等待队友超时秒数"]
     if not _is_number(timeout) or float(timeout) <= 0:
@@ -499,14 +522,15 @@ def _parse_user_config(path: Path) -> dict:
     return {
         "dry_run": data["演练模式"],
         "daily_battle_limit": limit,
+        "record_battle_results": record_results,
         "claim_double_reward": data["领取双倍奖励"],
         "invite_timeout_seconds": float(timeout),
         "post_action_delay_min_ms": delay["最短"],
         "post_action_delay_max_ms": delay["最长"],
         "focus_game_window": data["启动时切到前台"],
-        "play_as_captain": data["当队长"],
-        "play_as_member": data["当队员"],
-        "roles": _parse_roles(data["角色配置"], path),
+        "play_as_captain": coop["当队长"],
+        "play_as_member": coop["当队员"],
+        "roles": _parse_roles(coop, path),
     }
 
 
@@ -598,14 +622,11 @@ def load_runtime_config(
             raise ConfigError(f"运行时配置中的 {field_name} 必须是正数（秒）")
         seconds_fields[field_name] = float(value)
 
-    supported_modes = [mode.value for mode in TeamMode]
-    try:
-        team_mode = TeamMode(data["team_mode"])
-    except ValueError as exc:
-        raise ConfigError(
-            f"运行时配置中的 team_mode 取值不受支持：{data['team_mode']!r}，"
-            f"目前支持：{'、'.join(supported_modes)}"
-        ) from exc
+    # 路线由「当队长/当队员」两个开关决定，而不是系统参数里再配一份：路线属于
+    # 「日常要改的」那一类，两处都能配就一定会有说不清以哪边为准的那天。
+    team_mode = _resolve_team_mode(
+        play_as_captain=user["play_as_captain"], play_as_member=user["play_as_member"]
+    )
 
     return RuntimeConfig(
         window_title=window_title,
@@ -628,11 +649,27 @@ def load_runtime_config(
         play_as_member=user["play_as_member"],
         roles=user["roles"],
         daily_battle_limit=user["daily_battle_limit"],
+        record_battle_results=user["record_battle_results"],
+        battle_result_dir=Path(data["battle_result_dir"]),
         daily_progress_file=Path(daily_progress_file),
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,
     )
+
+
+def _resolve_team_mode(*, play_as_captain: bool, play_as_member: bool) -> TeamMode:
+    """把「当队长/当队员」两个开关翻译成本次运行实际要跑的路线。
+
+    **两个开关不是互斥的**——两条路线消耗的资源不同（队长花自己的挑战票，
+    队员花的是队长的），同时打开是合理配置。同时打开时的既定设计是按票券驱动
+    轮换：有挑战票就当队长发起，票用完转当队员去蹭别人的队。
+
+    **轮换目前还没实现**，因此同时打开时暂按队长跑，并由调用方在启动时明确
+    提示一句。这里刻意不报错：报错等于否掉一个使用者明确要的配置；但也不能
+    一声不吭地只跑一条——那样票打完就停住，而日志上看不出任何异常。
+    """
+    return TeamMode.MEMBER_JOIN if (play_as_member and not play_as_captain) else TeamMode.CAPTAIN_RECRUIT
 
 
 def load_regions_config(path: str | Path = DEFAULT_REGIONS_CONFIG_PATH) -> dict[str, Region]:

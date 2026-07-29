@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 import logging
@@ -61,6 +62,12 @@ LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 #: `runner` 只认 `UPGRADE_SELECTION`，新增满星面板后引擎拿到的 `cards` 恒为
 #: `None`，每次弹出就直接暂停，而引擎自己的单测全是绿的。
 RECRUIT_STATES = frozenset({"RECRUIT_CHANNEL", "RECRUIT_DIFFICULTY_PICKER"})
+
+#: 一局结束时的两个结算页——开启「记录战斗结果」后要留档的就是这一帧。
+#:
+#: 存结算页而不是战斗过程：一局只有一张，量可控，而且它正好是事后复盘
+#: 「这局赢没赢、掉了什么」唯一有用的那一帧。
+BATTLE_RESULT_STATES = {"VICTORY_RESULT": "胜利", "FAILURE_RESULT": "失败"}
 
 #: 需要识别三张强化卡片的页面状态。
 #:
@@ -139,6 +146,8 @@ class AutomationRunner:
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
         recruit_states: frozenset[str] = RECRUIT_STATES,
+        battle_result_dir=None,
+        now=None,
         merge_rules: MergeRules | None = None,
     ) -> None:
         self._controller = controller
@@ -158,6 +167,12 @@ class AutomationRunner:
         self._executor = executor
         self._lobby_states = lobby_states
         self._recruit_states = recruit_states
+        #: 战斗结果留档目录；``None`` 表示不记录（默认）。
+        self._battle_result_dir = Path(battle_result_dir) if battle_result_dir else None
+        #: 取当前日期用，注入是为了让测试不依赖今天是几号。
+        self._now = now if now is not None else datetime.now
+        #: 上一帧的已确认状态，用来只在**进入**结算页那一次留档。
+        self._last_state_for_record: str | None = None
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
@@ -287,6 +302,9 @@ class AutomationRunner:
             tracker=WorkflowStateTracker.build(),
             detector=TeamLobbyDetector.build(regions=regions),
             recruit_detector=RecruitDetector.build(regions=regions),
+            battle_result_dir=(
+                config.battle_result_dir if config.record_battle_results else None
+            ),
             card_detector=UpgradeCardDetector.build(regions=regions),
             board_detector=board_detector,
             resource_detector=ResourceDetector.build(regions=regions),
@@ -406,6 +424,8 @@ class AutomationRunner:
 
         self._log_state_change(state, detection.confidence)
 
+        self._record_battle_result(frame, state)
+
         if state in OUT_OF_BATTLE_STATES:
             # 已经回到大厅／主城：上一局的解锁进度与僵局确认都不作数了。
             # 带进新的一局的话，`已解锁 < 12` 会一直为假，僵局这条保护通道
@@ -461,6 +481,41 @@ class AutomationRunner:
             outcome=outcome,
             lobby=lobby,
         )
+
+    def _record_battle_result(self, frame: Image.Image, state: str) -> None:
+        """开启开关时，把结算页存成 ``战斗记录/年-月-日/时分秒_胜利.png``。
+
+        **只在进入结算页那一次存**：结算页会停留好几秒，按帧存就是几十张一模
+        一样的图。判据是"上一帧不是这个状态"，因此下一局再打到结算页会重新存。
+
+        存盘失败**不打断流程**（硬盘满、目录没权限、路径非法……）：留档是附带
+        功能，为它把一局打断不值得。失败只记一条警告。
+        """
+        previous, self._last_state_for_record = self._last_state_for_record, state
+        if self._battle_result_dir is None or state == previous:
+            return
+        outcome = BATTLE_RESULT_STATES.get(state)
+        if outcome is None:
+            return
+
+        stamp = self._now()
+        target = self._battle_result_dir / stamp.strftime("%Y-%m-%d")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            # 同秒撞名就往后加序号，别静默覆盖：真实两局之间隔着几分钟撞不上，
+            # 但系统时间回跳一次就能让上一局的记录悄悄消失，而留档的意义正是
+            # 「后来还能翻出来」。
+            base = f"{stamp.strftime('%H%M%S')}_{outcome}"
+            path = target / f"{base}.png"
+            serial = 2
+            while path.exists():
+                path = target / f"{base}_{serial}.png"
+                serial += 1
+            frame.save(path)
+        except Exception as exc:  # noqa: BLE001 - 留档失败不该影响本局
+            logger.warning("战斗结果留档失败（不影响本局）：%s", exc)
+        else:
+            logger.info("已留档本局战斗结果：%s", path)
 
     def _board_is_mirrored(self) -> bool:
         """当队员时自己的棋盘在右侧，识别与拖动坐标都要镜像。

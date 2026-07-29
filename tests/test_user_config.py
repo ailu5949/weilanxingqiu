@@ -175,8 +175,8 @@ class RoleSettingsTests(unittest.TestCase):
     def test_turning_both_switches_off_is_refused(self):
         """两个都关等于「什么都不做」，装好却跑不起来比启动即报错更难查。"""
         payload = _valid_user_payload()
-        payload["当队长"] = False
-        payload["当队员"] = False
+        payload["合作模式"]["当队长"] = False
+        payload["合作模式"]["当队员"] = False
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
@@ -185,7 +185,7 @@ class RoleSettingsTests(unittest.TestCase):
 
     def test_a_missing_role_section_is_refused(self):
         payload = _valid_user_payload()
-        del payload["角色配置"]["队员"]
+        del payload["合作模式"]["队员"]
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
@@ -195,7 +195,7 @@ class RoleSettingsTests(unittest.TestCase):
     def test_a_missing_skill_file_is_refused_at_startup(self):
         """写错文件名只会在打到强化面板时才发作，那时人早就不在电脑前了。"""
         payload = _valid_user_payload()
-        payload["角色配置"]["队员"]["技能优先级文件"] = "技能/不存在的表.txt"
+        payload["合作模式"]["队员"]["技能优先级文件"] = "技能/不存在的表.txt"
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
@@ -223,7 +223,7 @@ class DifficultyLayerTests(unittest.TestCase):
 
     def test_layers_keep_the_configured_order(self):
         payload = _valid_user_payload()
-        payload["角色配置"]["队员"]["难度层数"] = ["第12层", "第10层"]
+        payload["合作模式"]["队员"]["难度层数"] = ["第12层", "第10层"]
 
         config = _load_user(payload)
 
@@ -231,7 +231,7 @@ class DifficultyLayerTests(unittest.TestCase):
 
     def test_rainbow_layers_are_accepted(self):
         payload = _valid_user_payload()
-        payload["角色配置"]["队员"]["难度层数"] = ["彩虹1层", "彩虹2层"]
+        payload["合作模式"]["队员"]["难度层数"] = ["彩虹1层", "彩虹2层"]
 
         config = _load_user(payload)
 
@@ -240,7 +240,7 @@ class DifficultyLayerTests(unittest.TestCase):
     def test_an_empty_list_is_refused(self):
         """一个都不勾等于筛不出任何队伍，程序会空转到超时。"""
         payload = _valid_user_payload()
-        payload["角色配置"]["队员"]["难度层数"] = []
+        payload["合作模式"]["队员"]["难度层数"] = []
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
@@ -250,7 +250,7 @@ class DifficultyLayerTests(unittest.TestCase):
     def test_a_malformed_layer_is_refused(self):
         """写错了要当场报错——否则只会表现为「一直找不到队伍」，极难查。"""
         payload = _valid_user_payload()
-        payload["角色配置"]["队员"]["难度层数"] = ["第10层", "十二层"]
+        payload["合作模式"]["队员"]["难度层数"] = ["第10层", "十二层"]
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
@@ -259,7 +259,7 @@ class DifficultyLayerTests(unittest.TestCase):
 
     def test_duplicates_are_refused(self):
         payload = _valid_user_payload()
-        payload["角色配置"]["队员"]["难度层数"] = ["第10层", "第10层"]
+        payload["合作模式"]["队员"]["难度层数"] = ["第10层", "第10层"]
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
@@ -271,3 +271,106 @@ class DifficultyLayerTests(unittest.TestCase):
         config = load_runtime_config()
 
         self.assertEqual(config.roles["队长"].difficulty_layers, ())
+
+
+class RoleSwitchDrivesTheRouteTests(unittest.TestCase):
+    """「当队长/当队员」必须真的决定跑哪条路线。
+
+    这是一根断过的接缝：路线 `team_mode` 原先只取自 `config/runtime.json`，
+    而两个开关在 `用户设置.json` 里被解析成另外两个字段，**中间没有连线**。
+    使用者把「当队员」打开、「当队长」关掉，跑的仍然是队长路线，而且没有任何
+    提示——只会看到程序在合作待机页点「开始挑战」自己开队。
+
+    路线属于「日常要改的」那一类，因此以用户设置为准，`runtime.json` 里不再
+    保留这一项：两处都能配就一定会有说不清以哪边为准的那天。
+    """
+
+    def test_member_only_runs_the_member_route(self):
+        from wechat_helper.config import TeamMode
+
+        payload = _valid_user_payload()
+        payload["合作模式"]["当队长"] = False
+        payload["合作模式"]["当队员"] = True
+
+        self.assertIs(_load_user(payload).team_mode, TeamMode.MEMBER_JOIN)
+
+    def test_captain_only_runs_the_captain_route(self):
+        from wechat_helper.config import TeamMode
+
+        payload = _valid_user_payload()
+        payload["合作模式"]["当队长"] = True
+        payload["合作模式"]["当队员"] = False
+
+        self.assertIs(_load_user(payload).team_mode, TeamMode.CAPTAIN_RECRUIT)
+
+    def test_both_switches_on_is_a_legal_configuration(self):
+        """两个开关**不是互斥的**——两条路线消耗的资源不同（队长花自己的挑战
+
+        票，队员花的是队长的），同时打开是合理配置。既定设计是按票券驱动轮换。
+
+        轮换还没实现，因此暂按队长跑；报错等于否掉一个使用者明确要的配置，
+        但也不能一声不吭——启动时会明确提示一句（见 `app.preflight_check`）。
+        """
+        from wechat_helper.config import TeamMode
+
+        payload = _valid_user_payload()
+        payload["合作模式"]["当队长"] = True
+        payload["合作模式"]["当队员"] = True
+
+        config = _load_user(payload)
+
+        self.assertIs(config.team_mode, TeamMode.CAPTAIN_RECRUIT)
+        self.assertTrue(config.play_as_captain and config.play_as_member)
+
+    def test_disabling_the_whole_coop_section_is_refused_for_now(self):
+        """将来会有别的活动各占一节；在那之前关掉合作模式等于什么都不做。"""
+        payload = _valid_user_payload()
+        payload["合作模式"]["启用"] = False
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("合作模式", str(caught.exception))
+
+    def test_the_system_file_no_longer_carries_the_route(self):
+        """两处都能配，就一定会有说不清以哪边为准的那天。"""
+        system, _user = _payloads()
+
+        self.assertNotIn("team_mode", system)
+
+
+class BattleResultRecordingConfigTests(unittest.TestCase):
+    """「记录战斗结果」：开了就把每局结算页按日期存下来。
+
+    **默认关闭**。这是个常驻程序，一天几十局就是几十张图；没被要求就往硬盘上
+    堆东西，与「截图默认只留内存，仅异常/超时/调试时才落盘」是同一个考虑。
+    """
+
+    def test_the_switch_is_off_by_default_in_the_shipped_file(self):
+        _system, user = _payloads()
+
+        self.assertFalse(user["记录战斗结果"])
+
+    def test_turning_it_on_hands_the_runner_a_directory(self):
+        payload = _valid_user_payload()
+        payload["记录战斗结果"] = True
+
+        config = _load_user(payload)
+
+        self.assertTrue(config.record_battle_results)
+        self.assertIsNotNone(config.battle_result_dir)
+
+    def test_the_directory_is_a_system_parameter_not_a_daily_one(self):
+        """存到哪儿属于「装好就别动」，要改的是**记不记**，不是路径。"""
+        system, _user = _payloads()
+
+        self.assertIn("battle_result_dir", system)
+
+    def test_a_missing_switch_is_reported_with_its_chinese_name(self):
+        payload = _valid_user_payload()
+        del payload["记录战斗结果"]
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("记录战斗结果", str(caught.exception))

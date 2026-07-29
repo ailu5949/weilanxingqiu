@@ -87,6 +87,15 @@ def preflight_check() -> dict:
     report["dry_run"] = config.dry_run
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
+    report["record_battle_results"] = config.record_battle_results
+    if config.play_as_captain and config.play_as_member:
+        # 使用者两个开关都开了，既定设计是按票券驱动轮换（有票当队长、票用完
+        # 转当队员）。轮换还没实现，**必须在这里说出来**：不说的话表现是票打完
+        # 就停住，而日志上看不出任何异常，人会以为是别的地方坏了。
+        report["role_rotation_pending"] = (
+            "「当队长」「当队员」都开着，但票券驱动的轮换还没实现——"
+            "本次按队长跑。只想跑队员的话，把「当队长」改成 false"
+        )
     report["merge_rules"] = config.merge_rules
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
@@ -270,6 +279,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     print(f"组队路线：{report['team_mode']}；窗口标题：{report['window_title']}")
+    if "role_rotation_pending" in report:
+        print(f"⚠ {report['role_rotation_pending']}")
+    print(
+        "记录战斗结果："
+        + ("开（每局结算页存一张到 战斗记录/年-月-日/）" if report["record_battle_results"] else "关")
+    )
     print(
         f"客户区尺寸（配置值）：{report['client_size'][0]}x{report['client_size'][1]}"
         "　← 实机首帧会自检，不符会告警"

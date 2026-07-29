@@ -17,7 +17,10 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 import unittest
+from datetime import datetime
+from pathlib import Path
 
 from PIL import Image
 
@@ -1643,3 +1646,114 @@ class MirroredBoardWiringTests(unittest.TestCase):
                 self.assertGreater(right[0], width / 2, msg="队员的格子应该在右半边")
                 self.assertEqual(left[1], right[1], msg="镜像只翻左右，不动上下")
                 self.assertAlmostEqual(left[0] + right[0], width, delta=2)
+
+class BattleResultRecordingTests(unittest.TestCase):
+    """按开关把每局的结算画面存下来，按日期分文件夹。
+
+    默认**关闭**：这是个常驻程序，一天几十局就是几十张图，不该在使用者没要求
+    的情况下往硬盘上堆东西（与「截图默认只留内存」是同一个考虑）。
+
+    存的是**结算页**而不是战斗过程：一局只有一张，量可控，而且它正好是事后
+    复盘「这局赢没赢、掉了什么」唯一有用的那一帧。
+    """
+
+    def _runner(self, tmp, *, record=True, state="VICTORY_RESULT", now=None):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker(state),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.6),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+            battle_result_dir=Path(tmp) if record else None,
+            now=now or (lambda: datetime(2026, 7, 29, 16, 30, 45)),
+        )
+
+    def test_saves_the_result_page_into_a_folder_named_after_the_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+
+            runner.tick(_frame(), 1000.0)
+
+            saved = sorted(Path(tmp).rglob("*.png"))
+            self.assertEqual(len(saved), 1, msg=f"存下来的是：{saved}")
+            self.assertEqual(saved[0].parent.name, "2026-07-29")
+            self.assertIn("胜利", saved[0].name)
+
+    def test_records_defeats_as_well(self):
+        """输的那局更值得留档——失败会暂停，人回来时想看的正是这一张。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, state="FAILURE_RESULT")
+
+            runner.tick(_frame(), 1000.0)
+
+            saved = list(Path(tmp).rglob("*.png"))
+            self.assertEqual(len(saved), 1)
+            self.assertIn("失败", saved[0].name)
+
+    def test_one_battle_leaves_one_screenshot_not_one_per_frame(self):
+        """结算页会停留好几秒，按帧存就是几十张一模一样的图。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+
+            for index in range(10):
+                runner.tick(_frame(), 1000.0 + index * 150)
+
+            self.assertEqual(len(list(Path(tmp).rglob("*.png"))), 1)
+
+    def test_the_next_battle_is_recorded_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            runner.tick(_frame(), 1000.0)
+
+            for state, timestamp in (("TEAM_LOBBY_EMPTY", 2000.0), ("VICTORY_RESULT", 3000.0)):
+                # 已确认状态与单帧识别结果要一起改：两者不一致时 runner 认为
+                # 页面正在切换，本帧直接跳过（那是它该有的行为）。
+                runner._tracker.confirmed_state = state  # noqa: SLF001
+                runner._tracker.last_detection = PageDetectionResult(  # noqa: SLF001
+                    state=state, confidence=0.95, anchor_hits={}
+                )
+                runner.tick(_frame(), timestamp)
+
+            self.assertEqual(len(list(Path(tmp).rglob("*.png"))), 2)
+
+    def test_nothing_is_written_when_the_switch_is_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, record=False)
+
+            runner.tick(_frame(), 1000.0)
+
+            self.assertEqual(list(Path(tmp).rglob("*.png")), [])
+
+    def test_a_failed_save_does_not_stop_the_run(self):
+        """硬盘满了、目录没权限——留档是附带功能，不该把整局打断。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            runner._battle_result_dir = Path(tmp) / "不存在的盘\x00非法"  # noqa: SLF001
+
+            report = runner.tick(_frame(), 1000.0)
+
+            self.assertEqual(report.state, "VICTORY_RESULT")
+            self.assertEqual(runner._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
+
+    def test_the_assembled_runner_honours_the_user_switch(self):
+        """开关在用户设置里，真正写盘的在 runner——中间这根线漏了不会报错。"""
+        for record in (True, False):
+            with self.subTest(记录战斗结果=record):
+                runner = AutomationRunner.build(
+                    _running_controller(), runtime_config=_config(record_battle_results=record)
+                )
+
+                self.assertEqual(runner._battle_result_dir is not None, record)  # noqa: SLF001
