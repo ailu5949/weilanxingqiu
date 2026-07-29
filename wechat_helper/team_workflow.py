@@ -607,11 +607,21 @@ class TeamWorkflowEngine:
             self._log_wait_once("招募频道这一帧没读出内容，等下一帧")
             return None
 
-        if (
-            not self.session.difficulty_filtered
-            and difficulty_filter_applies(recruit.picker_present, self._difficulty_layers)
-        ):
-            return self._make_intent(ACTION_OPEN_DIFFICULTY_PICKER, state, confidence)
+        if not self.session.difficulty_filtered:
+            if difficulty_filter_applies(recruit.picker_present, self._difficulty_layers):
+                return self._make_intent(ACTION_OPEN_DIFFICULTY_PICKER, state, confidence)
+            # 跳过筛选是个**有后果的决定**（这一轮会抢到任意难度的队伍），
+            # 静默跳过的话，日志里只看到「点加入」，看的人根本不知道筛选没做。
+            # 实机第一次跑正是这样：配了第10~12层，却直接开始抢队。
+            self._log_wait_once(
+                "跳过难度筛选，直接抢队："
+                + (
+                    "本轮没有配置难度层数"
+                    if not self._difficulty_layers
+                    else "页面上没认出「选择难度」控件"
+                    f"（配置要的是 {'、'.join(self._difficulty_layers)}）"
+                )
+            )
 
         if recruit.join_point is None:
             self._log_wait_once("这一帧没有可点的「加入」，等新队伍刷出来")

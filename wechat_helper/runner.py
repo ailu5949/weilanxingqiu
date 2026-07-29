@@ -449,7 +449,7 @@ class AutomationRunner:
             self._merge_log_window.clear()
 
         recruit = (
-            self._recruit_detector.detect(frame)
+            self._to_client_pixels(self._recruit_detector.detect(frame))
             if state in self._recruit_states and self._recruit_detector is not None
             else None
         )
@@ -528,6 +528,44 @@ class AutomationRunner:
             logger.warning("战斗结果留档失败（不影响本局）：%s", exc)
         else:
             logger.info("已留档本局战斗结果：%s", path)
+
+    def _to_client_pixels(self, recruit):
+        """把视觉层量出的坐标从**参考尺度**换算回**实际客户区**。
+
+        `tick` 里这两条线本来是分开的、互不牵连的：识别统一缩放到
+        `REFERENCE_CLIENT_SIZE`，点击坐标按实际客户区尺寸换算。固定坐标的动作
+        走后者（从 `regions.json` 的相对坐标算），所以一直没问题；但招募频道
+        这几个坐标是**从缩放后的画面上量出来的**，直接当客户区坐标点出去，
+        客户区只要不是正好参考尺度就会落在别处。
+
+        实机上就落到了聊天面板外面——面板一关就回到合作待机页，于是「进频道 →
+        点空 → 退出 → 再进」原地打转。单测全绿是因为测试里客户区正好等于参考
+        尺度，两者恰好相等。
+        """
+        if recruit is None or self._client_size is None:
+            return recruit
+        if tuple(self._client_size) == REFERENCE_CLIENT_SIZE:
+            return recruit
+
+        scale_x = self._client_size[0] / REFERENCE_CLIENT_SIZE[0]
+        scale_y = self._client_size[1] / REFERENCE_CLIENT_SIZE[1]
+
+        def convert(point):
+            if point is None:
+                return None
+            return (round(point[0] * scale_x), round(point[1] * scale_y))
+
+        from dataclasses import replace as _replace
+
+        return _replace(
+            recruit,
+            join_point=convert(recruit.join_point),
+            scroll_from=convert(recruit.scroll_from),
+            scroll_to=convert(recruit.scroll_to),
+            visible_layers=tuple(
+                _replace(row, point=convert(row.point)) for row in recruit.visible_layers
+            ),
+        )
 
     def _board_is_mirrored(self) -> bool:
         """当队员时自己的棋盘在右侧，识别与拖动坐标都要镜像。

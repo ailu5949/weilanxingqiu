@@ -1757,3 +1757,87 @@ class BattleResultRecordingTests(unittest.TestCase):
                 )
 
                 self.assertEqual(runner._battle_result_dir is not None, record)  # noqa: SLF001
+
+
+class RecruitPointsAreInClientPixelsTests(unittest.TestCase):
+    """视觉层量出来的坐标必须换算回**实际客户区**再点。
+
+    这是实机第一次跑队员路线撞上的坑：`tick` 先把画面缩放到参考尺度 598x1116
+    再识别，而点击坐标按实际客户区尺寸换算——两条线本来是分开的、互不牵连的，
+    但「加入按钮」的坐标是**从缩放后的画面上量出来的**，直接当客户区坐标点了
+    出去。客户区只要不是正好 598x1116，点就落在别处；实机上落到了聊天面板
+    外面，面板一关就回到合作待机页，于是「进频道→点空→退出→再进」死循环。
+
+    固定坐标的动作没这个问题（它们从 `regions.json` 的相对坐标按实际尺寸算），
+    这也正是为什么单测全绿而实机原地打转。
+    """
+
+    class _Detector:
+        def detect(self, frame):
+            from wechat_helper.policy.member_policy import DifficultyRow, RecruitSnapshot
+
+            # 参考尺度下的坐标：右下角附近。
+            return RecruitSnapshot(
+                picker_present=True,
+                join_point=(299, 558),
+                visible_layers=(DifficultyRow("第10层", False, point=(400, 600)),),
+                scroll_from=(200, 600),
+                scroll_to=(200, 800),
+            )
+
+    def _runner(self, state, layers=()):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.config import TeamMode
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker(state),
+            detector=_FakeDetector(),
+            recruit_detector=self._Detector(),
+            engine=TeamWorkflowEngine(
+                controller=controller,
+                min_confidence=0.6,
+                team_mode=TeamMode.MEMBER_JOIN,
+                difficulty_layers=layers,
+            ),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+        )
+
+    @staticmethod
+    def _half_size_frame():
+        """客户区只有参考尺度一半的画面——识别前会被放大回参考尺度。"""
+        return Image.new("RGB", (299, 558), (10, 10, 10))
+
+    def test_the_join_point_is_scaled_back_to_the_real_client(self):
+        runner = self._runner("RECRUIT_CHANNEL")
+
+        report = runner.tick(self._half_size_frame(), 1000.0)
+
+        # 参考尺度下的 (299, 558) 落到半尺寸客户区上是 (149.5, 279)，四舍五入取 150。
+        self.assertEqual(report.intent.point, (150, 279))
+
+    def test_the_checkbox_point_is_scaled_too(self):
+        """勾错行就是勾错难度层，而且日志上完全看不出来。"""
+        runner = self._runner("RECRUIT_DIFFICULTY_PICKER", layers=("第10层",))
+
+        report = runner.tick(self._half_size_frame(), 1000.0)
+
+        self.assertEqual(report.intent.point, (200, 300))
+
+    def test_a_client_at_the_reference_size_is_left_alone(self):
+        runner = self._runner("RECRUIT_CHANNEL")
+
+        report = runner.tick(_frame(), 1000.0)
+
+        self.assertEqual(report.intent.point, (299, 558))
