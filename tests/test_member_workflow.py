@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import logging
 import unittest
 
 from wechat_helper.actions import ActionKind, ActionOutcome
@@ -407,6 +408,94 @@ class ScrollGiveUpTests(unittest.TestCase):
         engine.reset_session()
 
         self.assertEqual(self._scroll_once(engine).action, ACTION_SCROLL_DIFFICULTY_LIST)
+
+
+class KickedOutTests(unittest.TestCase):
+    """被队长请离。
+
+    使用者说明：队长嫌你战力不够会把你请离，**请离会直接退回领地页**，得重新
+    走一遍找队流程。
+
+    这是队员路线特有的常态事件，不是异常：
+    - **不暂停。** 被请离只是这一轮白跑了，重新去抢队就是了；
+    - **不计入每日局数。** 那个额度是给打完的局用的，连战斗都没开始；
+    - **本轮的会话变量必须清掉**，尤其是「难度已筛选」——新一轮要重新筛，
+      否则弹框永远不会再打开，等于第一次之后再也没有难度筛选。
+
+    这三条里前两条本来就成立（回到主城会重置会话、局数只在离开胜利结算时记），
+    真正加的是**把它说出来**：日志里只看到「主城 → 合作模式」的话，人会以为
+    流程正常推进，而实际是被踢了一脚又从头开始。
+    """
+
+    def _kick(self, engine):
+        engine.step("MEMBER_WAITING", 0.95)
+        return engine.step("MAIN_CITY", 0.95)
+
+    def test_the_route_restarts_instead_of_pausing(self):
+        engine = _engine()
+
+        intent = self._kick(engine)
+
+        self.assertEqual(intent.action, ACTION_ENTER_COOP_MODE)
+        self.assertEqual(engine._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
+
+    def test_being_kicked_is_said_out_loud(self):
+        engine = _engine()
+
+        with self.assertLogs("wechat_helper.team_workflow", level="INFO") as caught:
+            self._kick(engine)
+
+        self.assertTrue(
+            any("请离" in line for line in caught.output),
+            msg=f"被请离没有记录，日志里只有：{caught.output}",
+        )
+
+    def test_a_kicked_round_does_not_burn_a_daily_battle(self):
+        class _Progress:
+            reached_limit = False
+
+            def __init__(self):
+                self.completed = 0
+
+            def record_completed(self):
+                self.completed += 1
+
+            def describe(self):
+                return f"{self.completed}"
+
+        progress = _Progress()
+        engine = _engine()
+        engine.daily_progress = progress
+
+        self._kick(engine)
+
+        self.assertEqual(progress.completed, 0)
+
+    def test_the_new_round_filters_difficulty_again(self):
+        """不清这个标记的话，第一轮之后就再也不会打开难度筛选了。"""
+        engine = _engine()
+        engine.session.difficulty_filtered = True
+        engine.session.difficulty_ticked.add("第10层")
+
+        self._kick(engine)
+
+        self.assertFalse(engine.session.difficulty_filtered)
+        self.assertEqual(engine.session.difficulty_ticked, set())
+
+    def test_the_captain_route_does_not_report_being_kicked(self):
+        """队长不会被请离——在那边说这句话只会误导。"""
+        controller = RuntimeController()
+        controller.start()
+        engine = TeamWorkflowEngine(
+            controller=controller, team_mode=TeamMode.CAPTAIN_RECRUIT, min_confidence=0.6
+        )
+        engine.step("TEAM_READY", 0.95)
+
+        with self.assertLogs("wechat_helper.team_workflow", level="INFO") as caught:
+            engine.step("MAIN_CITY", 0.95)
+            logging.getLogger("wechat_helper.team_workflow").info("占位")
+
+        self.assertFalse(any("请离" in line for line in caught.output))
 
 
 if __name__ == "__main__":

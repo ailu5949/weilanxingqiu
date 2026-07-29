@@ -332,6 +332,9 @@ class TeamWorkflowEngine:
         self._chest_attempt_at: float | None = None
         #: 连续处于未知页面的起始时刻，用于宽限期判定。
         self._unknown_since: float | None = None
+        #: 本次运行被队长请离过多少次。**不随 `reset_session` 清零**——它统计的
+        #: 正是"又白跑了一轮"，按轮清零就永远只会是 0 或 1，看不出反复被踢。
+        self._kicked_rounds = 0
 
     @property
     def team_mode(self) -> TeamMode:
@@ -404,6 +407,24 @@ class TeamWorkflowEngine:
                 # 计数点选在**离开**胜利结算而不是进入：进入之后还可能停在
                 # 那一页好几帧，按帧计会重复计数。
                 self._record_battle_finished()
+            if (
+                self._team_mode is TeamMode.MEMBER_JOIN
+                and self._current_state == "MEMBER_WAITING"
+                and state in ("MAIN_CITY", "HOME")
+            ):
+                # 队长嫌战力不够会把队员请离，**请离直接退回领地页**。
+                #
+                # 这是队员路线的常态事件，不暂停也不计局数（那两条本来就成立：
+                # 回到主城会重置会话、局数只在离开胜利结算时记）。真正要做的是
+                # **把它说出来**——日志里只看到「主城 → 合作模式」的话，人会以为
+                # 流程在正常推进，而实际是被踢了一脚又从头开始。
+                self._kicked_rounds += 1
+                logger.info(
+                    "已被队长请离，退回%s，本轮重新找队（本次运行第 %s 次被请离）。"
+                    "老是被请离通常是战力不够，或者反复抢到了同一支队伍",
+                    "领地页" if state == "MAIN_CITY" else "首页",
+                    self._kicked_rounds,
+                )
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
                 # 流程重新回到主城，视为开启新的一局，清空上一局的幂等标记
                 # 与会话变量（发布招募/一键邀请等不应带入新的一局）。

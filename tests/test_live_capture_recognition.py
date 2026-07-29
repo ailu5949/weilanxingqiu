@@ -504,6 +504,26 @@ class MemberRouteRecognitionTests(unittest.TestCase):
 
                 self.assertEqual(_confirm(tracker, _load(path)), "RECRUIT_DIFFICULTY_PICKER")
 
+    def test_the_failure_page_is_confirmed_by_a_second_independent_capture(self):
+        """失败结算页原先只有一张采集，而 `min_anchor_hits` 收到了 3。
+
+        这一张来自**另一个账号、另一个客户区尺寸（482×899）、队员视角**，
+        三个锚点全中、置信度 0.983——待解决问题「一」到此销掉。
+        """
+        tracker = WorkflowStateTracker.build()
+
+        state = _confirm(tracker, _load(f"{MEMBER_SHOTS}/战斗失败页.png"))
+
+        self.assertEqual(state, "FAILURE_RESULT")
+        self.assertGreater(tracker.last_detection.confidence, 0.9)
+        self.assertEqual(len(tracker.last_detection.anchor_hits), 3)
+
+    def test_the_member_side_battle_page_is_still_a_battle(self):
+        """队员的棋盘在右侧，但页面判定用的锚点与左右无关。"""
+        tracker = WorkflowStateTracker.build()
+
+        self.assertEqual(_confirm(tracker, _load(f"{MEMBER_SHOTS}/队员战斗页.png")), "BATTLE")
+
     def test_the_closed_picker_falls_back_to_the_plain_channel(self):
         """关掉弹框后必须退回招募频道，否则会一直以为弹框还开着。"""
         tracker = WorkflowStateTracker.build()
