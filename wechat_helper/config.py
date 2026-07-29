@@ -240,6 +240,36 @@ _USER_CONFIG_REQUIRED_KEYS = (
 #: 支持的角色。两者定位不同——队长偏辅助、队员偏输出，因此各带一套设置。
 ROLE_NAMES = ("队长", "队员")
 
+#: 每个角色必填的字段。刻意**按角色区分**而不是取并集：
+#: 「难度层数」只对队员有意义（队长自己发起，不进招募频道筛难度），
+#: 要求队长也写一份等于逼人填一个不会被读的值。
+_ROLE_REQUIRED_FIELDS = {
+    "队长": ("技能优先级文件", "英雄合成规则"),
+    "队员": ("技能优先级文件", "难度层数", "英雄合成规则"),
+}
+
+#: 难度层名。招募频道里的标签是「合作模式-第10层」「合作模式-彩虹1层」，
+#: 前缀恒定，配置只写后半截。用全名而不是数字，是因为**彩虹层放不进数字**。
+_DIFFICULTY_LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
+
+
+def _parse_difficulty_layers(value: object, role: str) -> tuple[str, ...]:
+    """解析并校验「难度层数」。写错了要当场报错——否则只会表现为「一直找不到
+    队伍」，那是最难查的一类症状。"""
+    where = f"用户设置的「角色配置 → {role} → 难度层数」"
+    if not isinstance(value, list) or not value:
+        raise ConfigError(f"{where}必须是非空列表，例如 [\"第10层\", \"彩虹1层\"]")
+    seen: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not _DIFFICULTY_LAYER_PATTERN.match(item):
+            raise ConfigError(
+                f"{where}里的「{item}」格式不对，应形如「第10层」或「彩虹1层」"
+            )
+        if item in seen:
+            raise ConfigError(f"{where}里的「{item}」重复了")
+        seen.append(item)
+    return tuple(seen)
+
 
 def _is_number(value: object) -> bool:
     """判断值是否为 int/float，且排除 bool（Python 中 bool 是 int 子类）。"""
@@ -374,6 +404,8 @@ class RoleSettings:
     #: 时才发作，那时人早已不在电脑前。
     skill_priority_file: Path
     merge_rules: MergeRules
+    #: 队员要在招募频道里勾选的难度层，按配置顺序。队长恒为空元组。
+    difficulty_layers: tuple[str, ...] = ()
 
 
 def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
@@ -390,7 +422,7 @@ def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
         section = value[name]
         if not isinstance(section, dict):
             raise ConfigError(f"用户设置的「角色配置 → {name}」必须是对象")
-        for field_name in ("技能优先级文件", "英雄合成规则"):
+        for field_name in _ROLE_REQUIRED_FIELDS[name]:
             if field_name not in section:
                 raise ConfigError(f"用户设置的「角色配置 → {name}」缺少「{field_name}」")
         skill_file = section["技能优先级文件"]
@@ -405,6 +437,11 @@ def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
             name=name,
             skill_priority_file=resolved,
             merge_rules=_parse_merge_rules(section["英雄合成规则"]),
+            difficulty_layers=(
+                _parse_difficulty_layers(section["难度层数"], name)
+                if "难度层数" in _ROLE_REQUIRED_FIELDS[name]
+                else ()
+            ),
         )
     return roles
 

@@ -201,3 +201,73 @@ class RoleSettingsTests(unittest.TestCase):
             _load_user(payload)
 
         self.assertIn("技能优先级文件", str(caught.exception))
+
+
+class DifficultyLayerTests(unittest.TestCase):
+    """队员要按配置勾选难度层数——招募频道里那个多选列表。
+
+    实机截图里的标签是「合作模式-第10层」「合作模式-彩虹1层」，前缀恒定，
+    真正区分的是后半截。因此配置写 `["第10层", "第11层", "第12层"]`：与画面
+    上的字一一对应（后面还要拿它去比对列表项），而且**彩虹层天然放得进去**
+    ——写成数字 `[10, 11, 12]` 的话，等彩虹层出现就得再改一次格式。
+
+    这一项只属于队员：队长是自己发起，不需要在招募频道里筛难度。因此放在
+    「角色配置 → 队员」里，而不是再往顶层堆一个键——顶层平铺正是上一轮
+    刚清理掉的毛病。
+    """
+
+    def test_the_member_role_carries_the_layers(self):
+        config = load_runtime_config()
+
+        self.assertTrue(config.roles["队员"].difficulty_layers)
+
+    def test_layers_keep_the_configured_order(self):
+        payload = _valid_user_payload()
+        payload["角色配置"]["队员"]["难度层数"] = ["第12层", "第10层"]
+
+        config = _load_user(payload)
+
+        self.assertEqual(config.roles["队员"].difficulty_layers, ("第12层", "第10层"))
+
+    def test_rainbow_layers_are_accepted(self):
+        payload = _valid_user_payload()
+        payload["角色配置"]["队员"]["难度层数"] = ["彩虹1层", "彩虹2层"]
+
+        config = _load_user(payload)
+
+        self.assertEqual(config.roles["队员"].difficulty_layers, ("彩虹1层", "彩虹2层"))
+
+    def test_an_empty_list_is_refused(self):
+        """一个都不勾等于筛不出任何队伍，程序会空转到超时。"""
+        payload = _valid_user_payload()
+        payload["角色配置"]["队员"]["难度层数"] = []
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("难度层数", str(caught.exception))
+
+    def test_a_malformed_layer_is_refused(self):
+        """写错了要当场报错——否则只会表现为「一直找不到队伍」，极难查。"""
+        payload = _valid_user_payload()
+        payload["角色配置"]["队员"]["难度层数"] = ["第10层", "十二层"]
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("十二层", str(caught.exception))
+
+    def test_duplicates_are_refused(self):
+        payload = _valid_user_payload()
+        payload["角色配置"]["队员"]["难度层数"] = ["第10层", "第10层"]
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("第10层", str(caught.exception))
+
+    def test_the_captain_role_does_not_need_layers(self):
+        """队长自己发起，不进招募频道，这一项对它没有意义。"""
+        config = load_runtime_config()
+
+        self.assertEqual(config.roles["队长"].difficulty_layers, ())
