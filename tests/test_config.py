@@ -633,10 +633,16 @@ class MergeRulesConfigTests(unittest.TestCase):
     """
 
     def _rules(self, **overrides):
-        user = _VALID_USER_PAYLOAD.copy()
-        section = dict(user["英雄合成规则"])
+        """改队长那一套合成规则并加载。
+
+        合成规则已按角色拆开（队长偏辅助、队员偏输出），不再是顶层键。
+        本组用例只验证解析与校验本身，改哪个角色都一样，取队长。
+        """
+        import copy
+
+        user = copy.deepcopy(_VALID_USER_PAYLOAD)
+        section = user["角色配置"]["队长"]["英雄合成规则"]
         section.update(overrides)
-        user["英雄合成规则"] = section
         return _load_payload(_VALID_RUNTIME_PAYLOAD.copy(), user).merge_rules
 
     @staticmethod
@@ -659,7 +665,10 @@ class MergeRulesConfigTests(unittest.TestCase):
 
         data = json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
 
-        self.assertTrue(data["英雄合成规则"]["说明"])
+        self.assertTrue(data["角色配置"]["说明"], msg="角色配置本身也要有说明")
+        for role in ("队长", "队员"):
+            with self.subTest(角色=role):
+                self.assertTrue(data["角色配置"][role]["英雄合成规则"]["说明"])
 
     def test_reads_every_field_of_a_hero(self):
         rules = self._rules(

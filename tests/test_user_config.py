@@ -25,6 +25,18 @@ from wechat_helper.config import (
     ConfigError,
     load_runtime_config,
 )
+from wechat_helper.policy.battle_policy import MergeRules
+
+
+def _valid_user_payload() -> dict:
+    """真实用户设置的副本，供各用例只改自己关心的那一项。"""
+    return json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def _load_user(user: dict):
+    """只改用户设置、系统参数照旧地加载一次配置。"""
+    system = json.loads(DEFAULT_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+    return _load(system, user)
 
 
 def _payloads():
@@ -119,3 +131,73 @@ class ConfigSplitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoleSettingsTests(unittest.TestCase):
+    """队长与队员各带一套设置——两者定位不同，出英雄和技能的优先级也不同。
+
+    使用者的原话：「队长的话主要是辅助，队员主要是输出」。所以**合成规则和技能
+    优先级都得分角色**，不能共用一份。
+
+    技能表刻意**仍然是 TXT**，配置里只写用哪个文件。调优先级的动作是「上下移动
+    整行」——那正是当初特意去掉序号换来的；搬进 JSON 数组后每行要带引号和逗号，
+    移动行更容易改坏，而收益只是少一个文件。
+
+    两个开关都开时按**票券驱动**切换：有挑战票就当队长发起，票用完了转当队员去
+    蹭别人的队。选它不是因为顺手——两条路线消耗的是不同资源，按资源切换才不会
+    出现「有票却去蹭队」这种浪费。
+    """
+
+    def test_both_roles_are_loaded(self):
+        config = load_runtime_config()
+
+        self.assertEqual(sorted(config.roles), ["队员", "队长"])
+
+    def test_each_role_has_its_own_merge_rules_and_skill_file(self):
+        config = load_runtime_config()
+
+        captain, member = config.roles["队长"], config.roles["队员"]
+        self.assertNotEqual(captain.skill_priority_file, member.skill_priority_file)
+        for role in (captain, member):
+            with self.subTest(角色=role.name):
+                self.assertTrue(
+                    role.skill_priority_file.exists(),
+                    msg=f"技能优先级文件不存在：{role.skill_priority_file}",
+                )
+                self.assertIsInstance(role.merge_rules, MergeRules)
+
+    def test_the_switches_are_read(self):
+        config = load_runtime_config()
+
+        self.assertIsInstance(config.play_as_captain, bool)
+        self.assertIsInstance(config.play_as_member, bool)
+
+    def test_turning_both_switches_off_is_refused(self):
+        """两个都关等于「什么都不做」，装好却跑不起来比启动即报错更难查。"""
+        payload = _valid_user_payload()
+        payload["当队长"] = False
+        payload["当队员"] = False
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("当队长", str(caught.exception))
+
+    def test_a_missing_role_section_is_refused(self):
+        payload = _valid_user_payload()
+        del payload["角色配置"]["队员"]
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("队员", str(caught.exception))
+
+    def test_a_missing_skill_file_is_refused_at_startup(self):
+        """写错文件名只会在打到强化面板时才发作，那时人早就不在电脑前了。"""
+        payload = _valid_user_payload()
+        payload["角色配置"]["队员"]["技能优先级文件"] = "技能/不存在的表.txt"
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("技能优先级文件", str(caught.exception))

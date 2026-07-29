@@ -19,6 +19,7 @@
 Windows 环境下直接定位问题。
 """
 from dataclasses import dataclass
+from typing import Mapping
 from enum import Enum
 from pathlib import Path
 import json
@@ -154,7 +155,20 @@ class RuntimeConfig:
     #: hero_max_total_star / hero_merge_priority / min_heroes_before_merge），
     #: 看不出哪些属于同一组，也没地方写清楚它们之间的优先级。现在收进一个
     #: 带「说明」的小节，逐个英雄一组设置，配置文件本身即是文档。
+    #:
+    #: **这是当前生效角色的那一套**，等于 `roles[当前角色].merge_rules`。
+    #: 队员路线尚未接入，因此现在恒为队长那套；调用方要按角色取时用 `roles`。
     merge_rules: MergeRules
+    #: 是否当队长（自己发起招募）。
+    play_as_captain: bool
+    #: 是否当队员（去别人的招募里找队伍）。
+    play_as_member: bool
+    #: 逐角色的设置：`{"队长": RoleSettings, "队员": RoleSettings}`。
+    #:
+    #: 两个开关都打开时按**票券驱动**切换：有挑战票就当队长发起，票用完了转当
+    #: 队员去蹭别人的队。两条路线消耗的是不同资源，按资源切换才不会出现「有票
+    #: 却去蹭队」这种浪费。
+    roles: Mapping[str, "RoleSettings"]
     #: 每天最多打几局（队长视角）。达到就停手，**票券还有也不打**。0 表示不限制。
     #:
     #: 进度**不写回本文件**：这里有「说明」注释块和使用者手工维护的配置，程序
@@ -218,8 +232,13 @@ _USER_CONFIG_REQUIRED_KEYS = (
     "等待队友超时秒数",
     "点击后等待毫秒",
     "启动时切到前台",
-    "英雄合成规则",
+    "当队长",
+    "当队员",
+    "角色配置",
 )
+
+#: 支持的角色。两者定位不同——队长偏辅助、队员偏输出，因此各带一套设置。
+ROLE_NAMES = ("队长", "队员")
 
 
 def _is_number(value: object) -> bool:
@@ -338,6 +357,58 @@ def _parse_merge_rules(value: object) -> MergeRules:
     )
 
 
+@dataclass(frozen=True)
+class RoleSettings:
+    """一个角色（队长／队员）的全部设置。
+
+    队长偏辅助、队员偏输出，出英雄和技能的优先级本就不同，因此**两套各自独立**，
+    不做任何字段级的互相回填——那会让「这个角色到底怎么设的」需要同时记住另一份
+    才拼得出来，与 `HeroMergeRule` 整组沿用默认值是同一个理由。
+
+    技能表刻意仍是 TXT，这里只记文件路径：调优先级的动作是把整行上下移动，那正是
+    当初特意去掉序号换来的；搬进 JSON 数组后每行要带引号和逗号，移动行更容易改坏。
+    """
+
+    name: str
+    #: 该角色的技能优先级 TXT。启动时就校验存在性——写错文件名若拖到打强化面板
+    #: 时才发作，那时人早已不在电脑前。
+    skill_priority_file: Path
+    merge_rules: MergeRules
+
+
+def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
+    """解析「角色配置」一节，两个角色都必须写全。"""
+    if not isinstance(value, dict):
+        raise ConfigError("用户设置中的「角色配置」必须是对象")
+    missing = [name for name in ROLE_NAMES if name not in value]
+    if missing:
+        raise ConfigError(f"用户设置的「角色配置」缺少：{'、'.join(missing)}")
+
+    roles: dict[str, RoleSettings] = {}
+    root = _project_root()
+    for name in ROLE_NAMES:
+        section = value[name]
+        if not isinstance(section, dict):
+            raise ConfigError(f"用户设置的「角色配置 → {name}」必须是对象")
+        for field_name in ("技能优先级文件", "英雄合成规则"):
+            if field_name not in section:
+                raise ConfigError(f"用户设置的「角色配置 → {name}」缺少「{field_name}」")
+        skill_file = section["技能优先级文件"]
+        if not isinstance(skill_file, str) or not skill_file.strip():
+            raise ConfigError(f"用户设置的「角色配置 → {name} → 技能优先级文件」必须是非空路径")
+        resolved = root / skill_file
+        if not resolved.is_file():
+            raise ConfigError(
+                f"用户设置的「角色配置 → {name} → 技能优先级文件」指向的文件不存在：{resolved}"
+            )
+        roles[name] = RoleSettings(
+            name=name,
+            skill_priority_file=resolved,
+            merge_rules=_parse_merge_rules(section["英雄合成规则"]),
+        )
+    return roles
+
+
 def _parse_user_config(path: Path) -> dict:
     """加载并校验 `config/用户设置.json`，返回内部字段名到取值的字典。
 
@@ -352,9 +423,15 @@ def _parse_user_config(path: Path) -> dict:
     if missing:
         raise ConfigError(f"用户设置缺少必填项：{'、'.join(missing)}（文件：{path}）")
 
-    for name in ("演练模式", "领取双倍奖励", "启动时切到前台"):
+    for name in ("演练模式", "领取双倍奖励", "启动时切到前台", "当队长", "当队员"):
         if not isinstance(data[name], bool):
             raise ConfigError(f"用户设置中的「{name}」必须是 true 或 false")
+
+    if not data["当队长"] and not data["当队员"]:
+        raise ConfigError(
+            "用户设置中的「当队长」「当队员」不能都是 false——那等于什么都不做。"
+            "至少打开一个"
+        )
 
     limit = data["每天最多局数"]
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
@@ -384,7 +461,9 @@ def _parse_user_config(path: Path) -> dict:
         "post_action_delay_min_ms": delay["最短"],
         "post_action_delay_max_ms": delay["最长"],
         "focus_game_window": data["启动时切到前台"],
-        "merge_rules": _parse_merge_rules(data["英雄合成规则"]),
+        "play_as_captain": data["当队长"],
+        "play_as_member": data["当队员"],
+        "roles": _parse_roles(data["角色配置"], path),
     }
 
 
@@ -501,7 +580,10 @@ def load_runtime_config(
         normalize_window_size=normalize_window_size,
         focus_game_window=user["focus_game_window"],
         unknown_grace_seconds=float(unknown_grace_seconds),
-        merge_rules=user["merge_rules"],
+        merge_rules=user["roles"]["队长"].merge_rules,
+        play_as_captain=user["play_as_captain"],
+        play_as_member=user["play_as_member"],
+        roles=user["roles"],
         daily_battle_limit=user["daily_battle_limit"],
         daily_progress_file=Path(daily_progress_file),
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
