@@ -32,10 +32,12 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
 from wechat_helper.team_workflow import (
+    ACTION_CLAIM_DOUBLE_REWARD,
     ACTION_CLOSE_INVITE_DIALOG,
     ACTION_MERGE,
     ACTION_OPEN_INVITE_LIST,
     ACTION_OPEN_UPGRADE,
+    ACTION_RETURN_TO_LOBBY,
     ACTION_SUMMON,
     TeamWorkflowEngine,
 )
@@ -1107,50 +1109,91 @@ class DailyBattleLimitTests(unittest.TestCase):
 
 
 class BattleFailureTests(unittest.TestCase):
-    """战斗失败必须**暂停**，绝不自动开下一局。
+    """战斗失败：点「返回」接着打下一局，与胜利同一条路。
 
-    CLAUDE.md 的规则原文：「失败默认暂停，不自动消耗下一张挑战票」。此前这条
-    规则**根本没有实现**——引擎里压根没有失败分支，而失败页在识别层又被判成
-    `VICTORY_RESULT`（版式几乎一样，底部同是「双倍奖励」+「返回」），于是走的
-    是胜利那条路：点「返回」→ 重置本局 → 记一局 → 开下一局。
+    这里曾经是**暂停**，依据是 CLAUDE.md 的「失败默认暂停，不自动消耗下一张
+    挑战票」。使用者实测推翻了那条规则的前提：**票在开局时就已经扣掉了**，输赢
+    都一样。既然停在失败页保不住任何东西，那条规则就只剩代价——每输一局都要人
+    工按一次 F8，而无人值守正是这个程序存在的理由。
 
-    三条性质都得守住，缺一条这规则就是空的：不产生任何意图（尤其不点「返回」）、
-    暂停并说明原因、**不计入每日局数**（输了不该占掉当天的额度）。
+    随之翻转的还有计数：输掉的局同样**要计入每日局数**。额度限的是"今天打几
+    局"，而一局的成本（那张票）已经付了；不计的话，`每天最多局数` 挡不住连输，
+    票会一直被消耗到用光。现在这条限额是连输时唯一的刹车。
+
+    另外必须重置本局会话——从失败页回大厅走的是 `TEAM_LOBBY_EMPTY`，**不经过
+    主城**，漏了重置的话下一局的「发布招募」「一键邀请」幂等标记还是上一局的
+    已完成状态，队伍永远招不满。
     """
 
     @staticmethod
-    def _engine(progress=None):
-        engine, controller, _clock = _build_engine()
+    def _engine(progress=None, **kwargs):
+        engine, controller, _clock = _build_engine(**kwargs)
         if progress is not None:
             engine.daily_progress = progress
         return engine, controller
 
-    def test_failure_produces_no_intent_at_all(self):
+    def test_failure_clicks_return_like_a_victory_does(self):
         engine, _controller = self._engine()
 
-        self.assertIsNone(
-            engine.step("FAILURE_RESULT", confidence=0.95),
-            msg="失败页上点「返回」就会开下一局，等于自动消耗下一张挑战票",
-        )
+        intent = engine.step("FAILURE_RESULT", confidence=0.95)
 
-    def test_failure_pauses_and_says_why(self):
+        self.assertIsNotNone(intent, msg="停在失败页保不住票，只会让程序停摆")
+        self.assertEqual(intent.action, ACTION_RETURN_TO_LOBBY)
+
+    def test_failure_does_not_pause(self):
         engine, controller = self._engine()
 
-        with self.assertLogs("wechat_helper", level="INFO") as captured:
-            engine.step("FAILURE_RESULT", confidence=0.95)
+        engine.step("FAILURE_RESULT", confidence=0.95)
 
-        self.assertEqual(controller.state, RuntimeState.PAUSED)
-        self.assertEqual(controller.last_action, "pause_battle_failed")
-        self.assertTrue(
-            any("失败" in line for line in captured.output),
-            msg=f"暂停必须说明原因，实际：{captured.output}",
-        )
+        self.assertEqual(controller.state, RuntimeState.RUNNING)
 
-    def test_a_lost_battle_does_not_use_up_a_daily_slot(self):
+    def test_a_lost_battle_still_uses_up_a_daily_slot(self):
+        """票已经扣了，额度就得跟着扣——否则连输时没有任何东西拦得住。"""
         progress = _FakeDailyProgress()
         engine, _controller = self._engine(progress)
 
         engine.step("FAILURE_RESULT", confidence=0.95)
         engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
 
-        self.assertEqual(progress.recorded, 0, msg="输了不该占掉当天的额度")
+        self.assertEqual(progress.recorded, 1)
+
+    def test_does_not_count_while_still_on_the_failure_page(self):
+        progress = _FakeDailyProgress()
+        engine, _controller = self._engine(progress)
+
+        engine.step("FAILURE_RESULT", confidence=0.95)
+        engine.step("FAILURE_RESULT", confidence=0.95)
+
+        self.assertEqual(progress.recorded, 0)
+
+    def test_leaving_the_failure_page_clears_the_per_round_flags(self):
+        """不清的话，下一局不会再发布招募、也不会再点挑战。"""
+        engine, _controller = self._engine()
+        engine.session.recruit_published = True
+        engine.session.challenge_started = True
+
+        engine.step("FAILURE_RESULT", confidence=0.95)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertFalse(engine.session.recruit_published)
+        self.assertFalse(engine.session.challenge_started)
+
+    def test_never_claims_the_double_reward_on_a_loss(self):
+        """输了那一页的「双倍奖励」翻的是零，白扣一次每日次数。"""
+        engine, _controller = self._engine(claim_double_reward=True)
+
+        intent = engine.step("FAILURE_RESULT", confidence=0.95)
+
+        self.assertNotEqual(intent.action, ACTION_CLAIM_DOUBLE_REWARD)
+
+    def test_the_daily_limit_still_stops_a_losing_streak(self):
+        """连输的刹车就是这条限额，它必须照常在 `TEAM_READY` 拦住。"""
+        progress = _FakeDailyProgress(reached=True)
+        engine, controller = self._engine(progress)
+
+        intent = engine.step(
+            "TEAM_READY", confidence=0.95, lobby=DailyBattleLimitTests._lobby()
+        )
+
+        self.assertIsNone(intent)
+        self.assertEqual(controller.last_action, "pause_daily_limit_reached")

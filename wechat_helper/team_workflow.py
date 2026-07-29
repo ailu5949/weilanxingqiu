@@ -57,9 +57,11 @@
    拾取并自动滚动、2~3 秒后自停，届时点宝箱外空白处即可关闭。滚动期间点击
    无害（只是关不掉），因此按固定间隔重试比做多帧差分简单，且少一处误判源；
 6. 胜利结算只点「返回」，绝不点同页的「双倍奖励」（后者会额外消耗次数，
-   已列入 `actions.FORBIDDEN_CLICK_ACTIONS`）；离开 `VICTORY_RESULT` 即视为
-   一局结束，自动重置本局会话变量，使下一局能重新发布招募与发起挑战；
-7. 每局（引擎观测到状态重新回到 `MAIN_CITY`，离开 `VICTORY_RESULT`，
+   已列入 `actions.FORBIDDEN_CLICK_ACTIONS`）；**失败结算走同一条路**——也点
+   「返回」接着打下一局（票在开局时已扣，停下来保不住任何东西），但无论开关
+   如何都不领双倍奖励。离开这两页中的任何一页即视为一局结束，自动重置本局
+   会话变量并记一笔当日局数，使下一局能重新发布招募与发起挑战；
+7. 每局（引擎观测到状态重新回到 `MAIN_CITY`，离开结算页，
    或调用方显式调用
    :meth:`TeamWorkflowEngine.reset_session`）必须重置
    `recruit_published`/`bulk_invited`/`challenge_started`/`summon_count`/
@@ -179,6 +181,15 @@ ACTION_JOIN_TEAM = "加入按钮"
 MEMBER_IN_TEAM_STATES = frozenset(
     {"MEMBER_WAITING", "BATTLE", "BOSS_CHEST", "VICTORY_RESULT", "FAILURE_RESULT"}
 )
+
+#: 一局的两个终点。**胜负在流程上是同一件事**：都点「返回」回大厅、都重置本局
+#: 会话、都记一笔当日局数。
+#:
+#: 曾经只有胜利算一局，失败则暂停不计——依据是「不自动消耗下一张挑战票」。使用
+#: 者实测推翻了那个前提：**票在开局时就已经扣掉了**，停在失败页保不住任何东西，
+#: 只是让程序每输一局就停摆一次。计数跟着翻转也是同一个道理：成本已经付了，
+#: 额度就得记上，而且连输时 `每天最多局数` 是唯一拦得住继续消耗的东西。
+RESULT_STATES = frozenset({"VICTORY_RESULT", "FAILURE_RESULT"})
 
 #: 连续召唤多少次而场上英雄数一点没涨，就认定这个「空位」是假的、停止召唤。
 #:
@@ -432,13 +443,17 @@ class TeamWorkflowEngine:
             if self._current_state == "BOSS_CHEST":
                 # 离开宝箱页：下一次开箱是新的一轮，等待重新计时。
                 self._chest_attempt_at = None
-            if self._current_state == "VICTORY_RESULT":
-                # 胜利结算结束即一局结束，回到组队大厅就是新的一局：本局的
+            if self._current_state in RESULT_STATES:
+                # 结算页结束即一局结束，回到组队大厅就是新的一局：本局的
                 # 幂等标记必须清零，否则下一局不会再发布招募、也不会再挑战。
                 self.reset_session()
-                # 计数点选在**离开**胜利结算而不是进入：进入之后还可能停在
+                # 计数点选在**离开**结算页而不是进入：进入之后还可能停在
                 # 那一页好几帧，按帧计会重复计数。
+                # 胜负都记：票在开局时就扣掉了，输赢不影响成本。
                 self._record_battle_finished()
+            if state == "FAILURE_RESULT":
+                # 在**进入**时打，因为失败页会停留好几帧，写在决策里会刷屏。
+                logger.info("战斗失败，点「返回」回大厅继续下一局（挑战票在开局时已扣）")
             if self._team_mode is TeamMode.MEMBER_JOIN:
                 self._track_member_kick(state)
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
@@ -562,7 +577,7 @@ class TeamWorkflowEngine:
         if state == "VICTORY_RESULT":
             return self._decide_victory(state, confidence)
         if state == "FAILURE_RESULT":
-            return self._decide_failure()
+            return self._decide_failure(state, confidence)
         return None
 
     def _decide_member_join(
@@ -610,7 +625,7 @@ class TeamWorkflowEngine:
         if state == "VICTORY_RESULT":
             return self._decide_victory(state, confidence)
         if state == "FAILURE_RESULT":
-            return self._decide_failure()
+            return self._decide_failure(state, confidence)
         return None
 
     def _decide_recruit_channel(
@@ -718,22 +733,21 @@ class TeamWorkflowEngine:
         self._last_wait_reason = reason
         logger.info(reason)
 
-    def _decide_failure(self) -> ActionIntent | None:
-        """战斗失败：**暂停，什么都不点**。
+    def _decide_failure(self, state: str, confidence: float) -> ActionIntent | None:
+        """战斗失败：点「返回」，接着打下一局。
 
-        失败页与胜利页版式几乎一样，底部同是「双倍奖励」+「返回」。在这里点
-        「返回」会回到大厅、重置本局、开下一局——也就是**自动消耗下一张挑战
-        票**，正是 CLAUDE.md 明确禁止的那件事（「失败默认暂停，不自动消耗下
-        一张挑战票」）。要不要再来一局是使用者的决定，不是程序的。
+        这里曾经是暂停，理由是「在失败页点返回等于自动消耗下一张挑战票」。那个
+        理由是错的——**票在开局时就已经扣掉了**，胜负都一样。停在这一页保不住
+        任何东西，代价却是每输一局都要人工按一次 F8。
 
-        也**不记入每日局数**：那个额度是给打完的局用的，输掉的不该占。
+        与胜利页只差一处：**绝不领双倍奖励**。输了那一页的「双倍奖励」翻的是零，
+        白扣一次每日次数，所以不看 `claim_double_reward` 开关。
+
+        本局的清理（重置会话、记一笔当日局数）不在这里做，而在 `step` 观测到
+        **离开**结算页时统一做——停在这一页的那几帧不能重复计数。日志同理，
+        由进入该页时打一次，这里每帧都会被调用。
         """
-        self._controller.pause("pause_battle_failed")
-        logger.info(
-            "战斗失败，已暂停。挑战票不会被自动消耗，确认后按 F8 继续；"
-            "本局不计入每日局数"
-        )
-        return None
+        return self._make_intent(ACTION_RETURN_TO_LOBBY, state, confidence)
 
     def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
         """回填 `ActionExecutor.execute` 的执行结果，确认成功后才置位幂等标志。

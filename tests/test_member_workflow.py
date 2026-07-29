@@ -264,14 +264,18 @@ class RouteIsolationTests(unittest.TestCase):
             with self.subTest(状态=state):
                 self.assertIsNone(engine.step(state, 0.95, recruit=_snapshot()))
 
-    def test_the_member_route_still_fights_and_still_stops_on_defeat(self):
-        """战斗、宝箱、结算三段两条路线完全一样，尤其是失败要暂停。"""
+    def test_the_member_route_handles_defeat_the_same_way_the_captain_does(self):
+        """战斗、宝箱、结算三段两条路线完全一样，失败也一样：点「返回」接着打。
+
+        队员这条路线尤其不能停——队员输了之后要重新回招募频道抢队，中间隔着
+        好几个页面，停在失败页等于整条路线断在这里。
+        """
         engine = _engine()
 
         intent = engine.step("FAILURE_RESULT", 0.95)
 
-        self.assertIsNone(intent)
-        self.assertEqual(engine._controller.state, RuntimeState.PAUSED)  # noqa: SLF001
+        self.assertEqual(intent.action, "返回按钮")
+        self.assertEqual(engine._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
 
 
 class ScrollGestureTests(unittest.TestCase):
