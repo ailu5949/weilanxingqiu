@@ -215,5 +215,50 @@ class BonusUpgradePageTests(unittest.TestCase):
                 self.assertEqual(_confirm(tracker, _load(path)), "UPGRADE_SELECTION")
 
 
+#: 宝箱奖励页的两种文案。评价词随开箱结果变化，颜色也跟着变。
+BOSS_CHEST_FRAMES = (
+    "用户游戏截图/Windows图8_宝箱奖励.png",           # 蓝色「幸运！」
+    "用户游戏截图/测试/宝箱奖励_超爽文案.png",         # 金色「超爽！！！」
+)
+
+
+class BossChestVariantTests(unittest.TestCase):
+    """宝箱奖励页的**评价文案会变**，锚点不能框在它上面。
+
+    实机 2026-07-29 10:54 停在 UNKNOWN 并暂停 20 秒后退出。程序自己存下的现场
+    帧显示那是一张标准的宝箱奖励页（第 7 层、波次 7、「点击空白处关闭」都在），
+    只是开箱评价从取材图的蓝色「幸运！」变成了金色「超爽！！！」——而
+    `BOSS_CHEST` 的两个锚点里有一个正好框在那几个字上：
+
+        关闭提示 0.946（命中）  幸运文本 0.570（落空）  →  1/2，判不出来
+
+    这与「资源栏」锚点框在会变的银币数量上是**同一类选材错误**，不是阈值问题：
+    换的是内容本身，滑动搜索也救不回来。
+
+    换上的「宝箱底栏」是箱体下沿的装饰横栏，不随开箱结果变化。它的有效性由
+    **另一次真实采集**给出（模板取自图8，验证在这张实机帧上），这正是「幸运
+    文本」当初缺的那一步——只在取材图上自比对必然接近 1.000，什么也证明不了。
+    """
+
+    def test_both_wordings_are_recognised(self):
+        for path in BOSS_CHEST_FRAMES:
+            with self.subTest(画面=path):
+                tracker = WorkflowStateTracker.build()
+                self.assertEqual(_confirm(tracker, _load(path)), "BOSS_CHEST")
+
+    def test_the_chest_anchor_does_not_sit_on_the_changing_wording(self):
+        """把评价文案整块涂掉，仍应认得出——锚点不许依赖它。"""
+        frame = _load(BOSS_CHEST_FRAMES[0])
+        painted = frame.copy()
+        width, height = painted.size
+        painted.paste(
+            (30, 30, 30),
+            (int(0.28 * width), int(0.45 * height), int(0.72 * width), int(0.53 * height)),
+        )
+
+        tracker = WorkflowStateTracker.build()
+        self.assertEqual(_confirm(tracker, painted), "BOSS_CHEST")
+
+
 if __name__ == "__main__":
     unittest.main()

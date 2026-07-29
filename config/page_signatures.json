@@ -201,9 +201,14 @@
       "timeout_ms": 3000,
       "anchors": [
         {
-          "name": "幸运文本",
+          "name": "宝箱底栏",
           "source_image": "Windows图8_宝箱奖励.png",
-          "region": [0.30, 0.46, 0.40, 0.06]
+          "region": [0.10, 0.735, 0.80, 0.045]
+        },
+        {
+          "name": "宝箱顶部左肩",
+          "source_image": "Windows图8_宝箱奖励.png",
+          "region": [0.05, 0.465, 0.20, 0.045]
         },
         {
           "name": "关闭提示",
