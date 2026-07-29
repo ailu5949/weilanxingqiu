@@ -1841,3 +1841,158 @@ class RecruitPointsAreInClientPixelsTests(unittest.TestCase):
         report = runner.tick(_frame(), 1000.0)
 
         self.assertEqual(report.intent.point, (299, 558))
+
+
+class SlotIdentityMemoryTests(unittest.TestCase):
+    """逐格记住已经认出来的英雄，扛过攻击动画。
+
+    实机现场：8 个占用格里 4 格认不出，而其中格 4 的最高分候选**就是正确答案**
+    （河掌柜1星 0.414），只是够不着 0.6 的门槛；同一局的格 9 是一模一样的
+    河掌柜1星，却拿到 0.715。使用者确认那两格当时正处在**攻击动画**中。
+
+    英雄在战斗里一直在攻击，任意一帧都有若干格在动画里。而合成要求**同一帧**
+    认出配对的两格——这个概率被动画压得很低，实机 40 秒一次都没撞上。
+
+    所以按格记忆：认出来一次就记住，之后那一格认不出时沿用。**这不是猜**——
+    格子里的英雄不会自己变身，能改变它的只有合成与召唤，而两者都是本程序自己
+    发起的，发起时把对应格位的记忆清掉即可。
+
+    降阈值不是选项：格 10 的最高分是**雪姬**1星 0.422，真值却是安妮。降到 0.4
+    就会把安妮当雪姬合掉。宁可不合，不能合错。
+    """
+
+    class _Board:
+        def __init__(self):
+            from wechat_helper.board_detector import SlotState
+
+            self.slots = tuple([SlotState.OCCUPIED] * 2 + [SlotState.LOCKED] * 10)
+            self.occupied_count = 2
+            self.unlocked_count = 2
+            self.empty_count = 0
+
+    def _runner(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.6),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+        )
+
+    def _slots(self, runner, first, second):
+        """喂一帧识别结果，返回合并记忆之后的逐格身份。"""
+        runner._hero_detector = self._Heroes(first, second)  # noqa: SLF001
+        runner._star_detector = self._Stars(first, second)  # noqa: SLF001
+        return runner._board_slots(_frame(), self._Board())  # noqa: SLF001
+
+    class _Heroes:
+        def __init__(self, *cells):
+            self.cells = cells
+
+        def identify_board(self, frame, board, *, mirrored=False):
+            from wechat_helper.hero_detector import HeroIdentity
+
+            return tuple(
+                HeroIdentity(hero=cell[0], score=0.9) if cell else None
+                for cell in self.cells
+            ) + (None,) * 10
+
+    class _Stars:
+        def __init__(self, *cells):
+            self.cells = cells
+
+        def detect_board(self, frame, board, identities, *, mirrored=False):
+            from wechat_helper.star_detector import StarLevel
+
+            return tuple(
+                StarLevel(star=cell[1], score=0.9, margin=0.3) if cell else None
+                for cell in self.cells
+            ) + (None,) * 10
+
+    def test_a_slot_that_goes_unrecognised_keeps_its_last_identity(self):
+        runner = self._runner()
+        self._slots(runner, ("河掌柜", 1), ("河掌柜", 1))
+
+        slots = self._slots(runner, None, ("河掌柜", 1))  # 格 0 正在攻击
+
+        self.assertEqual(slots[0], ("河掌柜", 1))
+        self.assertEqual(slots[1], ("河掌柜", 1))
+
+    def test_a_fresh_reading_wins_over_the_remembered_one(self):
+        """记忆只是补空缺，认得出来时永远以当帧为准。"""
+        runner = self._runner()
+        self._slots(runner, ("河掌柜", 1), None)
+
+        slots = self._slots(runner, ("河掌柜", 2), None)
+
+        self.assertEqual(slots[0], ("河掌柜", 2))
+
+    def test_an_emptied_slot_forgets_what_used_to_stand_there(self):
+        """格子空了还沿用旧身份，就会拿一个已经不存在的英雄去配对。"""
+        from wechat_helper.board_detector import SlotState
+
+        runner = self._runner()
+        self._slots(runner, ("河掌柜", 1), ("安妮", 1))
+
+        board = self._Board()
+        board.slots = (SlotState.EMPTY,) + board.slots[1:]
+        runner._hero_detector = self._Heroes(None, None)  # noqa: SLF001
+        runner._star_detector = self._Stars(None, None)  # noqa: SLF001
+        slots = runner._board_slots(_frame(), board)  # noqa: SLF001
+
+        self.assertIsNone(slots[0])
+
+    def test_a_merge_clears_both_slots(self):
+        """合成之后那两格一个空了、一个升星，旧身份全部作废。"""
+        from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+        from wechat_helper.team_workflow import ACTION_MERGE
+
+        runner = self._runner()
+        self._slots(runner, ("河掌柜", 1), ("河掌柜", 1))
+
+        runner._last_merge_pair = (0, 1)  # noqa: SLF001
+        runner._on_action_result(  # noqa: SLF001
+            ActionIntent(
+                action=ACTION_MERGE,
+                kind=ActionKind.DRAG,
+                state="BATTLE",
+                state_version=1,
+                reason="合成 格0+格1",
+                drag_from=(1, 2),
+                drag_to=(3, 4),
+            ),
+            ActionOutcome.EXECUTED,
+        )
+        slots = self._slots(runner, None, None)
+
+        self.assertEqual(slots[:2], [None, None])
+
+    def test_the_merge_clearing_is_wired_to_the_real_result_path(self):
+        """测试里直接调 `_forget_merged_slots` 不算接通——真实路径是执行回填。"""
+        import inspect
+
+        source = inspect.getsource(AutomationRunner.tick)
+
+        self.assertIn("_on_action_result", source)
+
+    def test_a_new_battle_starts_with_a_blank_memory(self):
+        runner = self._runner()
+        self._slots(runner, ("河掌柜", 1), ("安妮", 1))
+
+        runner._forget_slot_identities()  # noqa: SLF001
+        slots = self._slots(runner, None, None)
+
+        self.assertEqual(slots[:2], [None, None])

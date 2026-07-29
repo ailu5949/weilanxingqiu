@@ -36,6 +36,7 @@ import time
 from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
+from wechat_helper.board_detector import SlotState
 from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import (
@@ -49,6 +50,7 @@ from wechat_helper.policy.battle_policy import (
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
+from wechat_helper.team_workflow import ACTION_MERGE
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -173,6 +175,15 @@ class AutomationRunner:
         self._now = now if now is not None else datetime.now
         #: 上一帧的已确认状态，用来只在**进入**结算页那一次留档。
         self._last_state_for_record: str | None = None
+        #: 逐格记住已经认出来的「英雄 + 星级」，用来扛过攻击动画。
+        #:
+        #: 战斗里英雄一直在攻击，任意一帧都有若干格在动画中，识别分数被压到
+        #: 阈值以下。而合成要求**同一帧**认出配对的两格——实机上 40 秒一次都没
+        #: 撞上。认出来一次就记住，之后那一格认不出时沿用；格子状态一变（空了、
+        #: 锁了）或本程序合掉了它，记忆立刻作废。
+        self._slot_identities: dict[int, tuple[str, int | None]] = {}
+        #: 最近一次决定要合的那一对格位（意图本身不携带格位下标）。
+        self._last_merge_pair: tuple[int, int] | None = None
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
@@ -443,6 +454,7 @@ class AutomationRunner:
             # 带进新的一局的话，`已解锁 < 12` 会一直为假，僵局这条保护通道
             # 整局失效——棋盘真锁死时就再也没人打破它。
             self._unlock_floor.reset()
+            self._forget_slot_identities()
             self._forced_confirmer.reset()
             # 去重窗口也清空：新的一局第一次出现的结论应当照常记下来，
             # 而不是因为上一局记过就被吞掉。
@@ -484,6 +496,7 @@ class AutomationRunner:
         self._executor.confirm_state(self._engine.current_state, self._engine.state_version)
         outcome = self._executor.execute(intent)
         self._engine.notify_result(intent, outcome)
+        self._on_action_result(intent, outcome)
         self._log_outcome(intent, outcome)
 
         return TickReport(
@@ -591,6 +604,8 @@ class AutomationRunner:
         board = self._board_detector.detect(frame, mirrored=mirrored)
         resources = self._resource_detector.detect(frame)
         merge_pair = self._find_merge_pair(frame, board)
+        # 记下来供执行成功后清理身份记忆——意图本身不携带格位。
+        self._last_merge_pair = merge_pair
         logger.debug(
             "棋盘：已解锁 %s / 占用 %s；召唤 %s、强化 %s；可合成 %s",
             board.unlocked_count,
@@ -681,20 +696,61 @@ class AutomationRunner:
         stars = self._star_detector.detect_board(
             frame, board, identities, mirrored=mirrored
         )
+        remembered = self._slot_identities
 
         slots: list[tuple[str, int | None] | None] = []
         for index, star in enumerate(stars):
+            states = getattr(board, "slots", ())
+            if index < len(states) and states[index] is not SlotState.OCCUPIED:
+                # 格子空了/锁着，旧身份立刻作废——留着会拿一个已经不存在的
+                # 英雄去配对。
+                remembered.pop(index, None)
             identity = identities[index] if index < len(identities) else None
             if star is None:
                 # 身份认得出就留着（只计数、不配对）；两个都认不出才记空。
-                slots.append((identity.hero, None) if identity is not None else None)
+                if identity is not None:
+                    slots.append((identity.hero, None))
+                else:
+                    slots.append(remembered.get(index))
                 continue
             if identity is not None:
+                remembered[index] = (identity.hero, star.star)
                 slots.append((identity.hero, star.star))
                 continue
-            joint = self._star_detector.identify(frame, index)
-            slots.append((joint.hero, joint.star) if joint is not None else None)
+            joint = self._star_detector.identify(frame, index, mirrored=mirrored)
+            if joint is not None:
+                remembered[index] = (joint.hero, joint.star)
+                slots.append((joint.hero, joint.star))
+            else:
+                slots.append(remembered.get(index))
         return slots
+
+    def _on_action_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
+        """动作真的执行了之后，本层需要跟着更新的东西。
+
+        目前只有一件：合成成功后把那两格的身份记忆清掉。放在这里而不是
+        `_forget_merged_slots` 的调用方各自记得调——那种"记得调"的约定正是本
+        项目反复出问题的地方。
+        """
+        if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+            return
+        if intent.action == ACTION_MERGE:
+            self._forget_merged_slots(self._last_merge_pair)
+
+    def _forget_slot_identities(self) -> None:
+        """整盘忘掉——离开战斗、或一局结束时调用。"""
+        self._slot_identities.clear()
+
+    def _forget_merged_slots(self, pair) -> None:
+        """合成之后那两格的旧身份全部作废：一个空了，另一个升了星。
+
+        这是记忆机制唯一可能变陈旧的地方，也正是它敢用的理由——能改变格子内容
+        的只有合成与召唤，两者都是本程序自己发起的，发起时清掉即可。
+        """
+        if not pair:
+            return
+        for index in pair:
+            self._slot_identities.pop(index, None)
 
     def _merge_pair_from_slots(
         self,
