@@ -45,8 +45,12 @@
    下一次 `step` 会重新产生同一意图（重试），重试期间的重复点击风险由
    `ActionExecutor` 的冷却门控兜底；
 2. 两个邀请动作都完成后进入等待阶段，若等待时长超过 `invite_timeout_seconds`
-   （可配置，默认 30 秒）仍未离开 `INVITE_DIALOG` 状态，调用
-   `RuntimeController.pause("pause_invite_timeout")` 暂停并记录；
+   （可配置，默认 30 秒）仍未离开 `INVITE_DIALOG` 状态，**清掉两个幂等标记并
+   重新邀请一轮**（见 `_decide_invite_dialog` 末尾），不暂停。
+   早期实现是在这里 `pause("pause_invite_timeout")`，但等不到野队队友是常态而
+   不是异常：暂停等于每次没人来都要人工按一次 F8 恢复，而挂机的前提就是人不在
+   电脑前。重新邀请是唯一能自己走下去的处理方式；轮数记进日志，真出问题时从
+   「第 N 轮邀请」的增长看得出来；
 3. `TEAM_READY` 状态下只有 `team_policy.decide_challenge` 返回 `CHALLENGE`
    （队友已加入、挑战按钮可用、票券数量大于零）时才产生点击「挑战」的意图，
    同样一局只成功执行一次（`challenge_started`）；票券为 0 或未识别时暂停
