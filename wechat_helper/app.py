@@ -97,6 +97,17 @@ def preflight_check() -> dict:
             "本次按队长跑。只想跑队员的话，把「当队长」改成 false"
         )
     report["merge_rules"] = config.merge_rules
+    # 配了没有字模的难度层不会报错，只会永远勾不上：招募频道里那一行被判成
+    # 「认不出」并跳过（`recruit_detector._row_layer` 刻意不凑最接近的）。配置
+    # 界面能把这类层置灰，但控制台入口的使用者看不到界面，这里是唯一说得出这件
+    # 事的地方。**键恒存在**（干净时为空元组）：条件性存在的键会让消费方不得不
+    # 写 `.get()` 并自己猜一个默认值。
+    from wechat_helper.difficulty_catalog import layers_without_templates
+
+    report["难度层缺字模"] = {
+        role: layers_without_templates(settings.difficulty_layers)
+        for role, settings in config.roles.items()
+    }
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
@@ -285,6 +296,13 @@ def main(argv: list[str] | None = None) -> int:
         "记录战斗结果："
         + ("开（每局结算页存一张到 战斗记录/年-月-日/）" if report["record_battle_results"] else "关")
     )
+    for role, missing in report["难度层缺字模"].items():
+        if missing:
+            print(
+                f"⚠ {role} 配了没有字模的难度层：{'、'.join(missing)}"
+                "　← 招募频道里认不出这些层，配了也永远勾不上（不会报错）。"
+                "要用它们得先补 recruit_detector 的字模取材"
+            )
     print(
         f"客户区尺寸（配置值）：{report['client_size'][0]}x{report['client_size'][1]}"
         "　← 实机首帧会自检，不符会告警"

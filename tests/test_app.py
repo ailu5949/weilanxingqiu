@@ -84,5 +84,79 @@ class CheckCommandTests(unittest.TestCase):
             self.assertIn(section, output)
 
 
+class DifficultyLayerTemplateCheckTests(unittest.TestCase):
+    """配了没有字模的难度层是**静默失效**，控制台入口必须有一处说出来。
+
+    招募频道里认层名靠字模，目前只有 8 个层有取材（彩虹1~5层、第10~12层）。
+    `recruit_detector._row_layer()` 对没字模的层返回 None 并跳过那一行、绝不凑
+    最接近的。于是配一个第9层的表现是：程序照跑、日志安静、那一层永远勾不上，
+    没有任何一处报错。
+
+    配置界面能把这类层置灰，但用 `python -m wechat_helper` 的人看不到界面。
+
+    这几条测试刻意**不断言当前配置里有没有这种层**——难度层数是使用者随时会改
+    的日常配置项，那样断言等于每次调难度都要顺带改测试。断言的是「报告与配置
+    自洽」以及「非空时命令确实会警告」。
+    """
+
+    def _run_check(self) -> tuple[int, str]:
+        import contextlib
+        import io
+
+        from wechat_helper.app import main
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--check"])
+        return code, buffer.getvalue()
+
+    def test_report_always_carries_the_key(self):
+        """键恒存在：条件性存在的键会让消费方不得不写 .get() 并猜默认值。"""
+        from wechat_helper.app import preflight_check
+
+        self.assertIn("难度层缺字模", preflight_check())
+
+    def test_report_has_one_entry_per_role(self):
+        from wechat_helper.app import preflight_check
+
+        missing = preflight_check()["难度层缺字模"]
+
+        self.assertEqual(sorted(missing), ["队员", "队长"])
+
+    def test_report_agrees_with_the_configured_layers(self):
+        """报告必须真的由配置算出来，而不是恒为空——恒为空的检查等于没有检查。"""
+        from wechat_helper.app import preflight_check
+        from wechat_helper.config import load_runtime_config
+        from wechat_helper.difficulty_catalog import layers_without_templates
+
+        report = preflight_check()
+        config = load_runtime_config()
+
+        for role, settings in config.roles.items():
+            self.assertEqual(
+                report["难度层缺字模"][role],
+                layers_without_templates(settings.difficulty_layers),
+            )
+
+    def test_captain_has_no_configured_layers_so_never_reports_missing_ones(self):
+        """队长不进招募频道筛难度，`difficulty_layers` 恒为空元组。"""
+        from wechat_helper.app import preflight_check
+
+        self.assertEqual(preflight_check()["难度层缺字模"]["队长"], ())
+
+    def test_check_command_warns_exactly_when_a_configured_layer_lacks_a_template(self):
+        from wechat_helper.app import preflight_check
+
+        report = preflight_check()
+        _code, output = self._run_check()
+
+        has_missing = any(report["难度层缺字模"].values())
+        self.assertEqual(
+            "没有字模的难度层" in output,
+            has_missing,
+            msg=f"报告说 {report['难度层缺字模']}，但命令输出与之不符",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
