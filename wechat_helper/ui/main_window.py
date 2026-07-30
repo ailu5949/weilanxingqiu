@@ -36,8 +36,10 @@ from wechat_helper.config_io import (
     load_document,
     save_document,
 )
+from wechat_helper.ui.log_bridge import LogBridge
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
+from wechat_helper.ui.page_log import LogPage
 from wechat_helper.ui.theme import DEFAULT_THEME, PALETTES, build_qss, other_theme
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,10 @@ class MainWindow(QMainWindow):
         self._user_path = Path(user_path)
         #: 每页顶部各有一份保存行；它们控制同一份文档，统一刷新。
         self._save_bars: list[dict] = []
+        #: 日志页有没有「没看过的警告」。在这里显式初始化，不靠 getattr 兜——
+        #: 兜出来的 AttributeError 发生在 Qt 槽函数里，而槽里的异常不会往外抛：
+        #: 表现是程序卡住不动而终端一声不响，排查会绕很久（实测就绕了一次）。
+        self._log_unread = False
 
         # 载入配置。**失败也要把窗口建起来**：配置坏掉的那一刻恰恰最需要界面，
         # 因为配置坏了就打不开等于把唯一的修复工具锁在门后。
@@ -168,6 +174,8 @@ class MainWindow(QMainWindow):
                 page = self._build_basic_page()
             elif key == "coop":
                 page = self._build_coop_page()
+            elif key == "log":
+                page = self._build_log_page()
             else:
                 page = self._build_placeholder_page(label)
             page.setProperty("role", "page")
@@ -240,6 +248,36 @@ class MainWindow(QMainWindow):
         self._coop_page.changed.connect(self._refresh_dirty)
         layout.addWidget(self._coop_page, stretch=1)
         return page
+
+    def _build_log_page(self) -> QWidget:
+        """运行日志页。这里把 `LogBridge` 挂到 root logger 上。
+
+        信号用 `QueuedConnection` 连：`LogBridge.emit()` 在产生日志的那个线程里执行，
+        而 `LogPage.append` 会碰控件，只能在主线程跑。默认的 AutoConnection 在同线程
+        时是直连，跨线程才排队——写成显式的 Queued 是为了让「这里有个线程边界」在
+        代码上看得见，而不是依赖 Qt 猜对。
+        """
+        self._log_page = LogPage()
+        self._log_page.unreadWarning.connect(self._mark_log_unread)
+        self._log_bridge = LogBridge()
+        self._log_bridge.recordArrived.connect(
+            self._log_page.append, Qt.QueuedConnection
+        )
+        self._log_bridge.install()
+        return self._log_page
+
+    def _mark_log_unread(self) -> None:
+        """有 WARNING 及以上时在导航项上点个红点；切到该页即清除。"""
+        if self._current == "log":
+            return
+        self._log_unread = True
+        self._refresh_nav_badges()
+
+    def _refresh_nav_badges(self) -> None:
+        button = self._nav_buttons.get("log")
+        if button is None:
+            return
+        button.setText("运行日志 ●" if self._log_unread else "运行日志")
 
     def _build_save_bar(self, *, secondary: bool = False) -> QWidget:
         """保存行。
@@ -412,6 +450,9 @@ class MainWindow(QMainWindow):
 
     def _select(self, key: str) -> None:
         self._current = key
+        if key == "log":
+            self._log_unread = False
+            self._refresh_nav_badges()
         self._stack.setCurrentWidget(self._pages[key])
         for item_key, button in self._nav_buttons.items():
             # 选中态靠 role 属性切换，而不是逐个改 styleSheet——后者会覆盖整份 QSS。
@@ -438,6 +479,17 @@ class MainWindow(QMainWindow):
         widget.style().unpolish(widget)
         widget.style().polish(widget)
         widget.update()
+
+    def closeEvent(self, event) -> None:
+        """关窗前把日志 handler 摘下来。
+
+        留在 root logger 上而目标控件已经销毁的话，之后任何一条日志都会崩——而那时
+        窗口已经不在了，异常只会打在终端上，看起来像是「关掉界面后程序莫名报错」。
+        """
+        bridge = getattr(self, "_log_bridge", None)
+        if bridge is not None:
+            bridge.uninstall()
+        super().closeEvent(event)
 
     @property
     def theme(self) -> str:

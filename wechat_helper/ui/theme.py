@@ -188,6 +188,10 @@ QPlainTextEdit {{
    写进 QTableWidgetItem 的前景色，而 item 的颜色不受 QSS 直接管辖。 */
 HeroRulesTable {{ qproperty-dimColor: {dim}; }}
 
+/* 日志面板里 WARNING 及以上那些行的文字色。同样得走 qproperty-：它写进的是
+   QTextCharFormat，不受 QSS 直接管辖。 */
+LogPage {{ qproperty-errorColor: {err}; }}
+
 /* 胶囊开关的颜色。走 qproperty- 注入而不是在构造时传调色板：切主题时 Qt 自己
    把新值写回每个实例，不存在「漏掉某个开关没同步」这回事。见 switch.py。 */
 Switch {{
