@@ -1,0 +1,143 @@
+# -*- coding: utf-8 -*-
+"""`config/用户设置.json` 的就地读写，供配置界面使用。
+
+**为什么就地改写、而不是另存一份由界面全量重写：**
+
+那些「说明」数组**本身就是文档**。JSON 没有注释语法，配置里的规则优先级、取值
+范围、每一项为什么默认这么设，全写在「说明」里，别处没有副本——合成规则那节
+20 行说明讲清了「僵局强制合成 → 场上下限 → 逐英雄四项 → 先合低星」这个判定
+顺序，光看字段名看不出来。界面若把它们重排或丢掉，等于删文档，而且删得无声无息。
+
+另存一份还会撞上本项目已经吃过的教训：程序反复重写人工维护的配置文件，风险是
+写入中途崩溃毁掉整份配置、使用者正在编辑时互相覆盖。那正是当初把每日局数进度
+另存 `cache/每日局数.json` 的原因（见 `wechat_helper.daily_progress` 的模块说明）。
+
+**为什么保存前要用真正的解析器试解析：**
+
+`wechat_helper.config` 已有一整套带中文报错的严格校验（逐英雄必须写全四项、
+难度层格式、最短不得大于最长、两个角色不能都关……），且被现有测试覆盖。在界面里
+重写一份校验规则，必然出现「界面放行但程序起不来」或反之的分歧日。所以本模块
+**不实现任何校验**，只是把候选文件交给 `load_runtime_config()` 走一遍，通过才落盘。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import json
+import os
+
+from wechat_helper.config import ConfigError, load_runtime_config
+
+#: 配置里那些写给人看的注释块的键名。本模块只做一件事：原样搬运，绝不生成或修改。
+DESCRIPTION_KEY = "说明"
+
+
+@dataclass
+class UserDocument:
+    """一份已载入的用户设置。
+
+    `data` 是可变的：界面直接改它，改完交给 :func:`save_document`。`mtime_ns`
+    记录载入那一刻磁盘文件的修改时间，用于发现「这份文件在我编辑期间被别人改过」。
+    """
+
+    data: dict
+    path: Path
+    mtime_ns: int = field(default=0)
+
+
+def load_document(path: str | Path) -> UserDocument:
+    """载入用户设置，保留完整结构与键顺序（Python 的 dict 保序）。
+
+    读不出来或不是合法 JSON 对象时抛出 :class:`ConfigError`，异常信息为中文，
+    可直接显示给使用者。
+    """
+    config_path = Path(path)
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"用户设置文件不存在：{config_path}") from exc
+    except OSError as exc:
+        raise ConfigError(f"用户设置文件读不出来：{config_path}，原因：{exc}") from exc
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(
+            f"用户设置文件不是合法的 JSON：{config_path}，原因：{exc}"
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise ConfigError(f"用户设置文件根节点必须是 JSON 对象：{config_path}")
+
+    return UserDocument(data=data, path=config_path, mtime_ns=_mtime_ns(config_path))
+
+
+def save_document(doc: UserDocument, *, runtime_path: str | Path | None = None) -> None:
+    """把 `doc.data` 写回磁盘：先写 .tmp → 试解析 → 通过才 ``os.replace``。
+
+    试解析不通过时抛出 :class:`ConfigError`（中文原文可直接显示），**原文件一点
+    没动**，`.tmp` 也已清理。这个顺序不能调整：先覆盖再校验的话，发现问题时正确
+    的版本已经没了，而使用者手上并没有别的副本。
+    """
+    tmp_path = doc.path.with_name(doc.path.name + ".tmp")
+    payload = json.dumps(doc.data, ensure_ascii=False, indent=2) + "\n"
+    tmp_path.write_text(payload, encoding="utf-8")
+    try:
+        if runtime_path is not None:
+            load_runtime_config(runtime_path, user_path=tmp_path)
+        else:
+            load_runtime_config(user_path=tmp_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.replace(tmp_path, doc.path)
+    doc.mtime_ns = _mtime_ns(doc.path)
+
+
+def detect_external_change(doc: UserDocument) -> bool:
+    """磁盘上的文件是否在载入之后被别人改过。
+
+    文件消失也算改过——那种情况下直接覆盖会凭空造出一个文件，掩盖掉「有人把它
+    删了或移走了」这件事。
+    """
+    return _mtime_ns(doc.path) != doc.mtime_ns
+
+
+def diff_count(current: object, saved: object) -> int:
+    """未保存的修改处数。
+
+    扁平化语义：dict 递归；**基本类型列表整体算 1 项**（拖动排序改了三个位置也
+    只算 1 处改动，因为使用者的心智模型是「我调了一次顺序」）；对象列表按下标
+    递归。所有「说明」键跳过——它们永不变化，计入只会让计数恒偏。
+    """
+    left = _flatten(current)
+    right = _flatten(saved)
+    return sum(
+        1 for key in left.keys() | right.keys() if left.get(key) != right.get(key)
+    )
+
+
+def _flatten(value: object, prefix: str = "", out: dict[str, str] | None = None) -> dict[str, str]:
+    out = {} if out is None else out
+    if isinstance(value, list):
+        if value and isinstance(value[0], dict):
+            for index, item in enumerate(value):
+                _flatten(item, f"{prefix}[{index}]", out)
+        else:
+            out[prefix] = "|".join(str(item) for item in value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key == DESCRIPTION_KEY:
+                continue
+            _flatten(item, f"{prefix}.{key}", out)
+    else:
+        out[prefix] = str(value)
+    return out
+
+
+def _mtime_ns(path: Path) -> int:
+    """文件修改时间（纳秒）；文件不存在时返回 0。"""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
