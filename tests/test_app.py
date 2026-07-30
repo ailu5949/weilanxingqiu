@@ -99,62 +99,55 @@ class DifficultyLayerTemplateCheckTests(unittest.TestCase):
     自洽」以及「非空时命令确实会警告」。
     """
 
-    def _run_check(self) -> tuple[int, str]:
+    @classmethod
+    def setUpClass(cls):
+        """报告与命令输出各取一次就够——两者都是只读断言的对象。
+
+        `preflight_check()` 要建星级识别器与整条主循环装配，约 1.5 秒；每个用例
+        各跑一次纯属浪费，而慢测试会磨掉 TDD 循环。
+        """
         import contextlib
         import io
 
-        from wechat_helper.app import main
+        from wechat_helper.app import main, preflight_check
 
+        cls.report = preflight_check()
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
-            code = main(["--check"])
-        return code, buffer.getvalue()
+            cls.exit_code = main(["--check"])
+        cls.output = buffer.getvalue()
 
     def test_report_always_carries_the_key(self):
         """键恒存在：条件性存在的键会让消费方不得不写 .get() 并猜默认值。"""
-        from wechat_helper.app import preflight_check
-
-        self.assertIn("难度层缺字模", preflight_check())
+        self.assertIn("难度层缺字模", self.report)
 
     def test_report_has_one_entry_per_role(self):
-        from wechat_helper.app import preflight_check
-
-        missing = preflight_check()["难度层缺字模"]
-
-        self.assertEqual(sorted(missing), ["队员", "队长"])
+        self.assertEqual(sorted(self.report["难度层缺字模"]), ["队员", "队长"])
 
     def test_report_agrees_with_the_configured_layers(self):
         """报告必须真的由配置算出来，而不是恒为空——恒为空的检查等于没有检查。"""
-        from wechat_helper.app import preflight_check
         from wechat_helper.config import load_runtime_config
         from wechat_helper.difficulty_catalog import layers_without_templates
 
-        report = preflight_check()
         config = load_runtime_config()
 
         for role, settings in config.roles.items():
             self.assertEqual(
-                report["难度层缺字模"][role],
+                self.report["难度层缺字模"][role],
                 layers_without_templates(settings.difficulty_layers),
             )
 
     def test_captain_has_no_configured_layers_so_never_reports_missing_ones(self):
         """队长不进招募频道筛难度，`difficulty_layers` 恒为空元组。"""
-        from wechat_helper.app import preflight_check
-
-        self.assertEqual(preflight_check()["难度层缺字模"]["队长"], ())
+        self.assertEqual(self.report["难度层缺字模"]["队长"], ())
 
     def test_check_command_warns_exactly_when_a_configured_layer_lacks_a_template(self):
-        from wechat_helper.app import preflight_check
+        has_missing = any(self.report["难度层缺字模"].values())
 
-        report = preflight_check()
-        _code, output = self._run_check()
-
-        has_missing = any(report["难度层缺字模"].values())
         self.assertEqual(
-            "没有字模的难度层" in output,
+            "没有字模的难度层" in self.output,
             has_missing,
-            msg=f"报告说 {report['难度层缺字模']}，但命令输出与之不符",
+            msg=f"报告说 {self.report['难度层缺字模']}，但命令输出与之不符",
         )
 
 

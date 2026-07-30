@@ -28,48 +28,51 @@ from wechat_helper.runtime import RuntimeController
 
 
 class BuildCaptureStepTests(unittest.TestCase):
-    def test_returns_a_ready_capture_step(self):
-        assembled = build_capture_step(RuntimeController())
+    """装配结果的接线检查。
 
-        self.assertIsInstance(assembled, AssembledLoop)
-        self.assertIsInstance(assembled.step, CaptureLoopStep)
-        self.assertIsInstance(assembled.config, RuntimeConfig)
+    这些断言全是**只读**的，所以整个类共用一次装配（`setUpClass`）。一次装配要
+    读配置、建识别器与执行器，约 0.5 秒；12 个用例各建一次就是 7 秒，而慢测试
+    会磨掉 TDD 循环。需要「两次装配互不影响」的那条另行装配，见下面单独一个类。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.controller = RuntimeController()
+        cls.assembled = build_capture_step(cls.controller)
+
+    def test_returns_a_ready_capture_step(self):
+        self.assertIsInstance(self.assembled, AssembledLoop)
+        self.assertIsInstance(self.assembled.step, CaptureLoopStep)
+        self.assertIsInstance(self.assembled.config, RuntimeConfig)
 
     def test_uses_the_controller_it_was_given(self):
         """装配必须用调用方那个 controller，否则界面按 F8 改的是另一个对象的状态，
         表现为「按了没反应」而日志上毫无异常。"""
-        controller = RuntimeController()
-
-        assembled = build_capture_step(controller)
-
-        self.assertIs(assembled.step._controller, controller)
+        self.assertIs(self.assembled.step._controller, self.controller)
 
     def test_window_title_comes_from_the_config(self):
-        assembled = build_capture_step(RuntimeController())
-
-        self.assertEqual(assembled.step._window_title, assembled.config.window_title)
+        self.assertEqual(
+            self.assembled.step._window_title, self.assembled.config.window_title
+        )
 
     def test_focus_flag_comes_from_the_config(self):
-        assembled = build_capture_step(RuntimeController())
-
         self.assertEqual(
-            assembled.step._focus_game_window, assembled.config.focus_game_window
+            self.assembled.step._focus_game_window,
+            self.assembled.config.focus_game_window,
         )
 
     def test_tick_is_wired_to_the_runner(self):
         """step 必须真的调 runner.tick——接错了会表现为「一直不动作」。"""
-        assembled = build_capture_step(RuntimeController())
-
-        self.assertEqual(assembled.step._tick, assembled.runner.tick)
+        self.assertEqual(self.assembled.step._tick, self.assembled.runner.tick)
 
     def test_first_frame_check_hook_is_installed(self):
         """首帧自检不能丢：客户区尺寸不符会让所有相对坐标整体偏移。"""
-        assembled = build_capture_step(RuntimeController())
+        self.assertIsNotNone(self.assembled.step._on_frame)
 
-        self.assertIsNotNone(assembled.step._on_frame)
 
+class AssemblyIsolationTests(unittest.TestCase):
     def test_two_calls_do_not_share_state(self):
-        """两个入口各自装配时不能互相影响。"""
+        """两个入口各自装配时不能互相影响。这条必须真的装两次，无法共用。"""
         first = build_capture_step(RuntimeController())
         second = build_capture_step(RuntimeController())
 
