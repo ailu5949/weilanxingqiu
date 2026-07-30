@@ -75,6 +75,19 @@ def preflight_check() -> dict:
         role: layers_without_templates(settings.difficulty_layers)
         for role, settings in config.roles.items()
     }
+    # 同一类静默失效的另一半：配了却没有卡片模板的技能永远选不上（强化面板把那张卡
+    # 判成「认不出」）。实测出厂配置里超过一半的条目属于这种，量级比难度层大得多。
+    from wechat_helper.skill_catalog import (
+        entries_without_templates,
+        read_priority_entries,
+    )
+
+    report["技能缺卡片模板"] = {
+        role: entries_without_templates(
+            read_priority_entries(settings.skill_priority_file)
+        )
+        for role, settings in config.roles.items()
+    }
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
@@ -258,6 +271,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"⚠ {role} 配了没有字模的难度层：{'、'.join(missing)}"
                 "　← 招募频道里认不出这些层，配了也永远勾不上（不会报错）。"
                 "要用它们得先补 recruit_detector 的字模取材"
+            )
+    for role, missing in report["技能缺卡片模板"].items():
+        if missing:
+            print(
+                f"⚠ {role} 的技能优先级里有 {len(missing)} 条没有卡片模板，"
+                f"**永远选不上**：{'、'.join(missing)}"
+            )
+            print(
+                "    强化面板会把这些卡判成「认不出」。要用它们得先往 "
+                "技能/提取卡片/英雄名/ 里补 技能名_英雄名.png"
             )
     print(
         f"客户区尺寸（配置值）：{report['client_size'][0]}x{report['client_size'][1]}"
