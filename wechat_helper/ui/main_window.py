@@ -16,14 +16,17 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QSystemTrayIcon,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -120,6 +123,62 @@ class MainWindow(QMainWindow):
         self._hotkeys.startPausePressed.connect(self.toggle_start_pause)
         self._hotkeys.stopPressed.connect(self.stop_automation)
         self._hotkeys_registered = False
+        self._build_tray()
+
+    def _build_tray(self) -> None:
+        """托盘图标。挂机时窗口占着任务栏没意义，收进托盘更合适。
+
+        菜单里带启动/暂停/停止，是为了不必先把窗口叫回来才能操作——虽然有全局热键，
+        但热键注册失败时托盘菜单就是唯一的备用操作入口。
+
+        图标用文字画：项目里没有 .ico 素材，而托盘没有图标时 Qt 会给一个空白方块，
+        那东西在托盘里根本认不出是谁。
+        """
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(QColor(PALETTES[self._theme]["accent"]))
+        self._tray = QSystemTrayIcon(QIcon(pixmap), self)
+        self._tray.setToolTip("挂机脚本 · 设置")
+
+        menu = QMenu()
+        menu.addAction("显示配置窗口", self._restore_from_tray)
+        menu.addSeparator()
+        menu.addAction("启动／暂停　F8", self.toggle_start_pause)
+        menu.addAction("停止　F9", self.stop_automation)
+        menu.addSeparator()
+        menu.addAction("退出", self._quit_from_tray)
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(self._on_tray_activated)
+        self._tray.show()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.DoubleClick:
+            self._restore_from_tray()
+
+    def _restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_from_tray(self) -> None:
+        """从托盘退出。走 close() 而不是直接 quit：closeEvent 里有停线程、注销热键、
+        摘日志 handler 那一整套清理，绕过它会留下一个还在跑的线程。
+
+        close() 若被使用者在确认框里否掉（还在跑、选了「不退出」），下面的 quit() 就
+        不该执行——所以看 close() 的返回值。"""
+        if not self.close():
+            return
+        instance = QApplication.instance()
+        if instance is not None:
+            instance.quit()
+
+    def minimize_to_tray(self) -> None:
+        self.hide()
+        self._tray.showMessage(
+            "挂机脚本",
+            "窗口已收进托盘，双击托盘图标可以叫回来。F8／F9 照样有效。",
+            QSystemTrayIcon.Information,
+            3000,
+        )
 
     # ---------- 装配 ----------
 
@@ -366,6 +425,7 @@ class MainWindow(QMainWindow):
         self._run_bar.set_theme(self._theme)
         self._run_bar.startPauseRequested.connect(self.toggle_start_pause)
         self._run_bar.stopRequested.connect(self.stop_automation)
+        self._run_bar.trayRequested.connect(self.minimize_to_tray)
         return self._run_bar
 
     # ---------- 行为 ----------

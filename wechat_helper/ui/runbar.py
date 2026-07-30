@@ -52,6 +52,7 @@ class RunBar(QFrame):
 
     startPauseRequested = Signal()
     stopRequested = Signal()
+    trayRequested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -107,6 +108,10 @@ class RunBar(QFrame):
         self._hotkey_warning.setProperty("role", "error")
         self._hotkey_warning.setVisible(False)
         layout.addWidget(self._hotkey_warning)
+
+        tray_button = QPushButton("最小化到托盘")
+        tray_button.clicked.connect(self.trayRequested)
+        layout.addWidget(tray_button)
 
     # ---------- 状态呈现 ----------
 

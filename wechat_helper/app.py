@@ -139,6 +139,10 @@ def run_resident() -> int:
     controller = RuntimeController()
     stop_event = threading.Event()
     user32 = ctypes.windll.user32
+    # 控制台入口自己注册热键，配置界面另有一份（绑在窗口句柄上，见 ui/hotkeys.py）。
+    # **同一个 F8 只能被一处注册**，因此两个入口不能同时跑：先跑起来的那个占住热键，
+    # 后启动的会在这里（或界面底栏）如实报注册失败。这不是缺陷，只是必须说清楚，
+    # 否则表现是「按 F8 没反应」而两边都看不出原因。
     hotkey_registered = user32.RegisterHotKey(None, 1, 0x4000, START_HOTKEY)
     stop_registered = user32.RegisterHotKey(None, 2, 0x4000, STOP_HOTKEY)
     if not hotkey_registered or not stop_registered:
@@ -208,7 +212,17 @@ def run_resident() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="永远的蔚蓝星球窗口辅助工具")
     parser.add_argument("--check", action="store_true", help="只检查素材，不启动常驻程序")
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="打开配置界面（它同时也是运行入口；等同于 python -m wechat_helper.ui）",
+    )
     args = parser.parse_args(argv)
+    if args.gui:
+        # 界面入口延后导入：它会拉起 PySide6，而控制台入口不该因为没装 Qt 就起不来。
+        from wechat_helper.ui.__main__ import main as gui_main
+
+        return gui_main()
     if not args.check:
         return run_resident()
     project_root = Path(__file__).resolve().parents[1]
