@@ -1,0 +1,295 @@
+# -*- coding: utf-8 -*-
+"""基本页：`config/用户设置.json` 顶层那八项日常设置。
+
+页面只做三件事：把配置里的值显示成控件、把控件的改动写回 `doc.data`、改完发一个
+`changed` 信号让主窗口刷新未保存计数。**不做校验**——校验的唯一权威是保存时用
+`load_runtime_config()` 试解析（见 `config_io.save_document`）。
+
+这里的控件约束（`QSpinBox.setRange`）与页内的红字提示只是**提前反馈**，让人不必
+点了保存才知道填错；它们不是权威，也刻意不去复述解析器的全部规则——复述就会有
+两份规则各自漂移的那天。
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from wechat_helper.config import ConfigError, load_runtime_config
+from wechat_helper.config_io import UserDocument
+from wechat_helper.ui.switch import Switch
+
+#: 三列栅格的列宽：标签 | 控件 | 说明（自适应）。取自设计规范。
+_LABEL_WIDTH = 150
+_CONTROL_WIDTH = 190
+
+#: 「点击后等待毫秒」那个嵌套小节的键名。
+_DELAY_KEY = "点击后等待毫秒"
+_DELAY_MIN = "最短"
+_DELAY_MAX = "最长"
+
+
+class BasicPage(QWidget):
+    """基本页。`doc.data` 会被就地修改，保存由主窗口发起。"""
+
+    changed = Signal()
+
+    def __init__(self, doc: UserDocument, parent=None) -> None:
+        super().__init__(parent)
+        self._doc = doc
+        #: 载入配置时不该把控件的 valueChanged 当成使用者的改动，否则一打开界面
+        #: 就显示「有 8 处未保存的修改」。
+        self._loading = False
+        self._build()
+        self.reload_from_document()
+
+    # ---------- 装配 ----------
+
+    def _build(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
+
+        outer.addWidget(self._build_group_title("运行方式"))
+        outer.addLayout(self._build_run_group())
+        outer.addWidget(self._build_separator())
+        outer.addWidget(self._build_group_title("时间与节奏"))
+        outer.addLayout(self._build_timing_group())
+        outer.addStretch(1)
+        outer.addWidget(self._build_separator())
+        outer.addWidget(self._build_system_params())
+
+    def _build_group_title(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("role", "group")
+        return label
+
+    def _build_separator(self) -> QWidget:
+        line = QFrame()
+        line.setProperty("role", "sep")
+        line.setFixedHeight(1)
+        return line
+
+    def _row(
+        self, grid: QGridLayout, row: int, label: str, control: QWidget, hint: str
+    ) -> None:
+        """一行三列：标签 | 控件 | 一句话说明。"""
+        name = QLabel(label)
+        name.setFixedWidth(_LABEL_WIDTH)
+        grid.addWidget(name, row, 0)
+
+        holder = QWidget()
+        holder.setFixedWidth(_CONTROL_WIDTH)
+        box = QHBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(control)
+        box.addStretch(1)
+        grid.addWidget(holder, row, 1)
+
+        note = QLabel(hint)
+        note.setProperty("role", "dim")
+        note.setWordWrap(True)
+        grid.addWidget(note, row, 2)
+
+    def _build_run_group(self) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        self._dry_run = Switch()
+        self._dry_run.toggled.connect(
+            lambda on: self._set_value("演练模式", on)
+        )
+        self._row(
+            grid, 0, "演练模式", self._dry_run,
+            "开启后只把判断结果写进日志，不执行任何点击，用来核对规则与坐标是否正确",
+        )
+
+        self._daily_limit = QSpinBox()
+        # 0 直接显示成「不限制」，比显示 0 再靠旁边一句说明去解释更直接。
+        self._daily_limit.setRange(0, 999)
+        self._daily_limit.setSpecialValueText("不限制")
+        self._daily_limit.setSuffix(" 局")
+        self._daily_limit.valueChanged.connect(
+            lambda value: self._set_value("每天最多局数", value)
+        )
+        self._row(
+            grid, 1, "每天最多局数", self._daily_limit,
+            "打满就停手，票券还有也不打（连输时这是唯一拦得住继续消耗票的东西）；跨天自动清零",
+        )
+
+        self._record_results = Switch()
+        self._record_results.toggled.connect(
+            lambda on: self._set_value("记录战斗结果", on)
+        )
+        self._row(
+            grid, 2, "记录战斗结果", self._record_results,
+            "每局打完把结算页存一张到 战斗记录/年-月-日/；关掉则完全不写盘（一天几十局就是几十张图）",
+        )
+
+        self._double_reward = Switch()
+        self._double_reward.toggled.connect(
+            lambda on: self._set_value("领取双倍奖励", on)
+        )
+        self._row(
+            grid, 3, "领取双倍奖励", self._double_reward,
+            "胜利结算是否领双倍。默认关：它会额外消耗每日次数",
+        )
+        return grid
+
+    def _build_timing_group(self) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        self._invite_timeout = QSpinBox()
+        self._invite_timeout.setRange(5, 600)
+        self._invite_timeout.setSuffix(" 秒")
+        self._invite_timeout.valueChanged.connect(
+            lambda value: self._set_value("等待队友超时秒数", value)
+        )
+        self._row(
+            grid, 0, "等待队友超时", self._invite_timeout,
+            "发完邀请等多久没人来就重新邀请一轮（不暂停——等不到野队队友是常态）",
+        )
+
+        delay_holder = QWidget()
+        delay_box = QHBoxLayout(delay_holder)
+        delay_box.setContentsMargins(0, 0, 0, 0)
+        delay_box.setSpacing(4)
+        self._delay_min = QSpinBox()
+        self._delay_max = QSpinBox()
+        for spin in (self._delay_min, self._delay_max):
+            spin.setRange(0, 10000)
+            spin.setFixedWidth(74)
+        self._delay_min.valueChanged.connect(self._on_delay_changed)
+        self._delay_max.valueChanged.connect(self._on_delay_changed)
+        delay_box.addWidget(self._delay_min)
+        delay_box.addWidget(QLabel("～"))
+        delay_box.addWidget(self._delay_max)
+        delay_box.addWidget(QLabel("毫秒"))
+        self._row(
+            grid, 1, "点击后等待", delay_holder,
+            "每次点击后在区间内随机取值，避免固定间隔那种机械节奏；两端填相同的数即关掉波动",
+        )
+
+        # 错误提示插在对应行下方，左侧留出与控件列对齐的缩进。
+        self._delay_error = QLabel("")
+        self._delay_error.setProperty("role", "error")
+        grid.addWidget(self._delay_error, 2, 1, 1, 2)
+
+        self._focus_window = Switch()
+        self._focus_window.toggled.connect(
+            lambda on: self._set_value("启动时切到前台", on)
+        )
+        self._row(
+            grid, 3, "启动时切到前台", self._focus_window,
+            "按下 F8 时把游戏窗口切到最前。关掉的话需要自己先点一下游戏窗口",
+        )
+        return grid
+
+    def _build_system_params(self) -> QWidget:
+        """只读显示 `runtime.json` 的三项。
+
+        选这三项是因为识别不准时它们是第一批要看的值。**只读**是因为本期不写
+        `runtime.json`——那份文件里有说明注释与手工配置，程序反复重写有毁配置的
+        风险（与每日局数进度另存一个文件是同一个理由）。
+        """
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(3)
+
+        title = QLabel("系统参数（config/runtime.json，本页不可改）")
+        title.setProperty("role", "group")
+        box.addWidget(title)
+
+        try:
+            config = load_runtime_config()
+            lines = [
+                f"客户区尺寸　{config.client_size[0]}x{config.client_size[1]}"
+                "　← 实机首帧会自检，不符会告警",
+                f"置信度阈值　{config.min_state_confidence}"
+                "　← 低于它就不敢按识别结果下判断",
+                f"未知页面宽限　{config.unknown_grace_seconds} 秒"
+                "　← 认不出的画面等这么久才暂停",
+            ]
+        except ConfigError as exc:
+            # 这三项读不出来不该影响本页其余部分：它们只是参考信息。
+            lines = [f"读不出来：{exc}"]
+
+        for line in lines:
+            label = QLabel(line)
+            label.setProperty("role", "mono")
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            box.addWidget(label)
+        return holder
+
+    # ---------- 读写 ----------
+
+    def reload_from_document(self) -> None:
+        """把 `doc.data` 的值刷进控件。撤销修改后也走这里。"""
+        data = self._doc.data
+        self._loading = True
+        try:
+            self._dry_run.setChecked(bool(data.get("演练模式", False)))
+            self._daily_limit.setValue(int(data.get("每天最多局数", 0)))
+            self._record_results.setChecked(bool(data.get("记录战斗结果", False)))
+            self._double_reward.setChecked(bool(data.get("领取双倍奖励", False)))
+            # 容忍浮点：现有配置里「等待队友超时秒数」是 45.0，而 QSpinBox 只收
+            # 整数。不容忍的话界面根本打不开，而那个值本来就是人随手写的。
+            self._invite_timeout.setValue(
+                int(round(float(data.get("等待队友超时秒数", 45))))
+            )
+            delay = data.get(_DELAY_KEY, {})
+            self._delay_min.setValue(int(delay.get(_DELAY_MIN, 800)))
+            self._delay_max.setValue(int(delay.get(_DELAY_MAX, 1600)))
+            self._focus_window.setChecked(bool(data.get("启动时切到前台", True)))
+        finally:
+            self._loading = False
+        self._refresh_delay_error()
+
+    def _set_value(self, key: str, value) -> None:
+        if self._loading:
+            return
+        self._doc.data[key] = value
+        self.changed.emit()
+
+    def _on_delay_changed(self, _value: int) -> None:
+        if self._loading:
+            self._refresh_delay_error()
+            return
+        # 写回时保持原有的嵌套结构与键名，不把它拍平——那份文件是人在读的。
+        delay = self._doc.data.setdefault(_DELAY_KEY, {})
+        delay[_DELAY_MIN] = self._delay_min.value()
+        delay[_DELAY_MAX] = self._delay_max.value()
+        self._refresh_delay_error()
+        self.changed.emit()
+
+    def _refresh_delay_error(self) -> None:
+        """最短大于最长时标红并给出中文原因。
+
+        这是**提前反馈**，不是校验：真正拦住它的是保存时的试解析。做提前反馈是
+        因为这一项两个框互相约束，等点了保存才报会让人来回猜是哪个填错了。
+        """
+        low = self._delay_min.value()
+        high = self._delay_max.value()
+        invalid = low > high
+        self._delay_error.setText(
+            f"最短不能大于最长（当前 {low} > {high}）" if invalid else ""
+        )
+        for spin in (self._delay_min, self._delay_max):
+            spin.setProperty("invalid", invalid)
+            spin.style().unpolish(spin)
+            spin.style().polish(spin)

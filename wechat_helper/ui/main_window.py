@@ -11,6 +11,10 @@
 """
 from __future__ import annotations
 
+import copy
+import logging
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,14 +22,27 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from wechat_helper.config import DEFAULT_USER_CONFIG_PATH
+from wechat_helper.config import DEFAULT_USER_CONFIG_PATH, ConfigError
+from wechat_helper.config_io import (
+    detect_external_change,
+    diff_count,
+    load_document,
+    save_document,
+)
+from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.theme import DEFAULT_THEME, PALETTES, build_qss, other_theme
+
+logger = logging.getLogger(__name__)
+
+#: 标题栏路径栏的最大宽度（像素）。超出的部分中间省略，完整路径看 tooltip。
+_PATH_LABEL_MAX_WIDTH = 560
 
 #: 左侧导航项：(内部键, 显示名)。顺序即显示顺序。
 _NAV_ITEMS = (
@@ -36,18 +53,32 @@ _NAV_ITEMS = (
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, user_path=DEFAULT_USER_CONFIG_PATH) -> None:
         super().__init__()
         self._theme = DEFAULT_THEME
         self._nav_buttons: dict[str, QPushButton] = {}
         self._pages: dict[str, QWidget] = {}
         self._current = _NAV_ITEMS[0][0]
+        self._user_path = Path(user_path)
+
+        # 载入配置。**失败也要把窗口建起来**：配置坏掉的那一刻恰恰最需要界面，
+        # 因为配置坏了就打不开等于把唯一的修复工具锁在门后。
+        self._doc = None
+        self._saved_snapshot: dict = {}
+        self._load_error: str | None = None
+        try:
+            self._doc = load_document(self._user_path)
+            self._saved_snapshot = copy.deepcopy(self._doc.data)
+        except ConfigError as exc:
+            self._load_error = str(exc)
+            logger.error("用户设置载入失败：%s", exc)
 
         self.setWindowTitle("挂机脚本 · 设置")
         self.resize(1000, 760)
         self._build()
         self.apply_theme(self._theme)
         self._select("basic")
+        self._refresh_dirty()
 
     # ---------- 装配 ----------
 
@@ -83,8 +114,23 @@ class MainWindow(QMainWindow):
 
         # 配置文件路径用等宽字体显示：出问题时第一件要确认的就是「它到底在读哪个
         # 文件」，而路径里的分隔符在比例字体下容易看错。
-        path_label = QLabel(str(DEFAULT_USER_CONFIG_PATH))
+        #
+        # 显示的必须是 `self._user_path`（本实例实际读的那个），不是默认常量——
+        # 用常量的话在副本上跑时标题栏会指向仓库里那份，而这一栏存在的唯一理由
+        # 就是回答「读的是哪个文件」，指错等于比不显示更糟。
+        # 限宽 + 中间省略：路径可能很长（临时目录动辄上百字符），不限宽它会把整个
+        # 窗口横向撑开——一栏参考信息不该反过来决定窗口尺寸。完整路径挂在 tooltip 上，
+        # 省略在中间而不是末尾，因为文件名恰恰是最需要看清的那一截。
+        path_label = QLabel()
         path_label.setProperty("role", "mono")
+        path_label.setMaximumWidth(_PATH_LABEL_MAX_WIDTH)
+        full = str(self._user_path)
+        path_label.setText(
+            path_label.fontMetrics().elidedText(
+                full, Qt.ElideMiddle, _PATH_LABEL_MAX_WIDTH
+            )
+        )
+        path_label.setToolTip(full)
         layout.addWidget(path_label)
 
         layout.addStretch(1)
@@ -115,10 +161,82 @@ class MainWindow(QMainWindow):
     def _build_pages(self) -> QWidget:
         self._stack = QStackedWidget()
         for key, label in _NAV_ITEMS:
-            page = self._build_placeholder_page(label)
+            page = (
+                self._build_basic_page()
+                if key == "basic"
+                else self._build_placeholder_page(label)
+            )
+            page.setProperty("role", "page")
             self._pages[key] = page
             self._stack.addWidget(page)
         return self._stack
+
+    def _build_basic_page(self) -> QWidget:
+        """基本页 = 顶部保存行 + `BasicPage`。
+
+        配置载入失败时这里放的是错误说明而不是页面：没有 `doc` 就没有可编辑的东西，
+        而假装显示一个空页面会让人以为配置是空的。
+        """
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_save_bar())
+
+        if self._doc is None:
+            box = QVBoxLayout()
+            box.setContentsMargins(14, 14, 14, 14)
+            title = QLabel("用户设置读不出来，界面暂时无法编辑")
+            title.setProperty("role", "error")
+            detail = QLabel(self._load_error or "")
+            detail.setProperty("role", "mono")
+            detail.setWordWrap(True)
+            detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            hint = QLabel(
+                f"改好 {self._user_path} 之后重开界面即可。"
+                "报错里的名字就是文件里那一项的中文名。"
+            )
+            hint.setProperty("role", "dim")
+            hint.setWordWrap(True)
+            box.addWidget(title)
+            box.addWidget(detail)
+            box.addWidget(hint)
+            box.addStretch(1)
+            layout.addLayout(box)
+            return page
+
+        self._basic_page = BasicPage(self._doc)
+        self._basic_page.changed.connect(self._refresh_dirty)
+        layout.addWidget(self._basic_page, stretch=1)
+        return page
+
+    def _build_save_bar(self) -> QWidget:
+        """保存行。
+
+        **保存范围只有一个**：这一行的按钮把整份文档写回磁盘，未保存计数也是全局的。
+        设计原型里保存是分范围的（基本设置一处、模板一处），那是为多模板准备的；
+        本期没有模板，若还留两个作用域不同的保存按钮，「我在那页点了保存，这页的
+        改动到底存没存」就成了一个必须靠记忆回答的问题。
+        """
+        bar = QWidget()
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 10, 14, 8)
+        layout.setSpacing(8)
+
+        self._save_button = QPushButton("保存设置")
+        self._save_button.setProperty("role", "primary")
+        self._save_button.clicked.connect(self.save)
+        layout.addWidget(self._save_button)
+
+        self._undo_button = QPushButton("撤销修改")
+        self._undo_button.clicked.connect(self.undo)
+        layout.addWidget(self._undo_button)
+
+        self._dirty_label = QLabel("")
+        self._dirty_label.setProperty("role", "dim")
+        layout.addWidget(self._dirty_label)
+        layout.addStretch(1)
+        return bar
 
     def _build_placeholder_page(self, label: str) -> QWidget:
         """占位页。后续任务把真实页面替换进 `_pages`，见 :meth:`replace_page`。"""
@@ -161,6 +279,93 @@ class MainWindow(QMainWindow):
         self._pages[key] = page
         if self._current == key:
             self._stack.setCurrentWidget(page)
+
+    # ---------- 保存与撤销 ----------
+
+    def _refresh_dirty(self) -> None:
+        """刷新未保存计数与两个按钮的可用性。"""
+        if self._doc is None:
+            self._save_button.setEnabled(False)
+            self._undo_button.setEnabled(False)
+            self._dirty_label.setText("")
+            return
+        count = diff_count(self._doc.data, self._saved_snapshot)
+        self._dirty_label.setProperty("role", "dim")
+        self._dirty_label.setText(
+            f"有 {count} 处未保存的修改"
+            if count
+            else f"与磁盘上的 {self._user_path.name} 一致"
+        )
+        self._repolish(self._dirty_label)
+        self._save_button.setEnabled(bool(count))
+        self._undo_button.setEnabled(bool(count))
+
+    def save(self) -> bool:
+        """保存整份文档。返回是否真的写进去了。"""
+        if self._doc is None:
+            return False
+
+        # 界面开着时用编辑器改配置是很自然的事，闷头覆盖会静默吃掉那些改动。
+        if detect_external_change(self._doc):
+            choice = QMessageBox.question(
+                self,
+                "磁盘上的文件已被改动",
+                f"{self._user_path.name} 在你编辑期间被别的程序或编辑器改过。\n\n"
+                "「覆盖」用界面上的内容盖掉磁盘上的；\n"
+                "「重新加载」丢掉界面上的改动、读回磁盘上的那份。",
+                QMessageBox.Save | QMessageBox.Reset | QMessageBox.Cancel,
+            )
+            if choice == QMessageBox.Cancel:
+                return False
+            if choice == QMessageBox.Reset:
+                self.reload_from_disk()
+                return False
+
+        try:
+            save_document(self._doc)
+        except ConfigError as exc:
+            # 试解析没过：原文件一点没动。中文原文直接显示，它用的就是使用者在
+            # 配置文件里看到的那些名字。
+            QMessageBox.warning(self, "这份设置存不进去", str(exc))
+            return False
+        except OSError as exc:
+            QMessageBox.warning(self, "写不进磁盘", f"{self._user_path}\n\n{exc}")
+            return False
+
+        self._saved_snapshot = copy.deepcopy(self._doc.data)
+        self._refresh_dirty()
+        logger.info("已保存用户设置：%s", self._user_path)
+        return True
+
+    def undo(self) -> None:
+        """回到上次保存的状态。只动内存，不碰磁盘。"""
+        if self._doc is None:
+            return
+        self._doc.data.clear()
+        self._doc.data.update(copy.deepcopy(self._saved_snapshot))
+        self._reload_pages()
+        self._refresh_dirty()
+
+    def reload_from_disk(self) -> None:
+        """丢掉界面上的改动，读回磁盘上那份。"""
+        try:
+            fresh = load_document(self._user_path)
+        except ConfigError as exc:
+            QMessageBox.warning(self, "重新加载失败", str(exc))
+            return
+        self._doc.data.clear()
+        self._doc.data.update(fresh.data)
+        self._doc.digest = fresh.digest
+        self._saved_snapshot = copy.deepcopy(fresh.data)
+        self._reload_pages()
+        self._refresh_dirty()
+
+    def _reload_pages(self) -> None:
+        page = getattr(self, "_basic_page", None)
+        if page is not None:
+            page.reload_from_document()
+
+    # ---------- 导航与主题 ----------
 
     def _select(self, key: str) -> None:
         self._current = key
