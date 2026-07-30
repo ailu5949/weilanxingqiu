@@ -15,7 +15,7 @@ import copy
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -29,7 +29,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from wechat_helper.config import DEFAULT_USER_CONFIG_PATH, ConfigError
+from wechat_helper.config import (
+    DEFAULT_USER_CONFIG_PATH,
+    ConfigError,
+    load_runtime_config,
+)
+from wechat_helper.daily_progress import DailyProgress
+from wechat_helper.pause_reasons import USER_REQUEST
+from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.config_io import (
     detect_external_change,
     diff_count,
@@ -40,7 +47,10 @@ from wechat_helper.ui.log_bridge import LogBridge
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
 from wechat_helper.ui.page_log import LogPage
+from wechat_helper.ui.hotkeys import HotkeyFilter
+from wechat_helper.ui.runbar import RunBar
 from wechat_helper.ui.theme import DEFAULT_THEME, PALETTES, build_qss, other_theme
+from wechat_helper.ui.worker import AutomationWorker
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +80,15 @@ class MainWindow(QMainWindow):
         #: 表现是程序卡住不动而终端一声不响，排查会绕很久（实测就绕了一次）。
         self._log_unread = False
 
+        #: 运行状态与工作线程。controller 是界面与自动化之间唯一的共享状态。
+        self._controller = RuntimeController()
+        self._worker: AutomationWorker | None = None
+        #: 工作线程报错后的中文说明；下一次成功启动时清掉。
+        self._worker_error: str | None = None
+        #: 本次运行的计时。今日局数另由 DailyProgress 持久化，不受启停影响。
+        self._elapsed = QElapsedTimer()
+        self._elapsed_running = False
+
         # 载入配置。**失败也要把窗口建起来**：配置坏掉的那一刻恰恰最需要界面，
         # 因为配置坏了就打不开等于把唯一的修复工具锁在门后。
         self._doc = None
@@ -89,6 +108,19 @@ class MainWindow(QMainWindow):
         self._select("basic")
         self._refresh_dirty()
 
+        # 底栏每秒刷一次：计时要走，暂停原因也可能在任意一帧被自动化改写
+        # （认不出页面、票不够……），只在按钮被点时刷新会让底栏停在旧状态上。
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._refresh_run_bar)
+        self._tick.start()
+        self._refresh_run_bar()
+
+        self._hotkeys = HotkeyFilter()
+        self._hotkeys.startPausePressed.connect(self.toggle_start_pause)
+        self._hotkeys.stopPressed.connect(self.stop_automation)
+        self._hotkeys_registered = False
+
     # ---------- 装配 ----------
 
     def _build(self) -> None:
@@ -106,7 +138,7 @@ class MainWindow(QMainWindow):
         middle.addWidget(self._build_pages(), stretch=1)
         outer.addLayout(middle, stretch=1)
 
-        outer.addWidget(self._build_foot_placeholder())
+        outer.addWidget(self._build_run_bar())
         self.setCentralWidget(root)
 
     def _build_title_bar(self) -> QWidget:
@@ -329,17 +361,12 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return page
 
-    def _build_foot_placeholder(self) -> QWidget:
-        foot = QFrame()
-        foot.setProperty("role", "foot")
-        foot.setFixedHeight(36)
-        layout = QHBoxLayout(foot)
-        layout.setContentsMargins(10, 0, 10, 0)
-        hint = QLabel("运行控制还没做（F8 启动／暂停 · F9 停止）")
-        hint.setProperty("role", "dim")
-        layout.addWidget(hint)
-        layout.addStretch(1)
-        return foot
+    def _build_run_bar(self) -> QWidget:
+        self._run_bar = RunBar()
+        self._run_bar.set_theme(self._theme)
+        self._run_bar.startPauseRequested.connect(self.toggle_start_pause)
+        self._run_bar.stopRequested.connect(self.stop_automation)
+        return self._run_bar
 
     # ---------- 行为 ----------
 
@@ -358,6 +385,135 @@ class MainWindow(QMainWindow):
         self._pages[key] = page
         if self._current == key:
             self._stack.setCurrentWidget(page)
+
+    # ---------- 运行控制 ----------
+
+    def toggle_start_pause(self) -> None:
+        """F8 / 启动暂停按钮。
+
+        三态转移：未运行 → 跑起来；运行中 → 暂停（可续算）；已暂停 → 继续。
+
+        **刻意不用 `RuntimeController.toggle()`**：那个方法是 `RUNNING/PAUSED → stop()`，
+        配合控制台「F8 跑/不跑、F9 退出」的两态模型。界面有独立的停止按钮，需要的是
+        `RUNNING → PAUSED`。`CaptureLoopStep.run_once` 只认 `is RUNNING`，PAUSED 与
+        STOPPED 对循环完全等价，所以直接调 start()/pause() 就够，不必改共用代码。
+        """
+        if self._config_error():
+            return
+        state = self._controller.state
+        if state is RuntimeState.RUNNING:
+            self._controller.pause(USER_REQUEST)
+        else:
+            if self._worker is None or not self._worker.isRunning():
+                self._start_worker()
+            self._controller.start()
+            if state is RuntimeState.STOPPED:
+                # 计时只清零**本次运行**。今日局数由 DailyProgress 按日期持久化，
+                # 启动/停止一律不影响它——否则按一次停止再启动就能抹掉每日上限，
+                # 那条唯一的刹车就形同虚设。
+                self._elapsed.restart()
+                self._elapsed_running = True
+        self._refresh_run_bar()
+
+    def stop_automation(self) -> None:
+        """F9 / 停止按钮。回到未运行，**不退出窗口**。"""
+        self._controller.stop()
+        if self._worker is not None:
+            self._worker.request_stop()
+        self._elapsed_running = False
+        self._refresh_run_bar()
+
+    def _start_worker(self) -> None:
+        self._worker_error = None
+        worker = AutomationWorker(self._controller)
+        worker.failed.connect(self._on_worker_failed)
+        self._worker = worker
+        worker.start()
+
+    def _on_worker_failed(self, message: str) -> None:
+        """工作线程报错：状态回未运行，并把原因显示出来。
+
+        不弹模态框：挂机时人可能不在电脑前，一个等着点确定的对话框会把后续所有日志
+        都堵住。日志面板 + 底栏足够，而 `AutomationWorker` 已经把异常栈打进日志了。
+        """
+        self._controller.stop()
+        self._elapsed_running = False
+        self._worker_error = message
+        self._select("log")
+        self._refresh_run_bar()
+
+    def _config_error(self) -> str | None:
+        """当前配置能不能起飞。返回中文原因，或 `None` 表示可以。
+
+        唯一的拦截条件是「配置读不出来」。**有未保存的改动不算错误**——工作线程读的是
+        磁盘上那份，照样跑得起来；但那意味着界面上看到的和实际跑的不是一回事，所以
+        另有一句提示（见 `_unsaved_note`），而不是拦着不让启动。
+        """
+        if self._doc is None:
+            return "用户设置读不出来"
+        return None
+
+    def _unsaved_note(self) -> str:
+        """有未保存改动时的提醒。
+
+        工作线程通过 `load_runtime_config()` 读磁盘，拿不到界面里还没保存的改动。不说
+        清这件事的话，人会以为刚调的参数已经生效了，然后对着「怎么没变化」查半天。
+        """
+        if self._doc is None:
+            return ""
+        if diff_count(self._doc.data, self._saved_snapshot):
+            return "有未保存的修改：正在跑的是磁盘上那份"
+        return ""
+
+    def _refresh_run_bar(self) -> None:
+        state = self._controller.state
+        if self._elapsed_running and state is not RuntimeState.STOPPED:
+            seconds = self._elapsed.elapsed() // 1000
+            elapsed_text = "%02d:%02d:%02d" % (
+                seconds // 3600,
+                seconds % 3600 // 60,
+                seconds % 60,
+            )
+        else:
+            elapsed_text = ""
+
+        self._run_bar.apply_state(
+            state,
+            pause_reason=self._controller.last_action,
+            elapsed_text=elapsed_text,
+            daily_text=self._daily_text(),
+            role_text=self._role_text(),
+            dry_run=self._dry_run_flag(),
+            note=self._unsaved_note(),
+            config_error=self._worker_error or self._config_error(),
+        )
+
+    def _daily_text(self) -> str:
+        """今日 N/M 局。读 `DailyProgress`——底栏只显示「本次运行 N 局」是不够的：
+        每日上限是连输时唯一拦得住继续消耗票的东西，看不到今日累计等于看不到它。"""
+        try:
+            config = load_runtime_config()
+            progress = DailyProgress(
+                config.daily_progress_file, limit=config.daily_battle_limit
+            )
+            return f"今日 {progress.describe()} 局"
+        except Exception:  # noqa: BLE001 - 这一栏是参考信息，读不出来不该影响别的
+            return ""
+
+    def _role_text(self) -> str:
+        if self._doc is None:
+            return ""
+        coop = self._doc.data.get("合作模式", {})
+        if coop.get("当队长") and coop.get("当队员"):
+            return "队长（轮换未实现）"
+        if coop.get("当队长"):
+            return "队长"
+        if coop.get("当队员"):
+            return "队员"
+        return ""
+
+    def _dry_run_flag(self) -> bool:
+        return bool(self._doc is not None and self._doc.data.get("演练模式", False))
 
     # ---------- 保存与撤销 ----------
 
@@ -473,6 +629,11 @@ class MainWindow(QMainWindow):
         instance = QApplication.instance()
         if instance is not None:
             instance.setStyleSheet(build_qss(PALETTES[theme]))
+        # 状态灯是自绘的，拿不到 QSS，得把主题名单独告诉底栏。
+        run_bar = getattr(self, "_run_bar", None)
+        if run_bar is not None:
+            run_bar.set_theme(theme)
+            self._refresh_run_bar()
         self._repolish(self)
 
     def _repolish(self, widget: QWidget) -> None:
@@ -480,12 +641,50 @@ class MainWindow(QMainWindow):
         widget.style().polish(widget)
         widget.update()
 
+    def showEvent(self, event) -> None:
+        """窗口显示后注册全局热键。
+
+        必须等到显示之后：`winId()` 在窗口真正创建之前拿不到有效句柄。注册失败**不**
+        中断启动——热键没了三个按钮照样能点，如实提示比打不开好。
+        """
+        super().showEvent(event)
+        if self._hotkeys_registered:
+            return
+        self._hotkeys_registered = True
+        instance = QApplication.instance()
+        if instance is not None:
+            instance.installNativeEventFilter(self._hotkeys)
+        ok_start, ok_stop = self._hotkeys.register(int(self.winId()))
+        if not (ok_start and ok_stop):
+            missing = " ".join(
+                name for name, ok in (("F8", ok_start), ("F9", ok_stop)) if not ok
+            )
+            message = f"{missing} 注册失败（可能是命令行入口还在运行）"
+            logger.warning("全局热键 %s", message)
+            self._run_bar.show_hotkey_problem(message)
+
     def closeEvent(self, event) -> None:
         """关窗前把日志 handler 摘下来。
 
         留在 root logger 上而目标控件已经销毁的话，之后任何一条日志都会崩——而那时
         窗口已经不在了，异常只会打在终端上，看起来像是「关掉界面后程序莫名报错」。
         """
+        if self._controller.state is not RuntimeState.STOPPED:
+            choice = QMessageBox.question(
+                self,
+                "脚本正在运行",
+                "自动化还在跑，是否停止并退出？",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                event.ignore()
+                return
+        self.stop_automation()
+        if self._worker is not None:
+            # 等线程收工再走。不等的话 Qt 会打出「QThread: Destroyed while thread is
+            # still running」，而且那一帧的点击可能断在中间。
+            self._worker.wait(3000)
+        self._hotkeys.unregister()
         bridge = getattr(self, "_log_bridge", None)
         if bridge is not None:
             bridge.uninstall()

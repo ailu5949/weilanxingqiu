@@ -76,6 +76,13 @@ QLabel[role="mono"] {{ font-family: Consolas,monospace; color: {dim}; }}
 QLabel[role="monoText"] {{ font-family: Consolas,monospace; color: {text}; }}
 QLabel[role="error"] {{ color: {err}; }}
 QLabel[role="title"] {{ font-weight: 700; }}
+/* 底栏那个「演练模式」标签。刻意**不用错误色**：演练模式是安全状态（不会真的点击、
+   不消耗票），标红会让人以为出了问题。它是提示，不是告警。 */
+QLabel[role="tagInfo"] {{
+    color: {accent};
+    border: 1px solid {accent};
+    padding: 0px 5px;
+}}
 QLabel[role="group"] {{ color: {dim}; font-weight: 700; }}
 
 QFrame[role="panel"] {{ background: {panel}; border: 1px solid {line}; }}
