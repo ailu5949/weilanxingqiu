@@ -88,6 +88,16 @@ _LAYER_SAMPLES = (
     ("招募频道_选择难度_勾选上已经配置的难度层数.png", 2, "第12层"),
 )
 
+#: 有字模、因而**真的能认出来**的层名。由 `_LAYER_SAMPLES` 派生，不另抄一份。
+#:
+#: 配置界面用它把没有字模的层置灰、`--check` 用它报警告。之所以从取材表派生而
+#: 不是在别处写一份：抄一份就会有它与取材不一致的那天，而不一致的表现恰好是
+#: 「界面说能勾、实机永远勾不上」——正是本常量要防的那个症状。取材增删时它自动
+#: 跟着变，`tests/test_difficulty_catalog.py` 另有一条固定清单盯着这个变化。
+RECOGNIZABLE_LAYERS: tuple[str, ...] = tuple(
+    layer for _filename, _index, layer in _LAYER_SAMPLES
+)
+
 #: 「加入」按钮与「选择难度」控件的字模取材。
 _JOIN_SAMPLE = ("组队当队员/聊天窗_招募频道.png", (0.517, 0.358, 0.19, 0.037))
 _PICKER_SAMPLE = ("组队当队员/聊天窗_招募频道.png", "选择难度控件")
