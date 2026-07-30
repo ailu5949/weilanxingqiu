@@ -1,0 +1,194 @@
+# -*- coding: utf-8 -*-
+"""浅色/深色两份颜色字典 + 一份 QSS 模板。
+
+配色取自设计规范：朴素、信息密度高、无营销感。不用圆角卡片、不用渐变、不用
+emoji、不用图标字体——这是个每天要盯着调参数的工具窗口，不是落地页。
+
+正文用微软雅黑，**数字与路径用 Consolas**：等宽才好上下对齐比较，「800」和
+「1600」在比例字体里宽度不同，扫一眼看不出哪个大。
+
+本模块不 import 任何 Qt 符号，纯粹是字典与字符串拼接，可以单独测。
+"""
+from __future__ import annotations
+
+#: 两套配色。键名与设计规范里的语义名一一对应，改配色只动这里。
+PALETTES: dict[str, dict[str, str]] = {
+    "light": {
+        "bg": "#e9e8e5",
+        "panel": "#fbfbfa",
+        "panel2": "#f2f1ee",
+        "head": "#e4e2de",
+        "line": "#c9c7c1",
+        "line2": "#e0ded9",
+        "text": "#22221f",
+        "dim": "#6e6c66",
+        "accent": "#2f5d8a",
+        "accentText": "#ffffff",
+        "err": "#a8231d",
+        "errBg": "#fbeceb",
+        "input": "#ffffff",
+        "btn": "#f0efec",
+        "btnHover": "#e6e4e0",
+        "rowAlt": "#f7f6f4",
+        "knob": "#ffffff",
+        "offSw": "#d6d4ce",
+    },
+    "dark": {
+        "bg": "#171716",
+        "panel": "#232322",
+        "panel2": "#1e1e1d",
+        "head": "#2a2a28",
+        "line": "#3d3d39",
+        "line2": "#2e2e2c",
+        "text": "#e2e1dd",
+        "dim": "#948f88",
+        "accent": "#4a7fb5",
+        "accentText": "#ffffff",
+        "err": "#d9645d",
+        "errBg": "#2c1c1b",
+        "input": "#1a1a19",
+        "btn": "#2c2c2a",
+        "btnHover": "#353532",
+        "rowAlt": "#282826",
+        "knob": "#cfcec9",
+        "offSw": "#42423e",
+    },
+}
+
+#: 默认主题。跟随系统是可选项（`QStyleHints.colorScheme()`），但手动切换必须保留：
+#: 挂机时窗口常年开着，深浅取决于当时环境光而不是系统设置。
+DEFAULT_THEME = "light"
+
+#: 基础字号 12.5px、表格行 ~27px、列表行 ~22px，都取自设计规范的紧凑行高。
+#:
+#: `*[invalid="true"]` 这条配合 `widget.setProperty("invalid", True)` +
+#: `style().polish(widget)` 用：输入越界时把框标红。之所以走属性选择器而不是逐个
+#: 控件改 styleSheet，是因为后者会覆盖掉整份 QSS，标红一次就把别的样式冲掉了。
+_QSS_TEMPLATE = """
+QWidget {{
+    background: {bg};
+    color: {text};
+    font-family: 'Microsoft YaHei UI','Microsoft YaHei';
+    font-size: 12.5px;
+}}
+QLabel[role="dim"] {{ color: {dim}; }}
+QLabel[role="mono"] {{ font-family: Consolas,monospace; color: {dim}; }}
+QLabel[role="monoText"] {{ font-family: Consolas,monospace; color: {text}; }}
+QLabel[role="error"] {{ color: {err}; }}
+QLabel[role="title"] {{ font-weight: 700; }}
+QLabel[role="group"] {{ color: {dim}; font-weight: 700; }}
+
+QFrame[role="panel"] {{ background: {panel}; border: 1px solid {line}; }}
+/* 页面区比窗口底色浅一档，让导航与内容之间有层次。不加边框：它是通栏的，
+   边框会和导航那条 border-right 叠成两条线。 */
+QWidget[role="page"] {{ background: {panel}; }}
+QFrame[role="head"] {{ background: {head}; border-bottom: 1px solid {line}; }}
+QFrame[role="foot"] {{ background: {head}; border-top: 1px solid {line}; }}
+QFrame[role="nav"] {{ background: {panel2}; border-right: 1px solid {line}; }}
+QFrame[role="errBar"] {{ background: {errBg}; border: 1px solid {err}; }}
+QFrame[role="sep"] {{ background: {line2}; }}
+
+QPushButton {{
+    background: {btn};
+    color: {text};
+    border: 1px solid {line};
+    padding: 3px 10px;
+}}
+QPushButton:hover {{ background: {btnHover}; }}
+QPushButton:disabled {{ color: {dim}; border-color: {line2}; }}
+QPushButton[role="primary"] {{
+    background: {accent};
+    color: {accentText};
+    border: 1px solid {accent};
+}}
+QPushButton[role="primary"]:disabled {{
+    background: {btn};
+    color: {dim};
+    border-color: {line2};
+}}
+QPushButton[role="nav"] {{
+    background: transparent;
+    border: 0;
+    padding: 6px 10px;
+    text-align: left;
+}}
+QPushButton[role="nav"]:hover {{ background: {btnHover}; }}
+QPushButton[role="navOn"] {{
+    background: {panel};
+    border: 0;
+    border-left: 2px solid {accent};
+    padding: 6px 10px 6px 8px;
+    text-align: left;
+    font-weight: 700;
+}}
+QPushButton[role="tag"] {{ background: {btn}; border: 1px solid {line}; padding: 2px 8px; }}
+QPushButton[role="tagOn"] {{
+    background: {accent};
+    color: {accentText};
+    border: 1px solid {accent};
+    padding: 2px 8px;
+}}
+
+QSpinBox, QLineEdit, QComboBox {{
+    background: {input};
+    color: {text};
+    border: 1px solid {line};
+    padding: 2px 4px;
+    font-family: Consolas,monospace;
+}}
+QSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled {{ color: {dim}; }}
+*[invalid="true"] {{ border: 1px solid {err}; }}
+
+QTabBar::tab {{
+    background: {panel2};
+    color: {dim};
+    border: 1px solid {line};
+    border-bottom: 0;
+    padding: 4px 12px;
+}}
+QTabBar::tab:selected {{ background: {panel}; color: {text}; font-weight: 700; }}
+QTabWidget::pane {{ border: 1px solid {line}; background: {panel}; }}
+
+QTableWidget {{
+    background: {panel};
+    alternate-background-color: {rowAlt};
+    gridline-color: {line2};
+    border: 1px solid {line};
+}}
+QHeaderView::section {{
+    background: {head};
+    color: {text};
+    border: 0;
+    border-bottom: 1px solid {line};
+    padding: 4px;
+}}
+
+QListWidget {{ background: {input}; border: 1px solid {line}; }}
+QListWidget::item {{ padding: 2px 4px; }}
+QListWidget::item:selected {{ background: {accent}; color: {accentText}; }}
+
+QPlainTextEdit {{
+    background: {input};
+    color: {text};
+    border: 1px solid {line};
+    font-family: Consolas,monospace;
+}}
+
+QCheckBox {{ color: {text}; }}
+QScrollArea {{ border: 0; }}
+QToolTip {{ background: {panel}; color: {text}; border: 1px solid {line}; }}
+"""
+
+
+def build_qss(palette: dict[str, str]) -> str:
+    """把颜色字典套进 QSS 模板。
+
+    切换主题的做法是重设 `app.setStyleSheet(build_qss(...))`，然后对需要立刻重画
+    的控件调 `style().polish(widget)`。
+    """
+    return _QSS_TEMPLATE.format(**palette)
+
+
+def other_theme(theme: str) -> str:
+    """当前主题的另一面，供「切换为深色/浅色」那个按钮用。"""
+    return "light" if theme == "dark" else "dark"

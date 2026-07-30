@@ -1,3 +1,16 @@
+# 运行依赖。安装：python -m pip install -r requirements.txt
+#
+# 实测环境：Python 3.11.9（Windows）。
+#
+# Pillow        窗口截图与图像处理。
+# opencv-python 模板匹配（cv_matcher 及各 detector）。
+# numpy         与 OpenCV 配套的数组运算。
+# PySide6       配置界面（python -m wechat_helper.ui）。
+#
+# **只有配置界面需要 PySide6。** 控制台入口 `python -m wechat_helper` 不 import
+# 任何 Qt 符号，没装 PySide6 也照样能跑；全套单元测试同样不依赖它——
+# `wechat_helper/ui/__init__.py` 刻意保持为空正是为了守住这一点。
 Pillow
 opencv-python
 numpy
+PySide6

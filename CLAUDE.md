@@ -22,9 +22,14 @@ python -m wechat_helper --check
 
 # 启动常驻程序（F8 启动/暂停，F9 停止退出；启动后不自动点击）
 python -m wechat_helper
+
+# 打开配置界面（它同时也是运行入口：F8 启动/暂停，F9 停止但不退出窗口）
+python -m wechat_helper.ui
 ```
 
-依赖：Python 3.13，Pillow（已用）；OpenCV + numpy 为计划依赖（尚未接入，无 requirements.txt）。
+依赖见 `requirements.txt`（`python -m pip install -r requirements.txt`）：Python **3.11.9**（实测环境）、Pillow、opencv-python、numpy 均已在用，PySide6 供配置界面。
+
+**只有配置界面需要 PySide6**：控制台入口不 import 任何 Qt 符号，全套单元测试也不依赖它，没装 PySide6 的机器照样能跑测试。这条靠 `wechat_helper/ui/__init__.py` 保持为空来保证（`tests/test_ui_theme.py` 用子进程盯着）。
 
 ## 开发流程要求
 
