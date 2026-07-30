@@ -18,7 +18,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Property, Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -110,8 +111,22 @@ class HeroRulesTable(QWidget):
         #: 英雄名 → 该行的行号与控件引用。有了它就不必从布局里把控件「捞」出来，
         #: 而捞控件的写法（layout().itemAt(0).widget()）一旦布局变动就会静默取错。
         self._rows: dict[str, dict] = {}
+        #: 灰行（「使用默认值」）的文字颜色，由 QSS 用 `qproperty-dimColor` 注入。
+        #: 兜底值只在样式还没套上时用得到。
+        self._dim_color = QColor("#6e6c66")
         self._build()
         self.reload()
+
+    def _get_dim_color(self) -> QColor:
+        return self._dim_color
+
+    def _set_dim_color(self, color: QColor) -> None:
+        """QSS 注入灰行颜色。切主题时 Qt 会重新调它，这里顺手把所有行刷一遍。"""
+        self._dim_color = QColor(color)
+        for hero in list(self._rows):
+            self._refresh_row_view(hero)
+
+    dimColor = Property(QColor, _get_dim_color, _set_dim_color)
 
     # ---------- 装配 ----------
 
@@ -251,12 +266,16 @@ class HeroRulesTable(QWidget):
         is_default = not isinstance(self._hero_rules().get(hero), dict)
         rule = self._effective_rule(hero)
 
-        grey = self.palette().placeholderText()
-        normal = self.palette().text()
+        # 正常行**清掉**显式前景色，交给 QSS 决定；灰行用由 QSS 注入的 dim 色。
+        #
+        # 原先这里取 `self.palette().text()` 写成显式前景色，结果在主窗口里整列几乎
+        # 看不见：主窗口是先建页面、后套 QSS 的，构造时取到的是 Qt 默认调色板，而
+        # 一旦写成显式前景色，之后 QSS 再也覆盖不了。单独冒烟时先套了样式所以没暴露。
+        brush = QBrush(self._dim_color) if is_default else QBrush()
         for column in (0, 5):
             item = self._table.item(row, column)
             if item is not None:
-                item.setForeground(grey if is_default else normal)
+                item.setForeground(brush)
 
         note = self._table.item(row, 5)
         if note is not None:

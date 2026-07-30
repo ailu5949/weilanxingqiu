@@ -37,6 +37,7 @@ from wechat_helper.config_io import (
     save_document,
 )
 from wechat_helper.ui.page_basic import BasicPage
+from wechat_helper.ui.page_coop import CoopPage
 from wechat_helper.ui.theme import DEFAULT_THEME, PALETTES, build_qss, other_theme
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,8 @@ class MainWindow(QMainWindow):
         self._pages: dict[str, QWidget] = {}
         self._current = _NAV_ITEMS[0][0]
         self._user_path = Path(user_path)
+        #: 每页顶部各有一份保存行；它们控制同一份文档，统一刷新。
+        self._save_bars: list[dict] = []
 
         # 载入配置。**失败也要把窗口建起来**：配置坏掉的那一刻恰恰最需要界面，
         # 因为配置坏了就打不开等于把唯一的修复工具锁在门后。
@@ -161,11 +164,12 @@ class MainWindow(QMainWindow):
     def _build_pages(self) -> QWidget:
         self._stack = QStackedWidget()
         for key, label in _NAV_ITEMS:
-            page = (
-                self._build_basic_page()
-                if key == "basic"
-                else self._build_placeholder_page(label)
-            )
+            if key == "basic":
+                page = self._build_basic_page()
+            elif key == "coop":
+                page = self._build_coop_page()
+            else:
+                page = self._build_placeholder_page(label)
             page.setProperty("role", "page")
             self._pages[key] = page
             self._stack.addWidget(page)
@@ -210,7 +214,34 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._basic_page, stretch=1)
         return page
 
-    def _build_save_bar(self) -> QWidget:
+    def _build_coop_page(self) -> QWidget:
+        """合作模式页 = 顶部保存行 + `CoopPage`。
+
+        保存行与基本页那份**行为完全相同**（都写整份文档）；两页各放一份只是为了
+        不必来回切页。见 `_build_save_bar` 的说明。
+        """
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_save_bar(secondary=True))
+
+        if self._doc is None:
+            hint = QLabel("用户设置读不出来，先修好配置再回来")
+            hint.setProperty("role", "error")
+            box = QVBoxLayout()
+            box.setContentsMargins(14, 14, 14, 14)
+            box.addWidget(hint)
+            box.addStretch(1)
+            layout.addLayout(box)
+            return page
+
+        self._coop_page = CoopPage(self._doc)
+        self._coop_page.changed.connect(self._refresh_dirty)
+        layout.addWidget(self._coop_page, stretch=1)
+        return page
+
+    def _build_save_bar(self, *, secondary: bool = False) -> QWidget:
         """保存行。
 
         **保存范围只有一个**：这一行的按钮把整份文档写回磁盘，未保存计数也是全局的。
@@ -223,19 +254,29 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 10, 14, 8)
         layout.setSpacing(8)
 
-        self._save_button = QPushButton("保存设置")
-        self._save_button.setProperty("role", "primary")
-        self._save_button.clicked.connect(self.save)
-        layout.addWidget(self._save_button)
+        save = QPushButton("保存设置")
+        save.setProperty("role", "primary")
+        save.clicked.connect(self.save)
+        layout.addWidget(save)
 
-        self._undo_button = QPushButton("撤销修改")
-        self._undo_button.clicked.connect(self.undo)
-        layout.addWidget(self._undo_button)
+        undo = QPushButton("撤销修改")
+        undo.clicked.connect(self.undo)
+        layout.addWidget(undo)
 
-        self._dirty_label = QLabel("")
-        self._dirty_label.setProperty("role", "dim")
-        layout.addWidget(self._dirty_label)
+        dirty = QLabel("")
+        dirty.setProperty("role", "dim")
+        layout.addWidget(dirty)
         layout.addStretch(1)
+
+        if secondary:
+            note = QLabel("与「基本」页那个保存按钮完全等价：都保存整份设置")
+            note.setProperty("role", "dim")
+            layout.addWidget(note)
+
+        # 每页一份保存行，但它们控制的是同一份文档。登记进列表统一刷新——原先直接
+        # 存在 self._save_button 上，第二次调用会覆盖第一次，于是基本页那两个按钮
+        # 再也不会被 _refresh_dirty 更新（永远停在初始的置灰状态）。
+        self._save_bars.append({"save": save, "undo": undo, "dirty": dirty})
         return bar
 
     def _build_placeholder_page(self, label: str) -> QWidget:
@@ -283,22 +324,23 @@ class MainWindow(QMainWindow):
     # ---------- 保存与撤销 ----------
 
     def _refresh_dirty(self) -> None:
-        """刷新未保存计数与两个按钮的可用性。"""
+        """刷新每一份保存行的未保存计数与按钮可用性。"""
         if self._doc is None:
-            self._save_button.setEnabled(False)
-            self._undo_button.setEnabled(False)
-            self._dirty_label.setText("")
+            for bar in self._save_bars:
+                bar["save"].setEnabled(False)
+                bar["undo"].setEnabled(False)
+                bar["dirty"].setText("")
             return
         count = diff_count(self._doc.data, self._saved_snapshot)
-        self._dirty_label.setProperty("role", "dim")
-        self._dirty_label.setText(
+        text = (
             f"有 {count} 处未保存的修改"
             if count
             else f"与磁盘上的 {self._user_path.name} 一致"
         )
-        self._repolish(self._dirty_label)
-        self._save_button.setEnabled(bool(count))
-        self._undo_button.setEnabled(bool(count))
+        for bar in self._save_bars:
+            bar["dirty"].setText(text)
+            bar["save"].setEnabled(bool(count))
+            bar["undo"].setEnabled(bool(count))
 
     def save(self) -> bool:
         """保存整份文档。返回是否真的写进去了。"""
@@ -361,9 +403,10 @@ class MainWindow(QMainWindow):
         self._refresh_dirty()
 
     def _reload_pages(self) -> None:
-        page = getattr(self, "_basic_page", None)
-        if page is not None:
-            page.reload_from_document()
+        for attr in ("_basic_page", "_coop_page"):
+            page = getattr(self, attr, None)
+            if page is not None:
+                page.reload_from_document()
 
     # ---------- 导航与主题 ----------
 
