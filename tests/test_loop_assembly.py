@@ -1,0 +1,138 @@
+# -*- coding: utf-8 -*-
+"""主循环的装配抽取。
+
+控制台入口与配置界面都要跑同一套主循环。装配逻辑留在 `app.py:run_resident()`
+里的话，界面势必抄一份，于是就有了两份会各自漂移的装配——而漂移的表现是
+「界面里能跑、命令行里不能」这类无从下手的差异，因为两边看起来都在跑同一个
+程序，差异藏在装配细节里。所以装配只留一份，两个入口都调它。
+
+`_EXECUTED_OUTCOMES` 也一并搬进来：工作循环靠它决定「点完要不要等界面稳定」，
+界面那份工作线程同样需要。让界面从 `app` 导入会把控制台入口的热键与消息循环
+一起拖进界面的依赖里；各写一份则又是两份会漂移的判定。
+
+本模块是纯搬移，不改任何行为；真正的验收标准是现有全套测试零回归。
+"""
+from __future__ import annotations
+
+import unittest
+
+from wechat_helper.actions import ActionOutcome
+from wechat_helper.capture_loop import CaptureLoopStep
+from wechat_helper.config import RuntimeConfig
+from wechat_helper.loop_assembly import (
+    EXECUTED_OUTCOMES,
+    AssembledLoop,
+    build_capture_step,
+)
+from wechat_helper.runtime import RuntimeController
+
+
+class BuildCaptureStepTests(unittest.TestCase):
+    def test_returns_a_ready_capture_step(self):
+        assembled = build_capture_step(RuntimeController())
+
+        self.assertIsInstance(assembled, AssembledLoop)
+        self.assertIsInstance(assembled.step, CaptureLoopStep)
+        self.assertIsInstance(assembled.config, RuntimeConfig)
+
+    def test_uses_the_controller_it_was_given(self):
+        """装配必须用调用方那个 controller，否则界面按 F8 改的是另一个对象的状态，
+        表现为「按了没反应」而日志上毫无异常。"""
+        controller = RuntimeController()
+
+        assembled = build_capture_step(controller)
+
+        self.assertIs(assembled.step._controller, controller)
+
+    def test_window_title_comes_from_the_config(self):
+        assembled = build_capture_step(RuntimeController())
+
+        self.assertEqual(assembled.step._window_title, assembled.config.window_title)
+
+    def test_focus_flag_comes_from_the_config(self):
+        assembled = build_capture_step(RuntimeController())
+
+        self.assertEqual(
+            assembled.step._focus_game_window, assembled.config.focus_game_window
+        )
+
+    def test_tick_is_wired_to_the_runner(self):
+        """step 必须真的调 runner.tick——接错了会表现为「一直不动作」。"""
+        assembled = build_capture_step(RuntimeController())
+
+        self.assertEqual(assembled.step._tick, assembled.runner.tick)
+
+    def test_first_frame_check_hook_is_installed(self):
+        """首帧自检不能丢：客户区尺寸不符会让所有相对坐标整体偏移。"""
+        assembled = build_capture_step(RuntimeController())
+
+        self.assertIsNotNone(assembled.step._on_frame)
+
+    def test_two_calls_do_not_share_state(self):
+        """两个入口各自装配时不能互相影响。"""
+        first = build_capture_step(RuntimeController())
+        second = build_capture_step(RuntimeController())
+
+        self.assertIsNot(first.step, second.step)
+        self.assertIsNot(first.runner, second.runner)
+
+
+class ExecutedOutcomesTests(unittest.TestCase):
+    """「点完要不要等界面稳定」的判定只能有一份。"""
+
+    def test_covers_exactly_the_outcomes_that_sent_input_or_passed_every_gate(self):
+        self.assertEqual(
+            EXECUTED_OUTCOMES,
+            frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN}),
+        )
+
+    def test_dry_run_counts_as_executed(self):
+        """演练模式也要等：不等的话演练跑出来的节奏与真实运行不同，
+        而演练的全部意义就是预演真实运行。"""
+        self.assertIn(ActionOutcome.DRY_RUN, EXECUTED_OUTCOMES)
+
+    def test_app_module_reuses_the_same_object(self):
+        """控制台入口不能自己留一份——两份判定必然漂移。"""
+        from wechat_helper import app
+
+        self.assertIs(app._EXECUTED_OUTCOMES, EXECUTED_OUTCOMES)
+
+
+class PreflightUsesTheSharedAssemblyTests(unittest.TestCase):
+    """`--check` 必须检查**将要启动的那个装配**。
+
+    起飞前检查原先只 `AutomationRunner.build()`，那时装配还散在 `run_resident()`
+    里、没有别的办法。现在装配是一个共用函数，检查就该调它——否则 `--check` 通过
+    而实机装配失败，而 `--check` 存在的全部理由就是提前拦住这种事。
+    """
+
+    def test_preflight_calls_build_capture_step(self):
+        import unittest.mock
+
+        from wechat_helper import app
+
+        with unittest.mock.patch.object(
+            app, "build_capture_step", wraps=build_capture_step
+        ) as spy:
+            app.preflight_check()
+
+        spy.assert_called_once()
+
+    def test_preflight_reports_failure_when_assembly_raises(self):
+        """装配失败要如实记进报告而不是抛出——这是一份检查报告，调用方该看到
+        全部结论，而不是在第一个问题上中断。"""
+        import unittest.mock
+
+        from wechat_helper import app
+
+        with unittest.mock.patch.object(
+            app, "build_capture_step", side_effect=RuntimeError("装配炸了")
+        ):
+            report = app.preflight_check()
+
+        self.assertFalse(report["runner_ok"])
+        self.assertIn("装配炸了", report["runner_error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

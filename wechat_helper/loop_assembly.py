@@ -1,0 +1,118 @@
+# -*- coding: utf-8 -*-
+"""主循环装配：把 controller 装成一个可以反复调 `run_once()` 的 `CaptureLoopStep`。
+
+**为什么单独成一个模块：** 控制台入口（`app.run_resident`）与配置界面都要跑
+同一套主循环。装配逻辑留在 `run_resident()` 里的话，界面势必抄一份，于是就有
+两份会各自漂移的装配。漂移的表现是「界面里能跑、命令行里不能」——两边看起来
+都在跑同一个程序，差异藏在装配细节里，极难查。
+
+本模块**不含**热键、消息循环与线程：那些各入口不同（控制台用 Win32 消息循环，
+界面用 Qt 事件循环），也确实依赖 Windows、不适合单测。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+
+from wechat_helper.actions import ActionOutcome
+from wechat_helper.capture_loop import CaptureLoopStep
+from wechat_helper.config import RuntimeConfig, load_runtime_config
+from wechat_helper.runner import AutomationRunner
+from wechat_helper.runtime import RuntimeController
+from wechat_helper.window import (
+    ForegroundKeeper,
+    capture_client,
+    find_window_by_title,
+)
+
+#: 表示「确实发出了输入或通过了全部门控」的结果——只有这类才需要等界面稳定。
+#:
+#: 放在这里而不是各入口自己留一份：控制台的 worker 与界面的工作线程都靠它决定
+#: 点完要不要等，两份判定必然漂移。演练模式（DRY_RUN）也算，因为演练的意义就是
+#: 预演真实运行，节奏不同就预演不准。
+EXECUTED_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
+
+
+def normalize_window(hwnd: int, target: tuple[int, int]) -> None:
+    """把游戏窗口调整到配置的客户区尺寸，并**回读实际结果**记入日志。
+
+    微信小程序窗口每次启动大小都不同（实测 598×1116 ~ 603×1125），但宽高比
+    恒定。相对坐标本就不受尺寸影响，归一化只是让模板匹配工作在与取材相同的
+    尺度上，顺便把「尺寸」这个变量从排查里消掉。
+
+    **绝不假设设置成功**：窗口可能有最小尺寸、可能强制保持宽高比、也可能被
+    DPI 缩放改写。因此调整后立刻回读，实际值与目标不符时如实告警——否则
+    「已调整」这条日志会掩盖真正的问题。调整失败也只告警不中断：尺寸不是
+    运行的必要条件，相对坐标本来就能应付。
+    """
+    from wechat_helper.window import resize_client
+
+    try:
+        actual = resize_client(hwnd, target[0], target[1])
+    except OSError as exc:
+        logging.warning("调整窗口尺寸失败（不影响继续运行）：%s", exc)
+        return
+
+    if tuple(actual) == tuple(target):
+        logging.info("已把游戏窗口调整到 %sx%s", actual[0], actual[1])
+        return
+    logging.warning(
+        "窗口尺寸调整未完全生效：目标 %sx%s，实际 %sx%s。"
+        "该窗口可能有最小尺寸限制或强制保持宽高比——相对坐标不受影响，"
+        "但若比例也变了，模板匹配可能变差",
+        target[0], target[1], actual[0], actual[1],
+    )
+
+
+@dataclass(frozen=True)
+class AssembledLoop:
+    """装配结果。
+
+    `runner` 与 `config` 一并交出来是因为调用方还要用它们——控制台要打组队路线
+    与 dry_run 告警，界面要显示今日局数、演练模式标签与当前角色。
+    """
+
+    step: CaptureLoopStep
+    runner: AutomationRunner
+    config: RuntimeConfig
+
+
+def build_capture_step(controller: RuntimeController) -> AssembledLoop:
+    """装配主循环的一帧。
+
+    配置或素材有问题时照 `load_runtime_config` / `AutomationRunner.build` 抛出
+    异常（`ConfigError` 等），由调用方决定怎么报——控制台要退出，界面要显示在
+    页面上并保持窗口可用。
+    """
+    runner = AutomationRunner.build(controller)
+    runtime_config = load_runtime_config()
+
+    size_checked = False
+    foreground_keeper = ForegroundKeeper()
+
+    def _first_frame_check(frame) -> None:
+        """首帧自检客户区尺寸——尺寸不符会让所有相对坐标整体偏移。"""
+        nonlocal size_checked
+        if not size_checked:
+            runner.check_client_size(frame.size)
+            size_checked = True
+
+    def _capture(hwnd):
+        if not size_checked and runtime_config.normalize_window_size:
+            normalize_window(hwnd, runtime_config.client_size)
+        # `capture_client` 是上下文管理器；这里取出图像交给 CaptureLoopStep，
+        # 由它在用完后关闭（见其 `finally` 分支）。
+        with capture_client(hwnd) as frame:
+            return frame.copy()
+
+    step = CaptureLoopStep(
+        controller=controller,
+        find_window=find_window_by_title,
+        capture=_capture,
+        tick=runner.tick,
+        ensure_foreground=foreground_keeper.ensure,
+        window_title=runtime_config.window_title,
+        focus_game_window=runtime_config.focus_game_window,
+        on_frame=_first_frame_check,
+    )
+    return AssembledLoop(step=step, runner=runner, config=runtime_config)

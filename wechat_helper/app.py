@@ -5,23 +5,21 @@ import logging
 import threading
 import time
 
-from wechat_helper.actions import ActionOutcome
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
+from wechat_helper.loop_assembly import EXECUTED_OUTCOMES, build_capture_step
 from wechat_helper.policy.skill_policy import load_skill_priorities
-from wechat_helper.capture_loop import CaptureLoopStep
-from wechat_helper.runner import AutomationRunner
-from wechat_helper.runtime import RuntimeController, RuntimeState, START_HOTKEY, STOP_HOTKEY
-from wechat_helper.window import (
-    capture_client,
-    enable_dpi_awareness,
-    find_window_by_title,
-    ForegroundKeeper,
-)
+from wechat_helper.runtime import RuntimeController, START_HOTKEY, STOP_HOTKEY
+from wechat_helper.window import enable_dpi_awareness
 
 
-#: 表示「确实发出了输入或通过了全部门控」的结果——只有这类才需要等界面稳定。
-_EXECUTED_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
+#: 表示「确实发出了输入或通过了全部门控」的结果。
+#:
+#: 定义搬到了 `loop_assembly`——配置界面的工作线程也要用它，而让界面从本模块
+#: 导入会把热键与消息循环一起拖进界面的依赖里。这里保留别名是为了不动
+#: `run_resident()` 里那行读得通顺的代码；两处指向同一个对象，不会漂移
+#: （`tests/test_loop_assembly.py` 有一条断言盯着这个同一性）。
+_EXECUTED_OUTCOMES = EXECUTED_OUTCOMES
 
 
 def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str, int]:
@@ -32,37 +30,6 @@ def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str,
         "hero_template_count": len(catalog.hero_templates),
         "board_reference_count": len(catalog.board_references),
     }
-
-
-def _normalize_window(hwnd: int, target: tuple[int, int]) -> None:
-    """把游戏窗口调整到配置的客户区尺寸，并**回读实际结果**记入日志。
-
-    微信小程序窗口每次启动大小都不同（实测 598×1116 ~ 603×1125），但宽高比
-    恒定。相对坐标本就不受尺寸影响，归一化只是让模板匹配工作在与取材相同的
-    尺度上，顺便把「尺寸」这个变量从排查里消掉。
-
-    **绝不假设设置成功**：窗口可能有最小尺寸、可能强制保持宽高比、也可能被
-    DPI 缩放改写。因此调整后立刻回读，实际值与目标不符时如实告警——否则
-    「已调整」这条日志会掩盖真正的问题。调整失败也只告警不中断：尺寸不是
-    运行的必要条件，相对坐标本来就能应付。
-    """
-    from wechat_helper.window import resize_client
-
-    try:
-        actual = resize_client(hwnd, target[0], target[1])
-    except OSError as exc:
-        logging.warning("调整窗口尺寸失败（不影响继续运行）：%s", exc)
-        return
-
-    if tuple(actual) == tuple(target):
-        logging.info("已把游戏窗口调整到 %sx%s", actual[0], actual[1])
-        return
-    logging.warning(
-        "窗口尺寸调整未完全生效：目标 %sx%s，实际 %sx%s。"
-        "该窗口可能有最小尺寸限制或强制保持宽高比——相对坐标不受影响，"
-        "但若比例也变了，模板匹配可能变差",
-        target[0], target[1], actual[0], actual[1],
-    )
 
 
 def preflight_check() -> dict:
@@ -139,7 +106,10 @@ def preflight_check() -> dict:
     )
 
     try:
-        AutomationRunner.build(RuntimeController())
+        # 调**两个入口共用的那个装配函数**，而不是只 build 一个 runner：本函数的
+        # 全部意义是「检查将要启动的东西」，而将要启动的是 build_capture_step()
+        # 的产物。只 build runner 会漏掉 CaptureLoopStep 的接线与配置加载。
+        build_capture_step(RuntimeController())
         report["runner_ok"] = True
     except Exception as exc:  # noqa: BLE001 - 检查报告要如实记录失败原因
         report["runner_ok"] = False
@@ -179,13 +149,14 @@ def run_resident() -> int:
         raise OSError("无法注册 F8/F9 全局热键，可能已被其他程序占用")
 
     try:
-        runner = AutomationRunner.build(controller)
-        runtime_config = load_runtime_config()
+        assembled = build_capture_step(controller)
     except Exception as exc:  # noqa: BLE001 - 配置/素材问题必须说清楚再退出
         user32.UnregisterHotKey(None, 1)
         user32.UnregisterHotKey(None, 2)
         logging.error("主循环装配失败，无法启动：%s", exc)
         raise
+    runtime_config = assembled.config
+    step = assembled.step
 
     logging.info("组队路线：%s", runtime_config.team_mode.value)
     if runtime_config.dry_run:
@@ -197,35 +168,6 @@ def run_resident() -> int:
             "dry_run=false：将发送**真实鼠标点击**并消耗挑战票。"
             "F8 暂停，F9 停止退出"
         )
-    size_checked = False
-    foreground_keeper = ForegroundKeeper()
-
-    def _first_frame_check(frame) -> None:
-        """首帧自检客户区尺寸——尺寸不符会让所有相对坐标整体偏移。"""
-        nonlocal size_checked
-        if not size_checked:
-            runner.check_client_size(frame.size)
-            size_checked = True
-
-    def _capture(hwnd):
-        if not size_checked and runtime_config.normalize_window_size:
-            _normalize_window(hwnd, runtime_config.client_size)
-        # `capture_client` 是上下文管理器；这里取出图像交给 CaptureLoopStep，
-        # 由它在用完后关闭（见其 `finally` 分支）。
-        with capture_client(hwnd) as frame:
-            return frame.copy()
-
-    step = CaptureLoopStep(
-        controller=controller,
-        find_window=find_window_by_title,
-        capture=_capture,
-        tick=runner.tick,
-        ensure_foreground=foreground_keeper.ensure,
-        window_title=runtime_config.window_title,
-        focus_game_window=runtime_config.focus_game_window,
-        on_frame=_first_frame_check,
-    )
-
     def worker() -> None:
         while not stop_event.is_set():
             report = step.run_once()
