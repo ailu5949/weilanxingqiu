@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import hashlib
 import json
 import os
 
@@ -36,13 +37,22 @@ DESCRIPTION_KEY = "说明"
 class UserDocument:
     """一份已载入的用户设置。
 
-    `data` 是可变的：界面直接改它，改完交给 :func:`save_document`。`mtime_ns`
-    记录载入那一刻磁盘文件的修改时间，用于发现「这份文件在我编辑期间被别人改过」。
+    `data` 是可变的：界面直接改它，改完交给 :func:`save_document`。`digest` 是
+    载入那一刻磁盘内容的 sha256，用于发现「这份文件在我编辑期间被别人改过」。
+
+    **为什么用内容摘要而不是修改时间。** 最初这里存的是 `st_mtime_ns`，被一条
+    偶发失败的测试抓了出来：Windows 的文件时间戳实际更新粒度约 15.6 毫秒（跟着
+    系统时钟 tick 走），载入与随后的写入落在同一个 tick 里时两次 mtime 完全相同，
+    改动检测直接失灵。真实使用中人隔几秒才改配置，所以那是个「大多数时候能用」
+    的实现——而它失效时没有任何征兆，后果是闷头覆盖掉使用者手工改的内容。
+
+    摘要还顺带消掉一个假阳性：编辑器原样重写同样的内容（或有人只是 touch 了
+    一下）不该弹「已被改动」，那种误报会训练人无脑点确认，等真有冲突时也照点。
     """
 
     data: dict
     path: Path
-    mtime_ns: int = field(default=0)
+    digest: str = field(default="")
 
 
 def load_document(path: str | Path) -> UserDocument:
@@ -69,7 +79,7 @@ def load_document(path: str | Path) -> UserDocument:
     if not isinstance(data, dict):
         raise ConfigError(f"用户设置文件根节点必须是 JSON 对象：{config_path}")
 
-    return UserDocument(data=data, path=config_path, mtime_ns=_mtime_ns(config_path))
+    return UserDocument(data=data, path=config_path, digest=_digest_of(raw))
 
 
 def save_document(doc: UserDocument, *, runtime_path: str | Path | None = None) -> None:
@@ -91,16 +101,19 @@ def save_document(doc: UserDocument, *, runtime_path: str | Path | None = None) 
         tmp_path.unlink(missing_ok=True)
         raise
     os.replace(tmp_path, doc.path)
-    doc.mtime_ns = _mtime_ns(doc.path)
+    doc.digest = _digest_of(payload)
 
 
 def detect_external_change(doc: UserDocument) -> bool:
-    """磁盘上的文件是否在载入之后被别人改过。
+    """磁盘上的文件内容是否在载入之后被别人改过。
 
-    文件消失也算改过——那种情况下直接覆盖会凭空造出一个文件，掩盖掉「有人把它
-    删了或移走了」这件事。
+    文件消失或读不出来也算改过——那种情况下直接覆盖会凭空造出一个文件，掩盖掉
+    「有人把它删了或移走了」这件事。
     """
-    return _mtime_ns(doc.path) != doc.mtime_ns
+    try:
+        return _digest_of(doc.path.read_text(encoding="utf-8")) != doc.digest
+    except OSError:
+        return True
 
 
 def diff_count(current: object, saved: object) -> int:
@@ -135,9 +148,6 @@ def _flatten(value: object, prefix: str = "", out: dict[str, str] | None = None)
     return out
 
 
-def _mtime_ns(path: Path) -> int:
-    """文件修改时间（纳秒）；文件不存在时返回 0。"""
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
+def _digest_of(text: str) -> str:
+    """内容摘要。用 sha256 而不是文件时间戳，理由见 :class:`UserDocument`。"""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

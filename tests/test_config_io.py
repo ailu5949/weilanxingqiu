@@ -174,7 +174,12 @@ class ConfigIoTests(unittest.TestCase):
         self.assertFalse(config_io.detect_external_change(doc))
 
     def test_detect_external_change_is_true_after_someone_else_writes(self):
-        """外部改动必须能发现——闷头覆盖会静默吃掉使用者手工改的东西。"""
+        """外部改动必须能发现——闷头覆盖会静默吃掉使用者手工改的东西。
+
+        这条测试当初是偶发失败的，抓出了实现的真问题：原先靠 st_mtime_ns 比对，
+        而 Windows 的时间戳更新粒度约 15.6 毫秒，载入与写入落在同一个时钟 tick
+        里时两次 mtime 完全相同、检测直接失灵。现在比对内容摘要，与时钟无关。
+        """
         doc = config_io.load_document(self.user_path)
         data = self._written()
         data["每天最多局数"] = 99
@@ -183,6 +188,39 @@ class ConfigIoTests(unittest.TestCase):
         )
 
         self.assertTrue(config_io.detect_external_change(doc))
+
+    def test_detect_external_change_survives_a_write_in_the_same_clock_tick(self):
+        """紧挨着载入立刻改写也必须认出来——这正是 mtime 方案失灵的那种情形。
+
+        不 sleep 是刻意的：一旦为了让测试稳定而加延时，就等于把「同一 tick 内改动
+        认不出来」这个缺陷从测试里藏了起来。
+        """
+        for attempt in range(50):
+            doc = config_io.load_document(self.user_path)
+            self.user_path.write_text(
+                json.dumps(
+                    {**self.original, "每天最多局数": attempt}, ensure_ascii=False, indent=2
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(
+                config_io.detect_external_change(doc),
+                f"第 {attempt} 次紧挨着载入改写后没认出改动",
+            )
+
+    def test_rewriting_identical_content_is_not_an_external_change(self):
+        """原样重写不算改动。
+
+        编辑器保存未修改的文件、或有人只是 touch 了一下，都会更新时间戳而内容
+        没变。这种情况下弹「已被改动」是误报，而误报会训练人无脑点确认，等真有
+        冲突时也照点。
+        """
+        doc = config_io.load_document(self.user_path)
+        raw = self.user_path.read_text(encoding="utf-8")
+        self.user_path.write_text(raw, encoding="utf-8")
+
+        self.assertFalse(config_io.detect_external_change(doc))
 
     def test_detect_external_change_is_true_when_the_file_disappears(self):
         """文件被删掉也算改过：直接覆盖会凭空造出一个文件，掩盖掉「有人把它移走了」。"""
