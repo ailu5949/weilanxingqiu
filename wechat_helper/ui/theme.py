@@ -174,6 +174,14 @@ QPlainTextEdit {{
     font-family: Consolas,monospace;
 }}
 
+/* 胶囊开关的颜色。走 qproperty- 注入而不是在构造时传调色板：切主题时 Qt 自己
+   把新值写回每个实例，不存在「漏掉某个开关没同步」这回事。见 switch.py。 */
+Switch {{
+    qproperty-trackOn: {accent};
+    qproperty-trackOff: {offSw};
+    qproperty-knobColor: {knob};
+}}
+
 QCheckBox {{ color: {text}; }}
 QScrollArea {{ border: 0; }}
 QToolTip {{ background: {panel}; color: {text}; border: 1px solid {line}; }}
