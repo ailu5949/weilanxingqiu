@@ -62,7 +62,7 @@ class AutomationWorker(QThread):
             logger.info("演练模式：只记录日志，不会发送任何真实点击")
         else:
             # 这一条必须显眼，且不能说反。
-            logger.warning("演练模式已关闭：将发送**真实鼠标点击**并消耗挑战票")
+            logger.warning("演练模式已关闭：将发送真实鼠标点击并消耗挑战票")
 
         try:
             while not self._stop.is_set():

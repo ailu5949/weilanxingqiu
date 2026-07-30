@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -38,8 +39,10 @@ from wechat_helper.difficulty_catalog import (
     load_difficulty_catalog,
 )
 from wechat_helper.policy.battle_policy import BOARD_SLOT_COUNT
+from wechat_helper.skill_catalog import read_priority_entries, write_priority_entries
 from wechat_helper.ui.switch import Switch
 from wechat_helper.ui.widget_hero_rules import HeroRulesTable
+from wechat_helper.ui.widget_skill_order import SkillOrderWidget
 
 #: 配置里的键名。集中在这里，免得散落在各处拼字符串。
 _COOP = "合作模式"
@@ -54,6 +57,8 @@ _DEADLOCK_ORDER = "僵局合成顺序"
 
 _ROLE_CAPTAIN = "队长"
 _ROLE_MEMBER = "队员"
+
+logger = logging.getLogger(__name__)
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -161,7 +166,7 @@ class CoopPage(QWidget):
         if as_captain and as_member:
             hint = (
                 "两个都开：既定设计是按票券驱动轮换（有票当队长发起，票用完转当队员"
-                "去蹭别人的队）。**轮换尚未实现**，本次会按队长跑，启动时也会提示一句。"
+                "去蹭别人的队）。轮换尚未实现，本次会按队长跑，启动时也会提示一句。"
             )
         elif as_captain:
             hint = "仅以队长身份运行：自己发起招募，花自己的挑战票。"
@@ -211,22 +216,56 @@ class RoleSection(QWidget):
     # ---------- 装配 ----------
 
     def _build(self) -> None:
+        """角色区 = 顶部两行（角色开关、技能文件信息）+ 两个子页签。
+
+        分子页签是因为两块内容都很高：技能优先级要左右双栏，合成规则要一张表加僵局
+        顺序双栏，硬塞在同一页会让两边都只剩几行可见（P1 时就是那样，实测两处都得滚）。
+        """
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(10)
+        outer.setSpacing(8)
 
         outer.addLayout(self._build_role_switch_row())
-        outer.addWidget(self._separator())
         outer.addLayout(self._build_skill_file_row())
         outer.addWidget(self._separator())
+
+        self._sub_tabs = QTabWidget()
+        self._sub_tabs.addTab(self._build_skill_tab(), "技能优先级")
+        self._sub_tabs.addTab(self._build_merge_tab(), "英雄合成规则")
+        outer.addWidget(self._sub_tabs, stretch=1)
+
+    def _build_skill_tab(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(10, 10, 10, 10)
+        self._skill_order = SkillOrderWidget()
+        self._skill_order.changed.connect(self._on_skill_order_changed)
+        box.addWidget(self._skill_order)
+        hint = QLabel(
+            "这一页的改动会立刻写回上面那个 TXT，不经过「保存设置」——那个按钮管的是"
+            "用户设置.json，两个文件挂同一个按钮会让「点了保存到底存了哪些」说不清。"
+            "因此技能顺序没有「撤销修改」；写回是原子的，且注释头原样保留，随时可以直接"
+            "编辑那个 TXT。"
+        )
+        hint.setProperty("role", "dim")
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        return page
+
+    def _build_merge_tab(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(10, 10, 10, 10)
+        box.setSpacing(10)
         if self._is_member:
-            outer.addLayout(self._build_difficulty_block())
-            outer.addWidget(self._separator())
-        outer.addLayout(self._build_merge_head())
+            box.addLayout(self._build_difficulty_block())
+            box.addWidget(self._separator())
+        box.addLayout(self._build_merge_head())
 
         self._hero_table = HeroRulesTable(self._rules())
         self._hero_table.changed.connect(self._on_hero_table_changed)
-        outer.addWidget(self._hero_table, stretch=1)
+        box.addWidget(self._hero_table, stretch=1)
+        return page
 
     def _separator(self) -> QWidget:
         line = QFrame()
@@ -335,7 +374,7 @@ class RoleSection(QWidget):
         box.addLayout(grid)
 
         note = QLabel(
-            "只加入所选层数的房间。灰掉的层是**没有字模**的：招募频道里认不出来，"
+            "只加入所选层数的房间。灰掉的层是没有字模的：招募频道里认不出来，"
             "配了也永远勾不上。清单在 config/难度层清单.json，游戏加层就改它。"
         )
         note.setProperty("role", "dim")
@@ -428,6 +467,11 @@ class RoleSection(QWidget):
             self._role_switch.setChecked(bool(coop.get(key, False)))
             self._reload_skill_file(section)
             self._min_on_board.setValue(int(self._rules().get(_MIN_ON_BOARD, 0)))
+            self._skill_order.set_entries(
+                read_priority_entries(self._skill_file_path)
+                if self._skill_file_path.is_file()
+                else ()
+            )
             self._reload_order()
             if self._is_member:
                 self._reload_layers()
@@ -525,6 +569,27 @@ class RoleSection(QWidget):
             return
         self._rules()[key] = value
         self.changed.emit()
+
+    def _on_skill_order_changed(self) -> None:
+        """技能顺序改动**立刻写回 TXT**，不等「保存设置」。
+
+        与其余设置不同：那些都在 `用户设置.json` 里，由主窗口那个保存按钮统一落盘；技能
+        优先级在另一个文件（TXT），若也挂到那个按钮上，就会出现「点了保存，一半存进
+        JSON、一半存进 TXT」这种要解释的行为。写回是原子的（先写 .tmp 再替换）且保留
+        注释头，所以立刻写是安全的。
+
+        代价是技能顺序没有「撤销修改」。已在界面上写明。
+        """
+        if self._loading:
+            return
+        if not self._skill_file_path.is_file():
+            return
+        try:
+            write_priority_entries(self._skill_file_path, self._skill_order.entries())
+        except OSError as exc:
+            logger.warning("技能优先级写不进去：%s（%s）", self._skill_file_path, exc)
+            return
+        self._reload_skill_file(self._section())
 
     def _on_hero_table_changed(self) -> None:
         if self._loading:

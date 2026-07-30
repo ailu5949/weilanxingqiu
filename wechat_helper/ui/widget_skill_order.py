@@ -1,0 +1,281 @@
+# -*- coding: utf-8 -*-
+"""技能优先级双栏：左「英雄 → 该英雄的技能」，右「释放顺序」。
+
+顺序即优先级，越靠上越先选。落盘仍是 `技能/技能选择优先级_角色.txt`——**没有搬进
+JSON**。当初留 TXT 的理由是「调优先级就是上下移动整行，JSON 里每行带引号逗号更容易
+改坏」；有了拖拽界面之后那个理由不再成立，但 TXT 还有另一个价值：不开界面也能编辑。
+两种编辑方式都留着，所以格式不动，注释头也原样保留（见 `skill_catalog`）。
+
+**左栏只列有卡片模板的技能。** 没有模板的技能配了也永远选不上（强化面板会把那张卡判成
+「认不出」），列出来只会让人配出一个无效值。已经在右栏里、但没有模板的条目**照样显示**
+并标红注明——那种条目实际存在（出厂配置里就有 14 条），藏起来等于替使用者做了删除决定。
+
+拖拽用 Qt 自带的 `InternalMove` 与跨列表拖放，不手写命中测试：插入指示线与落点计算 Qt
+已经做好了，手写一遍只会多一处会错的地方。
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Property, Qt, Signal
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from wechat_helper.skill_catalog import entries_without_templates, skills_by_hero
+
+
+class SkillOrderWidget(QWidget):
+    """技能优先级编辑器。`entries` 是当前顺序，改动后发 `changed`。"""
+
+    changed = Signal()
+
+    def __init__(self, entries: tuple[str, ...] = (), parent=None) -> None:
+        super().__init__(parent)
+        self._entries = list(entries)
+        self._loading = False
+        #: 缺卡片模板条目的文字色，由 QSS 注入（同 HeroRulesTable 的 dimColor）。
+        self._warn_color = QColor("#a8231d")
+        self._by_hero = skills_by_hero()
+        self._build()
+        self.reload()
+
+    # ---------- 供 QSS 注入 ----------
+
+    def _get_warn_color(self) -> QColor:
+        return self._warn_color
+
+    def _set_warn_color(self, color: QColor) -> None:
+        self._warn_color = QColor(color)
+        self.reload()
+
+    warnColor = Property(QColor, _get_warn_color, _set_warn_color)
+
+    # ---------- 装配 ----------
+
+    def _build(self) -> None:
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(10)
+
+        # 左侧：英雄列表 + 该英雄的技能
+        left = QVBoxLayout()
+        left.setSpacing(4)
+        hero_title = QLabel("英雄")
+        hero_title.setProperty("role", "group")
+        left.addWidget(hero_title)
+
+        self._hero_list = QListWidget()
+        self._hero_list.setFixedHeight(104)
+        self._hero_list.currentTextChanged.connect(self._on_hero_changed)
+        left.addWidget(self._hero_list)
+
+        self._pool_title = QLabel("技能")
+        self._pool_title.setProperty("role", "group")
+        left.addWidget(self._pool_title)
+
+        self._pool = QListWidget()
+        self._pool.setDragEnabled(True)
+        self._pool.setDragDropMode(QAbstractItemView.DragOnly)
+        self._pool.itemDoubleClicked.connect(self._on_pool_double_clicked)
+        left.addWidget(self._pool, stretch=1)
+
+        add_button = QPushButton("加入顺序末尾 →")
+        add_button.clicked.connect(self._add_selected)
+        left.addWidget(add_button)
+
+        left_holder = QWidget()
+        left_holder.setLayout(left)
+        left_holder.setFixedWidth(272)
+        outer.addWidget(left_holder)
+
+        # 右侧：释放顺序
+        right = QVBoxLayout()
+        right.setSpacing(4)
+        head = QHBoxLayout()
+        order_title = QLabel("释放顺序")
+        order_title.setProperty("role", "group")
+        head.addWidget(order_title)
+        self._order_hint = QLabel("")
+        self._order_hint.setProperty("role", "dim")
+        head.addWidget(self._order_hint)
+        head.addStretch(1)
+        right.addLayout(head)
+
+        self._order = QListWidget()
+        self._order.setDragDropMode(QAbstractItemView.DragDrop)
+        self._order.setDefaultDropAction(Qt.MoveAction)
+        self._order.setDropIndicatorShown(True)
+        self._order.setAcceptDrops(True)
+        self._order.model().rowsMoved.connect(lambda *_: self._sync_from_widget())
+        self._order.model().rowsInserted.connect(lambda *_: self._sync_from_widget())
+        right.addWidget(self._order, stretch=1)
+
+        buttons = QHBoxLayout()
+        up = QPushButton("上移")
+        up.clicked.connect(lambda: self._move_selected(-1))
+        buttons.addWidget(up)
+        down = QPushButton("下移")
+        down.clicked.connect(lambda: self._move_selected(1))
+        buttons.addWidget(down)
+        remove = QPushButton("移除")
+        remove.clicked.connect(self._remove_selected)
+        buttons.addWidget(remove)
+        buttons.addStretch(1)
+        right.addLayout(buttons)
+
+        note = QLabel(
+            "越靠上越优先：三张卡里排名最靠前的那张会被选中；三张都不在表里时每局自动"
+            "刷新一次，刷新后仍无匹配则选左侧第一张。标红的条目没有卡片模板，"
+            "强化面板认不出、永远选不上——要用它得先往 技能/提取卡片/英雄名/ 补图。"
+        )
+        note.setProperty("role", "dim")
+        note.setWordWrap(True)
+        right.addWidget(note)
+
+        right_holder = QWidget()
+        right_holder.setLayout(right)
+        outer.addWidget(right_holder, stretch=1)
+
+    # ---------- 数据 ----------
+
+    def entries(self) -> tuple[str, ...]:
+        return tuple(self._entries)
+
+    def set_entries(self, entries: tuple[str, ...] | list[str]) -> None:
+        self._entries = list(entries)
+        self.reload()
+
+    def reload(self) -> None:
+        """按当前 `_entries` 重建两栏。"""
+        self._loading = True
+        try:
+            current_hero = self._hero_list.currentItem()
+            hero_name = current_hero.text() if current_hero is not None else None
+            self._hero_list.clear()
+            for hero in self._by_hero:
+                enabled = sum(
+                    1 for key in self._by_hero[hero] if key in self._entries
+                )
+                item = QListWidgetItem(hero)
+                item.setToolTip(f"{enabled}/{len(self._by_hero[hero])} 已在顺序中")
+                self._hero_list.addItem(item)
+            if self._by_hero:
+                target = hero_name if hero_name in self._by_hero else next(iter(self._by_hero))
+                self._hero_list.setCurrentRow(list(self._by_hero).index(target))
+
+            self._fill_order()
+            self._fill_pool()
+        finally:
+            self._loading = False
+
+    def _fill_pool(self) -> None:
+        item = self._hero_list.currentItem()
+        hero = item.text() if item is not None else ""
+        self._pool_title.setText(f"{hero} 的技能（拖到右侧，或双击加入末尾）" if hero else "技能")
+        self._pool.clear()
+        for key in self._by_hero.get(hero, ()):
+            skill = key.rsplit("_", 1)[0]
+            entry = QListWidgetItem(skill)
+            entry.setData(Qt.UserRole, key)
+            if key in self._entries:
+                # 已在顺序中的置灰、禁止再拖：重复条目里后面那个永远轮不到，
+                # 而它看起来像是「配了两次所以更优先」。
+                entry.setFlags(Qt.NoItemFlags)
+                entry.setText(f"{skill}　（已在顺序中 · 第 {self._entries.index(key) + 1} 位）")
+            self._pool.addItem(entry)
+
+    def _fill_order(self) -> None:
+        self._order.clear()
+        missing = set(entries_without_templates(tuple(self._entries)))
+        for index, key in enumerate(self._entries, start=1):
+            skill, hero = key.rsplit("_", 1)
+            item = QListWidgetItem(f"{index:02d}　{skill}　（{hero}）")
+            item.setData(Qt.UserRole, key)
+            if key in missing:
+                item.setForeground(QBrush(self._warn_color))
+                item.setToolTip(
+                    "没有卡片模板：强化面板会把这张卡判成「认不出」，这一条永远选不上。"
+                    "要用它得先往 技能/提取卡片/英雄名/ 里补 技能名_英雄名.png"
+                )
+            self._order.addItem(item)
+        parts = [f"共 {len(self._entries)} 条"]
+        if missing:
+            parts.append(f"其中 {len(missing)} 条缺卡片模板、永远选不上")
+        self._order_hint.setText("　·　".join(parts))
+        self._order_hint.setProperty("role", "error" if missing else "dim")
+        self._order_hint.style().unpolish(self._order_hint)
+        self._order_hint.style().polish(self._order_hint)
+
+    # ---------- 改动 ----------
+
+    def _sync_from_widget(self) -> None:
+        """列表被拖动过之后，把控件里的顺序读回 `_entries`。
+
+        读的是每一项的 `UserRole`（原始 `技能_英雄` 键）而不是显示文本——显示文本带着
+        序号和英雄括号，解析它等于把展示格式变成数据格式，改一次排版就会崩。
+        """
+        if self._loading:
+            return
+        keys = []
+        for row in range(self._order.count()):
+            key = self._order.item(row).data(Qt.UserRole)
+            if key:
+                keys.append(key)
+        if keys == self._entries:
+            return
+        self._entries = keys
+        self.reload()
+        self.changed.emit()
+
+    def _add(self, key: str) -> None:
+        if key in self._entries:
+            return
+        self._entries.append(key)
+        self.reload()
+        self.changed.emit()
+
+    def _add_selected(self) -> None:
+        item = self._pool.currentItem()
+        if item is None or not (item.flags() & Qt.ItemIsEnabled):
+            return
+        self._add(item.data(Qt.UserRole))
+
+    def _on_pool_double_clicked(self, item: QListWidgetItem) -> None:
+        if item.flags() & Qt.ItemIsEnabled:
+            self._add(item.data(Qt.UserRole))
+
+    def _on_hero_changed(self, _text: str) -> None:
+        if self._loading:
+            return
+        self._fill_pool()
+
+    def _remove_selected(self) -> None:
+        item = self._order.currentItem()
+        if item is None:
+            return
+        key = item.data(Qt.UserRole)
+        self._entries = [entry for entry in self._entries if entry != key]
+        self.reload()
+        self.changed.emit()
+
+    def _move_selected(self, delta: int) -> None:
+        """上移/下移。提供按钮而不是只靠拖拽：25 条列表里精确拖一位很难，
+        而「把这条往上挪一格」是最常做的操作。"""
+        row = self._order.currentRow()
+        target = row + delta
+        if row < 0 or not (0 <= target < len(self._entries)):
+            return
+        self._entries[row], self._entries[target] = (
+            self._entries[target],
+            self._entries[row],
+        )
+        self.reload()
+        self._order.setCurrentRow(target)
+        self.changed.emit()

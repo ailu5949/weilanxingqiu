@@ -211,6 +211,39 @@ class WritePriorityFileTests(unittest.TestCase):
         )
         self.assertEqual(skill_catalog.read_priority_entries(target), entries)
 
+    def test_round_trip_of_the_real_file_is_byte_exact(self):
+        """顺序不变时写回，文件**逐字节不变**。
+
+        这条比「注释还在」严格得多，是有原因的：先前的实现会把注释头后面原本的两个空行
+        压成一个。虽然只是空白，但那意味着「打开界面碰一下顺序」就会把文件重新排版，
+        git diff 里多出一处与改动无关的噪音；而声称「原样保留」就该做到原样。
+        """
+        source = _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
+        target = Path(self._dir.name) / "逐字节.txt"
+        target.write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8")
+        before = target.read_text(encoding="utf-8")
+
+        skill_catalog.write_priority_entries(
+            target, skill_catalog.read_priority_entries(target)
+        )
+
+        self.assertEqual(target.read_text(encoding="utf-8"), before)
+
+    def test_repeated_writes_do_not_accumulate_blank_lines(self):
+        """反复写回不该让空行越来越多——空行只来自原文的非条目行。"""
+        source = _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
+        target = Path(self._dir.name) / "反复.txt"
+        target.write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8")
+        entries = skill_catalog.read_priority_entries(target)
+
+        for _ in range(3):
+            skill_catalog.write_priority_entries(target, entries)
+
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            source.read_text(encoding="utf-8-sig"),
+        )
+
     def test_dropping_an_entry_removes_only_that_line(self):
         skill_catalog.write_priority_entries(self.path, ("甲技_甲雄",))
 

@@ -145,16 +145,16 @@ def write_priority_entries(path: str | Path, entries: tuple[str, ...] | list[str
     kept: list[str] = []
     for line in original.splitlines():
         stripped = line.strip()
-        if not stripped:
+        if not stripped or stripped.startswith("#") or _ENTRY_PATTERN.match(stripped) is None:
             kept.append(line)
-            continue
-        if stripped.startswith("#") or _ENTRY_PATTERN.match(stripped) is None:
-            kept.append(line)
-    # 去掉尾部空行，免得每次写回都多出一行。
-    while kept and not kept[-1].strip():
-        kept.pop()
 
-    body = "\n".join(kept + [""] + list(entries)) + "\n"
+    # 非条目行**连空行一起原样留下**，不做任何规整。曾经在这里「去掉尾部空行再补一个」，
+    # 结果注释头后面原本的两个空行被压成一个——虽然只是空白，但那意味着「打开界面碰一下
+    # 顺序」就会把文件重新排版一遍，git diff 里多出一处与改动无关的噪音。既然声称注释头
+    # 原样保留，就该逐字节原样。
+    #
+    # 空行不会随写入次数累积：它们只来自原文的非条目行，条目行一律被排除后重新拼接。
+    body = "\n".join(kept + list(entries)) + "\n"
     tmp_path = file_path.with_name(file_path.name + ".tmp")
     tmp_path.write_text(body, encoding="utf-8")
     os.replace(tmp_path, file_path)
