@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.policy.battle_policy import (
     BOARD_SLOT_COUNT,
     DEFAULT_MAX_STAR,
@@ -40,6 +39,7 @@ from wechat_helper.policy.battle_policy import (
     HeroMergeRule,
 )
 from wechat_helper.ui.spin import Spin
+from wechat_helper.game_catalog import DEFAULT_HERO_ASSET_ROOT, heroes
 from wechat_helper.ui.switch import Switch
 
 #: 表里那四项的中文名与取值范围，与 `config.py:_HERO_RULE_FIELDS` 一致。
@@ -65,7 +65,9 @@ _DEFAULTS = {
 
 _COLUMNS = ("英雄", FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR, FIELD_ONLY_WHEN_FULL, "说明", "")
 
-_HERO_ASSET_ROOT = Path(__file__).resolve().parents[2] / "英雄"
+#: 英雄名单来自公共库（`game_catalog`），界面不自己扫素材——那是业务知识，
+#: 而 `ui/` 不放业务判定。留这个别名只为不改本文件里的默认参数写法。
+_HERO_ASSET_ROOT = DEFAULT_HERO_ASSET_ROOT
 
 
 def describe_rule(rule: dict) -> str:
@@ -89,13 +91,13 @@ def describe_rule(rule: dict) -> str:
 
 
 def scan_hero_names(asset_root: Path = _HERO_ASSET_ROOT) -> tuple[str, ...]:
-    """素材目录里有模板图的英雄名，按名字排序。
+    """有模板图的英雄名。**转调公共库**，本模块不自己扫目录。
 
-    排序是为了界面稳定：目录遍历顺序不保证一致，不排的话两次打开界面行序可能不同，
-    而「昨天在第二行的英雄今天跑到第四行」会让人以为配置被改了。
+    英雄名单是游戏事实，属于公共库（`game_catalog`）而不是某一份配置——换配置方案
+    不该改变游戏里有几个英雄。界面另扫一遍的话，哪天改了取名规则就会出现「程序
+    认得出、界面列不出」这种对不上的状态。
     """
-    catalog = AssetCatalog(asset_root)
-    return tuple(sorted({template.hero_name for template in catalog.hero_templates}))
+    return heroes(asset_root=asset_root)
 
 
 class HeroRulesTable(QWidget):

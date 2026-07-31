@@ -32,9 +32,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+# 「有哪些英雄、每个英雄有哪些技能」走公共库；「配了能不能用」（缺卡片模板）
+# 走 skill_catalog。前者是游戏事实，后者是这份配置的体检结论，别混。
+from wechat_helper.game_catalog import hero_skills
 from wechat_helper.skill_catalog import (
     entries_without_templates,
-    skills_by_hero,
     templates_not_configured,
 )
 
@@ -50,7 +52,7 @@ class SkillOrderWidget(QWidget):
         self._loading = False
         #: 缺卡片模板条目的文字色，由 QSS 注入（同 HeroRulesTable 的 dimColor）。
         self._warn_color = QColor("#a8231d")
-        self._by_hero = skills_by_hero()
+        self._by_hero = hero_skills()
         self._build()
         self.reload()
 
