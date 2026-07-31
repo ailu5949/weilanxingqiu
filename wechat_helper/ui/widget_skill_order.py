@@ -28,7 +28,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from wechat_helper.skill_catalog import entries_without_templates, skills_by_hero
+from wechat_helper.skill_catalog import (
+    entries_without_templates,
+    skills_by_hero,
+    templates_not_configured,
+)
 
 
 class SkillOrderWidget(QWidget):
@@ -157,14 +161,22 @@ class SkillOrderWidget(QWidget):
         self._loading = True
         try:
             current_hero = self._hero_list.currentItem()
-            hero_name = current_hero.text() if current_hero is not None else None
+            # 显示文本带着「已用/可用」计数，英雄名是它的第一段。
+            hero_name = (
+                current_hero.data(Qt.UserRole) if current_hero is not None else None
+            )
             self._hero_list.clear()
             for hero in self._by_hero:
                 enabled = sum(
                     1 for key in self._by_hero[hero] if key in self._entries
                 )
-                item = QListWidgetItem(hero)
-                item.setToolTip(f"{enabled}/{len(self._by_hero[hero])} 已在顺序中")
+                total = len(self._by_hero[hero])
+                item = QListWidgetItem(f"{hero}　{enabled}/{total}")
+                item.setData(Qt.UserRole, hero)
+                item.setToolTip(
+                    f"{hero} 有 {total} 个技能有卡片模板，其中 {enabled} 个已在顺序里。"
+                    + ("剩下的加进去就能用，不需要任何新素材。" if enabled < total else "")
+                )
                 self._hero_list.addItem(item)
             if self._by_hero:
                 target = hero_name if hero_name in self._by_hero else next(iter(self._by_hero))
@@ -177,7 +189,7 @@ class SkillOrderWidget(QWidget):
 
     def _fill_pool(self) -> None:
         item = self._hero_list.currentItem()
-        hero = item.text() if item is not None else ""
+        hero = item.data(Qt.UserRole) if item is not None else ""
         self._pool_title.setText(f"{hero} 的技能（拖到右侧，或双击加入末尾）" if hero else "技能")
         self._pool.clear()
         for key in self._by_hero.get(hero, ()):
@@ -208,6 +220,11 @@ class SkillOrderWidget(QWidget):
         parts = [f"共 {len(self._entries)} 条"]
         if missing:
             parts.append(f"其中 {len(missing)} 条缺卡片模板、永远选不上")
+        unused = templates_not_configured(tuple(self._entries))
+        if unused:
+            # 反方向的缺口：有模板、认得出，但没进表。不是错误而是选择，所以只说一句，
+            # 不标红——但值得说，因为它不需要任何新素材，左栏加一下就能用。
+            parts.append(f"另有 {len(unused)} 个技能有模板但没加进来")
         self._order_hint.setText("　·　".join(parts))
         self._order_hint.setProperty("role", "error" if missing else "dim")
         self._order_hint.style().unpolish(self._order_hint)

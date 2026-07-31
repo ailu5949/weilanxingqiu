@@ -103,6 +103,21 @@ def entries_without_templates(
     return tuple(entry for entry in entries if entry not in known)
 
 
+def templates_not_configured(
+    entries: tuple[str, ...] | list[str], *, card_root: str | Path = DEFAULT_CARD_ROOT
+) -> tuple[str, ...]:
+    """有卡片模板、但没写进优先级表的技能，按名称排序。
+
+    与 :func:`entries_without_templates` 互补，两边合起来才说得清「表里这些能不能用、
+    库里那些用没用上」。
+
+    **这一类不是错误，是使用者的选择**，所以只提示、不告警。但值得说出来：它们不需要
+    任何新素材，把名字加进表里就能用；而出厂配置里整个「河掌柜」都属于这一类——它的卡
+    认得出，却永远不会被主动选中，因为优先级表里一条都没有。
+    """
+    return tuple(sorted(set(scan_card_templates(card_root)) - set(entries)))
+
+
 def read_priority_entries(path: str | Path) -> tuple[str, ...]:
     """读优先级 TXT 里的条目，**顺序即优先级**。
 

@@ -109,6 +109,62 @@ class MissingTemplateTests(unittest.TestCase):
         self.assertEqual(keys, ())
 
 
+class UnconfiguredTemplateTests(unittest.TestCase):
+    """反方向的缺口：有卡片模板、认得出，但没写进优先级表。
+
+    这一类**不是错误**，是使用者的选择——所以只提示、不告警。但值得说出来：它们
+    不需要任何新素材，把名字加进表里就能用；而出厂配置里整个「河掌柜」都属于这一类，
+    也就是说河掌柜的卡认得出、却永远不会被主动选中。
+
+    与「配了但没模板」刚好互补，两边合起来才说得清「表里这些能不能用、库里那些用没用上」。
+    """
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._dir.name)
+        (self.root / "暴风").mkdir()
+        for name in ("千刃横飞_暴风", "风起云涌_暴风"):
+            (self.root / "暴风" / f"{name}.png").write_bytes(b"")
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def test_lists_templates_that_are_not_in_the_priority_table(self):
+        unused = skill_catalog.templates_not_configured(
+            ("千刃横飞_暴风",), card_root=self.root
+        )
+
+        self.assertEqual(unused, ("风起云涌_暴风",))
+
+    def test_returns_empty_when_every_template_is_configured(self):
+        unused = skill_catalog.templates_not_configured(
+            ("千刃横飞_暴风", "风起云涌_暴风"), card_root=self.root
+        )
+
+        self.assertEqual(unused, ())
+
+    def test_result_is_sorted_for_a_stable_report(self):
+        unused = skill_catalog.templates_not_configured((), card_root=self.root)
+
+        self.assertEqual(list(unused), sorted(unused))
+
+    def test_the_two_gaps_are_complementary_on_the_shipped_assets(self):
+        """出厂素材上跑一遍，确认两个缺口算的是不同方向的东西。"""
+        entries = skill_catalog.read_priority_entries(
+            _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
+        )
+        missing = set(skill_catalog.entries_without_templates(entries))
+        unused = set(skill_catalog.templates_not_configured(entries))
+
+        self.assertEqual(missing & unused, set(), "同一条不可能既配了又没配")
+        # 「配了的」减去「配了但没模板的」，应当正好是「配了且有模板的」，
+        # 而它与「没配的模板」合起来就是全部模板。
+        self.assertEqual(
+            (set(entries) - missing) | unused,
+            set(skill_catalog.scan_card_templates()),
+        )
+
+
 class PriorityFileTests(unittest.TestCase):
     """读优先级 TXT 里的条目，顺序即优先级。"""
 

@@ -80,13 +80,22 @@ def preflight_check() -> dict:
     from wechat_helper.skill_catalog import (
         entries_without_templates,
         read_priority_entries,
+        templates_not_configured,
     )
 
-    report["技能缺卡片模板"] = {
-        role: entries_without_templates(
-            read_priority_entries(settings.skill_priority_file)
-        )
+    _priorities = {
+        role: read_priority_entries(settings.skill_priority_file)
         for role, settings in config.roles.items()
+    }
+    report["技能缺卡片模板"] = {
+        role: entries_without_templates(entries)
+        for role, entries in _priorities.items()
+    }
+    # 反方向的缺口：有模板、认得出，但没进优先级表，因而永远不会被主动选。
+    # **这不是错误而是选择**，所以只提示不告警——但值得说出来：它不需要任何新素材。
+    report["有模板未进优先级"] = {
+        role: templates_not_configured(entries)
+        for role, entries in _priorities.items()
     }
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
@@ -182,7 +191,7 @@ def run_resident() -> int:
         # 这一条必须显眼。原先写成「dry_run=False（为真时只记录日志…）」，
         # 把最要紧的事说反了——读的人得先在脑子里取一次反才知道会不会真点。
         logging.warning(
-            "dry_run=false：将发送**真实鼠标点击**并消耗挑战票。"
+            "dry_run=false：将发送真实鼠标点击并消耗挑战票。"
             "F8 暂停，F9 停止退出"
         )
     def worker() -> None:
@@ -275,12 +284,22 @@ def main(argv: list[str] | None = None) -> int:
     for role, missing in report["技能缺卡片模板"].items():
         if missing:
             print(
-                f"⚠ {role} 的技能优先级里有 {len(missing)} 条没有卡片模板，"
-                f"**永远选不上**：{'、'.join(missing)}"
+                f"⚠ {role} 的技能优先级里有 {len(missing)} 条没有卡片模板、"
+                f"永远选不上：{'、'.join(missing)}"
             )
             print(
                 "    强化面板会把这些卡判成「认不出」。要用它们得先往 "
                 "技能/提取卡片/英雄名/ 里补 技能名_英雄名.png"
+            )
+    for role, unused in report["有模板未进优先级"].items():
+        if unused:
+            print(
+                f"· {role} 有 {len(unused)} 个技能认得出、但没进优先级表，"
+                f"因而不会被主动选：{'、'.join(unused)}"
+            )
+            print(
+                "    这一类不需要任何新素材，在配置界面的「技能优先级」页把它们"
+                "从左栏加进右栏即可（要不要加由你决定）"
             )
     print(
         f"客户区尺寸（配置值）：{report['client_size'][0]}x{report['client_size'][1]}"
