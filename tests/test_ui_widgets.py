@@ -126,11 +126,16 @@ class SpinArrowTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_QT, "没装 PySide6")
-class RoleSwitchGatesTheSectionTests(unittest.TestCase):
-    """「当队长」「当队员」关掉后，那一整块必须看得出来是停用的。
+class RoleSwitchesSitWhereTheConfigPutsThemTests(unittest.TestCase):
+    """三个开关的位置必须和配置文件的层级一致。
 
-    原状是：开关照样写配置，但界面纹丝不动——队员关着，队员页里的技能表、合成规则、
-    难度层照样能点能改。于是「这一节到底跑不跑」在界面上无从判断，只能回去读 JSON。
+    `用户设置.json` 里 `启用`／`当队长`／`当队员` 是**同一层的三个兄弟**，而
+    `队长`／`队员` 那两个小节装的是各自的打法配置（技能优先级、合成规则、难度层）。
+    原先界面把「当队长」画进了队长页签里——看起来像是队长小节的一个字段，而它并不是。
+    于是「当队长到底在哪儿改」和「改了它影响的是哪一块」都对不上号。
+
+    三个开关放一起还有个实际好处：两个角色的启停可以一眼看全、一处切换，不必为了
+    关掉队员先切到队员页签。
     """
 
     def setUp(self) -> None:
@@ -150,26 +155,46 @@ class RoleSwitchGatesTheSectionTests(unittest.TestCase):
     def _section(self, role: str):
         return self._page.role_section(role)
 
+    def test_all_three_switches_are_on_the_page_header(self):
+        """和配置同层的三项，就该在同一处出现。"""
+        self.assertEqual(
+            sorted(self._page.header_switches()),
+            sorted(["启用", "当队长", "当队员"]),
+        )
+
+    def test_role_switch_is_not_inside_the_role_tab(self):
+        """它不是队长小节的字段，就不能画在队长页签里。"""
+        for role in ("队长", "队员"):
+            with self.subTest(role=role):
+                switch = self._page.role_switch(role)
+                self.assertFalse(
+                    self._section(role).isAncestorOf(switch),
+                    f"「{role}」的开关还画在页签内部",
+                )
+
+    def test_switches_read_the_current_config(self):
+        self.assertTrue(self._page.role_switch("队长").isChecked())
+        self.assertFalse(self._page.role_switch("队员").isChecked())
+
     def test_disabled_role_body_is_not_editable(self):
         self.assertFalse(self._section("队员").body_enabled())
 
     def test_enabled_role_body_is_editable(self):
         self.assertTrue(self._section("队长").body_enabled())
 
-    def test_toggling_the_switch_flips_the_body(self):
-        """开关一拨，界面当场跟上——不用保存、不用重开。"""
-        member = self._section("队员")
+    def test_toggling_the_switch_writes_the_config_and_flips_the_body(self):
+        """开关一拨，配置与界面当场跟上——不用保存、不用重开。
 
-        member.set_role_enabled(True)
+        （落盘仍要点「保存设置」，那是整份文档统一的事，不是这个开关的特例。）
+        """
+        self._page.set_role_enabled("队员", True)
 
-        self.assertTrue(member.body_enabled())
         self.assertIs(self._doc.data["合作模式"]["当队员"], True)
+        self.assertTrue(self._section("队员").body_enabled())
 
-    def test_the_role_switch_itself_stays_clickable(self):
+    def test_the_role_switch_stays_clickable_while_its_section_is_greyed(self):
         """整块置灰但开关本身不能一起灰掉，否则就再也开不回来了。"""
-        member = self._section("队员")
-
-        self.assertTrue(member.role_switch_enabled())
+        self.assertTrue(self._page.role_switch("队员").isEnabled())
 
     def test_turning_off_the_whole_coop_block_disables_both_roles(self):
         self._page.set_coop_enabled(False)

@@ -73,6 +73,8 @@ class CoopPage(QWidget):
         self._doc = doc
         self._loading = False
         self._role_widgets: dict[str, RoleSection] = {}
+        #: `{配置键: 开关}`，三个键与配置里同一层的三项一一对应。
+        self._switches: dict[str, Switch] = {}
         self._build()
         self.reload_from_document()
 
@@ -86,7 +88,7 @@ class CoopPage(QWidget):
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(8)
 
-        outer.addLayout(self._build_enable_row())
+        outer.addLayout(self._build_header())
         self._disabled_hint = QLabel(
             "「启用」已关闭。目前只实现了合作模式这一项，关掉它等于什么都不做"
             "——这份设置也存不进去（启动时会被拦下）。"
@@ -111,19 +113,52 @@ class CoopPage(QWidget):
             self._tabs.addTab(scroll, role)
         outer.addWidget(self._tabs, stretch=1)
 
-    def _build_enable_row(self) -> QHBoxLayout:
+    def _build_header(self) -> QVBoxLayout:
+        """三个开关摞在一起：启用 / 当队长 / 当队员。
+
+        **摆在一起是因为配置里它们本来就是同一层的三个兄弟。** `用户设置.json` 的
+        「合作模式」下并列着 `启用`、`当队长`、`当队员`，而 `队长`／`队员` 那两个
+        小节装的是各自的**打法配置**（技能优先级、合成规则、难度层）。
+
+        原先「当队长」被画进了队长页签里，看起来像是队长小节的一个字段——而它并不是。
+        于是「这个开关在哪儿改」和「改了它影响哪一块」都对不上号，还得为了关掉队员
+        先切到队员页签。现在三个一眼看全、一处切换。
+        """
+        box = QVBoxLayout()
+        box.setSpacing(4)
+        box.addLayout(
+            self._switch_row(
+                _ENABLED,
+                "启用合作模式",
+                "这一整块要不要跑。将来别的活动各占一节，届时可以只开某一项",
+            )
+        )
+        box.addLayout(
+            self._switch_row(
+                _AS_CAPTAIN, _AS_CAPTAIN, "自己发起招募、花自己的挑战票"
+            )
+        )
+        box.addLayout(
+            self._switch_row(
+                _AS_MEMBER, _AS_MEMBER, "去招募频道抢别人开好的队，花的是队长的票"
+            )
+        )
+        return box
+
+    def _switch_row(self, key: str, label_text: str, note_text: str) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(8)
 
-        label = QLabel("启用合作模式")
+        label = QLabel(label_text)
         label.setFixedWidth(110)
         row.addWidget(label)
 
-        self._enabled = Switch()
-        self._enabled.toggled.connect(lambda on: self._set_coop(_ENABLED, on))
-        row.addWidget(self._enabled)
+        switch = Switch()
+        switch.toggled.connect(lambda on, k=key: self._set_coop(k, on))
+        self._switches[key] = switch
+        row.addWidget(switch)
 
-        note = QLabel("这一整块要不要跑。将来别的活动各占一节，届时可以只开某一项")
+        note = QLabel(note_text)
         note.setProperty("role", "dim")
         row.addWidget(note)
         row.addStretch(1)
@@ -132,12 +167,24 @@ class CoopPage(QWidget):
     # ---------- 供外部与测试用的读法 ----------
 
     def role_section(self, role: str) -> "RoleSection":
-        """取某个角色（`队长`／`队员`）的那一块。"""
+        """取某个角色（`队长`／`队员`）的那一块打法配置。"""
         return self._role_widgets[role]
+
+    def header_switches(self) -> tuple[str, ...]:
+        """页头那几个开关对应的配置键。"""
+        return tuple(self._switches)
+
+    def role_switch(self, role: str) -> Switch:
+        """某个角色的启停开关。它在页头，不在页签里。"""
+        return self._switches[_AS_CAPTAIN if role == _ROLE_CAPTAIN else _AS_MEMBER]
 
     def set_coop_enabled(self, on: bool) -> None:
         """等价于人手拨「启用合作模式」那个开关。"""
-        self._enabled.setChecked(bool(on))
+        self._switches[_ENABLED].setChecked(bool(on))
+
+    def set_role_enabled(self, role: str, on: bool) -> None:
+        """等价于人手拨「当队长」／「当队员」那个开关。"""
+        self.role_switch(role).setChecked(bool(on))
 
     # ---------- 读写 ----------
 
@@ -145,7 +192,9 @@ class CoopPage(QWidget):
         coop = self._coop()
         self._loading = True
         try:
-            self._enabled.setChecked(bool(coop.get(_ENABLED, True)))
+            self._switches[_ENABLED].setChecked(bool(coop.get(_ENABLED, True)))
+            self._switches[_AS_CAPTAIN].setChecked(bool(coop.get(_AS_CAPTAIN, False)))
+            self._switches[_AS_MEMBER].setChecked(bool(coop.get(_AS_MEMBER, False)))
             for section in self._role_widgets.values():
                 section.reload_from_document()
         finally:
@@ -194,6 +243,9 @@ class CoopPage(QWidget):
         for index, role in enumerate((_ROLE_CAPTAIN, _ROLE_MEMBER)):
             on = as_captain if role == _ROLE_CAPTAIN else as_member
             self._tabs.setTabText(index, f"{role}（{'启用' if on else '停用'}）")
+            # 角色关掉时那一页整块置灰。页签标题上的「停用」两个字太轻——原先只有它，
+            # 于是关着的角色照样能点能改，「这一节到底跑不跑」看不出来。
+            self._role_widgets[role].set_active(on)
 
 
 class RoleSection(QWidget):
@@ -226,20 +278,23 @@ class RoleSection(QWidget):
     # ---------- 装配 ----------
 
     def _build(self) -> None:
-        """角色区 = 角色开关 + 一个随它启停的主体（技能文件行 + 若干子页签）。
+        """角色区 = 这个角色的**打法配置**（技能文件行 + 若干子页签）。
+
+        **不含启停开关**：`当队长`／`当队员` 在配置里是「合作模式」下与 `启用` 并列
+        的兄弟，不是 `队长`／`队员` 小节的字段。把它画进页签里会让人以为它属于这一节，
+        而且要关掉队员还得先切到队员页签。三个开关统一在页头，见 `CoopPage._build_header`。
 
         分子页签是因为几块内容都很高：技能优先级要左右双栏，合成规则要一张表加僵局
         顺序双栏，硬塞在同一页会让两边都只剩几行可见（P1 时就是那样，实测两处都得滚）。
 
-        **主体单独装进 `self._body`，是为了让「当队长／当队员」这个开关真的管事。**
-        原先它只写配置、界面纹丝不动：队员关着，队员页里的技能表、合成规则、难度层
-        照样能点能改。于是「这一节到底跑不跑」在界面上无从判断，只能回去读 JSON。
+        **主体单独装进 `self._body`，是为了让页头那个开关真的管事。** 原先它只写配置、
+        界面纹丝不动：队员关着，队员页里的技能表、合成规则、难度层照样能点能改。于是
+        「这一节到底跑不跑」在界面上无从判断，只能回去读 JSON。
         """
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(8)
 
-        outer.addLayout(self._build_role_switch_row())
         self._off_hint = QLabel("")
         self._off_hint.setProperty("role", "dim")
         self._off_hint.setWordWrap(True)
@@ -306,28 +361,6 @@ class RoleSection(QWidget):
         line.setProperty("role", "sep")
         line.setFixedHeight(1)
         return line
-
-    def _build_role_switch_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        key = _AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER
-        label = QLabel(key)
-        label.setFixedWidth(110)
-        row.addWidget(label)
-
-        self._role_switch = Switch()
-        self._role_switch.toggled.connect(self._on_role_switch_toggled)
-        row.addWidget(self._role_switch)
-
-        note = QLabel(
-            "自己发起招募、花自己的挑战票"
-            if self._role == _ROLE_CAPTAIN
-            else "去招募频道抢别人开好的队，花的是队长的票"
-        )
-        note.setProperty("role", "dim")
-        row.addWidget(note)
-        row.addStretch(1)
-        return row
 
     def _build_skill_file_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -493,8 +526,6 @@ class RoleSection(QWidget):
         wrapper.addWidget(hint)
         return wrapper
 
-    # ---------- 读写 ----------
-
     # ---------- 供外部与测试用的读法 ----------
 
     def sub_tabs(self) -> QTabWidget:
@@ -513,12 +544,20 @@ class RoleSection(QWidget):
         """这个角色的设置此刻能不能改。合作模式总开关关着时也是 False。"""
         return self._body.isEnabled()
 
-    def role_switch_enabled(self) -> bool:
-        return self._role_switch.isEnabled()
+    def set_active(self, on: bool) -> None:
+        """按页头那个角色开关启停整块主体，并给出停用的原因。
 
-    def set_role_enabled(self, on: bool) -> None:
-        """等价于人手拨那个开关。"""
-        self._role_switch.setChecked(bool(on))
+        由 `CoopPage._refresh_state` 统一调用——开关不在这里，状态就不该在这里自己算。
+        """
+        self._body.setEnabled(bool(on))
+        self._off_hint.setVisible(not on)
+        key = _AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER
+        self._off_hint.setText(
+            ""
+            if on
+            else f"「{key}」已关闭，下面这些设置本次不会被用到。"
+            "打开页头那个开关即可编辑。"
+        )
 
     def toggle_layer(self, layer: str) -> None:
         """等价于人手点一下那个层的标签。"""
@@ -530,11 +569,8 @@ class RoleSection(QWidget):
 
     def reload_from_document(self) -> None:
         section = self._section()
-        coop = self._coop()
-        key = _AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER
         self._loading = True
         try:
-            self._role_switch.setChecked(bool(coop.get(key, False)))
             self._reload_skill_file(section)
             self._min_on_board.setValue(int(self._rules().get(_MIN_ON_BOARD, 0)))
             self._skill_order.set_entries(
@@ -548,30 +584,6 @@ class RoleSection(QWidget):
             self._hero_table.reload()
         finally:
             self._loading = False
-        self._refresh_body()
-
-    def _on_role_switch_toggled(self, on: bool) -> None:
-        """开关一拨，界面当场跟上——不用保存、不用重开。
-
-        `_refresh_body` 放在 `_set_coop` 的**外面**：载入配置时 `_set_coop` 会因
-        `_loading` 直接返回，而那时界面同样需要按新读到的值刷一遍。
-        """
-        key = _AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER
-        self._set_coop(key, on)
-        self._refresh_body()
-
-    def _refresh_body(self) -> None:
-        """按角色开关启停整块主体，并给出停用的原因。
-
-        开关本身不跟着灰——它要是也灰了就再也开不回来了。
-        """
-        on = self._role_switch.isChecked()
-        self._body.setEnabled(on)
-        self._off_hint.setVisible(not on)
-        self._off_hint.setText(
-            "" if on else f"「{_AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER}」"
-            "已关闭，下面这些设置本次不会被用到。打开上面那个开关即可编辑。"
-        )
 
     def _reload_skill_file(self, section: dict) -> None:
         raw = section.get(_SKILL_FILE, "")
@@ -651,12 +663,6 @@ class RoleSection(QWidget):
         )
         self._difficulty_summary.style().unpolish(self._difficulty_summary)
         self._difficulty_summary.style().polish(self._difficulty_summary)
-
-    def _set_coop(self, key: str, value) -> None:
-        if self._loading:
-            return
-        self._coop()[key] = value
-        self.changed.emit()
 
     def _set_rule(self, key: str, value) -> None:
         if self._loading:
