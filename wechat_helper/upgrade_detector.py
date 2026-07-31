@@ -3,7 +3,7 @@
 
 **卡片位置不代表技能身份**（见 CLAUDE.md「强化选卡」规则）：同一技能会随机
 出现在左/中/右任意位置，因此本模块只负责「第 N 张卡是什么技能」，选哪一张
-完全由 `policy.skill_policy.choose_skill` 按 `技能/技能选择优先级.txt` 决定。
+完全由 `policy.skill_policy.choose_skill` 按该角色的「技能优先级」决定。
 
 **只比对卡片顶部的标题条，不比整张卡**：三张卡的边框、米色卡身完全相同，
 同一英雄的不同技能连卡面美术图都一样（例如暴风的剧毒旋风与风起云涌），整卡
@@ -111,7 +111,7 @@ class UpgradeCardDetector:
     ) -> "UpgradeCardDetector":
         """加载全部技能卡模板。
 
-        文件名格式 `技能名_英雄名.png`，与 `技能/技能选择优先级.txt` 的键一致，
+        文件名格式 `技能名_英雄名.png`，与「技能优先级」里的条目一致，
         因此识别结果可以直接拿去查优先级，不需要中间映射。
         """
         from wechat_helper.config import load_regions_config

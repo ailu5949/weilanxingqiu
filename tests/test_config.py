@@ -22,18 +22,14 @@ from wechat_helper.policy.battle_policy import HeroMergeRule, MergeRules
 from wechat_helper.config import (
     DEFAULT_REGIONS_CONFIG_PATH,
     DEFAULT_RUNTIME_CONFIG_PATH,
-    DEFAULT_SKILL_PRIORITY_PATH,
     CaptureConfig,
     ConfigError,
     RuntimeConfig,
     TeamMode,
-    _STRICT_PRIORITY_LINE_PATTERN,
     build_capture_config,
     load_regions_config,
     load_runtime_config,
-    validate_skill_priorities,
 )
-from wechat_helper.policy.skill_policy import _PRIORITY_LINE_PATTERN, load_skill_priorities
 from wechat_helper.vision import Region
 
 # 需求中明确列出的必须包含的区域（覆盖各功能分组，逐一校验存在性）。
@@ -451,167 +447,11 @@ class CaptureConfigTests(unittest.TestCase):
         self.assertEqual(capture_config.cache_dir, absolute_dir)
 
 
-class SkillPriorityStartupValidationTests(unittest.TestCase):
-    """验证技能优先级文件的启动校验：重复序号、缺失英雄名、非法格式。"""
-
-    def test_existing_priority_file_passes_validation(self):
-        priorities = validate_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
-
-        self.assertEqual(len(priorities), 25)
-
-    def test_repeated_numbers_are_allowed_because_order_decides(self):
-        """序号只是标签，重复不再是错误——优先级由行的先后顺序决定。
-
-        原先要求序号唯一，导致 25 条里往前挪一条就得把后面全部重编，实际
-        用起来很难受。改为按行序之后，调整优先级就是上下移动整行。
-        """
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            path = Path(tmp_dir) / "priorities.txt"
-            path.write_text("01 千刃横飞_暴风\n01 风如刀刃_暴风\n", encoding="utf-8")
-
-            priorities = validate_skill_priorities(path)
-
-        self.assertEqual([p.skill_name for p in priorities], ["千刃横飞", "风如刀刃"])
-
-    def test_leftover_numbers_are_tolerated_in_any_order(self):
-        """旧格式残留的序号不影响运行，**顺序乱了也不能报错**。
-
-        曾经加过一条「序号必须升序」的校验，用意是防止有人改数字却以为生效。
-        但它恰恰废掉了要支持的操作——把某一行往前移之后，数字必然乱序，
-        据此报错等于禁止用户调整顺序。序号已从随包文件中取消；仍留着的只当
-        标签忽略，并在日志里提示可以删掉。
-        """
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            path = Path(tmp_dir) / "priorities.txt"
-            path.write_text("05 千刃横飞_暴风\n02 风如刀刃_暴风\n", encoding="utf-8")
-
-            priorities = validate_skill_priorities(path)
-
-        self.assertEqual([p.skill_name for p in priorities], ["千刃横飞", "风如刀刃"])
-
-    def test_the_shipped_file_has_no_numbers_left(self):
-        """随包的技能表不该再带序号——留着只会让人以为它需要维护。"""
-        raw = DEFAULT_SKILL_PRIORITY_PATH.read_text(encoding="utf-8-sig")
-        numbered = [
-            line
-            for line in raw.splitlines()
-            if line.strip() and not line.startswith("#") and line.strip()[0].isdigit()
-        ]
-
-        self.assertEqual(numbered, [])
-
-    def test_missing_hero_name_raises_config_error(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            bad_path = Path(tmp_dir) / "priorities.txt"
-            bad_path.write_text("01 千刃横飞\n", encoding="utf-8")
-
-            with self.assertRaises(ConfigError):
-                validate_skill_priorities(bad_path)
-
-    def test_illegal_format_line_raises_config_error(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            bad_path = Path(tmp_dir) / "priorities.txt"
-            bad_path.write_text("01_千刃横飞_暴风\n", encoding="utf-8")
-
-            with self.assertRaises(ConfigError):
-                validate_skill_priorities(bad_path)
-
-
-class PriorityRegexCrossConsistencyTests(unittest.TestCase):
-    """交叉一致性测试：确保 config.py 的严格校验正则与
-    policy/skill_policy.py 的宽松解析正则语义保持同步。
-
-    两套正则并存的风险是：一套负责“启动前主动报错”，一套负责“实际解析”，
-    如果它们分歧，会出现“严格校验判定合法，但宽松解析器解析出不同结果
-    （甚至静默跳过）”的隐患，且不会有任何测试失败去暴露它。本测试类
-    直接比较两个正则对象本身、对样本行的匹配结果，以及对真实
-    `技能/技能选择优先级.txt` 全文件的解析结果，防止未来任一处正则被
-    单独修改而未同步更新另一处。
-    """
-
-    # 合法样本：正常写法 + 常见空白变体（多空格/制表符），
-    # 两套正则都必须匹配成功，且捕获出完全相同的 (序号, 技能名, 英雄名)。
-    LEGAL_SAMPLE_LINES = [
-        "01 千刃横飞_暴风",
-        "25 巨躯增幅_安妮",
-        "01  千刃横飞_暴风",  # 序号与技能名之间有多个空格
-        "01\t千刃横飞_暴风",  # 使用制表符分隔
-        "01 千刃横飞_暴风  ",  # 行尾多余空格（strip 后应仍匹配）
-        "9 风驰电掣_暴风",  # 不补零的个位数序号
-    ]
-
-    # 非法样本：以数字开头但格式不合法，两套正则各自 match() 都必须返回
-    # None（宽松解析器据此静默跳过该行，严格校验据此主动报错——行为不同，
-    # 但对“是否匹配”这一底层判定必须一致，否则说明两个正则已经分歧）。
-    ILLEGAL_SAMPLE_LINES = [
-        "01_千刃横飞_暴风",  # 序号与技能名之间缺少空白分隔
-        "01 千刃横飞",  # 缺少下划线与英雄名
-        "01 _暴风",  # 技能名为空
-        "01 千刃横飞_",  # 英雄名为空
-    ]
-
-    def test_strict_and_loose_patterns_share_identical_source(self):
-        """两处正则的源字符串必须逐字相同，这是最直接的一致性保证。"""
-        self.assertEqual(_STRICT_PRIORITY_LINE_PATTERN.pattern, _PRIORITY_LINE_PATTERN.pattern)
-
-    def test_legal_sample_lines_agree_between_strict_and_loose_patterns(self):
-        for line in self.LEGAL_SAMPLE_LINES:
-            with self.subTest(line=line):
-                strict_match = _STRICT_PRIORITY_LINE_PATTERN.match(line.strip())
-                loose_match = _PRIORITY_LINE_PATTERN.match(line.strip())
-
-                self.assertIsNotNone(strict_match, msg=f"严格正则应匹配合法行：{line!r}")
-                self.assertIsNotNone(loose_match, msg=f"宽松正则应匹配合法行：{line!r}")
-                self.assertEqual(
-                    strict_match.groups(),
-                    loose_match.groups(),
-                    msg=f"两套正则对同一合法行捕获出不同分组：{line!r}",
-                )
-
-    def test_illegal_sample_lines_rejected_by_both_patterns(self):
-        for line in self.ILLEGAL_SAMPLE_LINES:
-            with self.subTest(line=line):
-                strict_match = _STRICT_PRIORITY_LINE_PATTERN.match(line.strip())
-                loose_match = _PRIORITY_LINE_PATTERN.match(line.strip())
-
-                self.assertIsNone(strict_match, msg=f"严格正则不应匹配非法行：{line!r}")
-                self.assertIsNone(loose_match, msg=f"宽松正则不应匹配非法行：{line!r}")
-
-    def test_real_priority_file_is_line_by_line_consistent(self):
-        """用真实的技能优先级文件全文逐行跑一遍双向一致性。
-
-        条目不再以数字开头（序号已取消），因此改用「含下划线且非注释」来
-        识别条目行。
-        """
-        raw_text = DEFAULT_SKILL_PRIORITY_PATH.read_text(encoding="utf-8-sig")
-        digit_led_line_count = 0
-
-        for raw_line in raw_text.splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "_" not in line:
-                continue  # 说明文字（标题、刷新规则等），两套正则都不处理
-            digit_led_line_count += 1
-
-            strict_match = _STRICT_PRIORITY_LINE_PATTERN.match(line)
-            loose_match = _PRIORITY_LINE_PATTERN.match(line)
-
-            self.assertIsNotNone(strict_match, msg=f"真实文件中的合法行未被严格正则匹配：{line!r}")
-            self.assertIsNotNone(loose_match, msg=f"真实文件中的合法行未被宽松正则匹配：{line!r}")
-            self.assertEqual(
-                strict_match.groups(),
-                loose_match.groups(),
-                msg=f"真实文件中同一行的两套正则捕获结果不一致：{line!r}",
-            )
-
-        self.assertGreater(digit_led_line_count, 0, msg="真实技能优先级文件应至少包含一条条目行")
-
-    def test_real_priority_file_parses_identically_via_both_entry_points(self):
-        """严格校验入口与宽松解析入口对真实文件必须产出完全相同的结果。"""
-        validated = validate_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
-        parsed = load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
-
-        self.assertEqual(validated, parsed)
-        self.assertEqual(len(validated), 25)
+# 原先这里有两组用例：`SkillPriorityStartupValidationTests`（技能优先级 TXT 的启动
+# 校验）与 `PriorityRegexCrossConsistencyTests`（config 与 skill_policy 两份正则不许
+# 分歧）。技能表搬进 `用户设置.json` 之后，两组都失去了对象——TXT 没有了，正则也只
+# 剩一份（`skill_policy.SKILL_ENTRY_PATTERN`）。新的解析用例在
+# `tests/test_skill_policy.py`，配置层的报错用例在 `tests/test_user_config.py`。
 
 
 class MergeRulesConfigTests(unittest.TestCase):

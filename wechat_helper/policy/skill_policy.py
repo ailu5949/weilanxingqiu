@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from pathlib import Path
 import re
 from typing import Iterable
 
@@ -25,51 +24,51 @@ class SkillDecision:
     refresh_used: bool
 
 
-# 技能优先级行的宽松解析正则（序号/技能名/英雄名三个捕获分组）。
-# 与 wechat_helper/config.py 中 _STRICT_PRIORITY_LINE_PATTERN 的捕获分组
-# 语义必须保持一致：本正则用于实际解析（不匹配的行静默跳过），对方用于
-# 启动前主动校验非法格式（不匹配则报错）。两者一旦分歧会出现“校验通过
-# 但解析结果不一致”的隐患，一致性由
-# tests/test_config.py::PriorityRegexCrossConsistencyTests 交叉校验，
-# 修改本正则时必须同步跑该测试。
-_PRIORITY_LINE_PATTERN = re.compile(r"^(?:(\d+)\s+)?([^_\s]+)_([^_\s]+)$")
-
-#: 说明性文字里才会出现的标点。技能名与英雄名中不含这些字符，因此可以据此
-#: 把表头、注释与真正的条目区分开。
-_COMMENT_PUNCTUATION = re.compile(r"[：:（）()]")
+#: 一条技能优先级的格式：`技能名_英雄名`。
+#:
+#: **这是全项目唯一的一份**。技能表原先存在 TXT 里，于是有两份正则——这里一份
+#: 负责解析（不匹配的行静默跳过），`config.py` 一份负责启动校验（不匹配就报错），
+#: 还得靠一条交叉测试盯着两者不许分歧。搬进 JSON 数组之后，「哪些行是注释、
+#: 哪些是条目」这个问题根本不存在了，两份正则合成一份，那条交叉测试也随之退休。
+SKILL_ENTRY_PATTERN = re.compile(r"^([^_\s]+)_([^_\s]+)$")
 
 
-def load_skill_priorities(path: str | Path) -> list[SkillPriority]:
-    """按**行的先后顺序**读取技能优先级：越靠前越优先。
+def parse_skill_priorities(entries: Iterable[object]) -> tuple[SkillPriority, ...]:
+    """按**数组里的先后顺序**解析技能优先级：越靠前越优先。
 
-    行首的序号是可选的，**只作为阅读时的标签，不参与排序**。这样调整优先级
-    就是把某一行上下移动，不必重编后面所有序号——原先按序号排序且要求唯一，
-    25 条里往前挪一条就得全表重编，实际用起来很难受。
+    格式不对、有重复条目时抛 :class:`ValueError`，消息是中文且带下标——调用方
+    （`config.py`）再补上「合作模式 → 队长 → 技能优先级」这样的位置前缀。
+    这里刻意**不 import config**：策略层不依赖配置层，是本项目一以贯之的分层。
 
-    序号允许重复、允许缺失、允许不连续。启动校验会在「有序号但顺序与行序
-    不一致」时报错，避免有人改了数字却以为生效（见 `config.py`）。
+    为什么不再容忍格式错误。TXT 时代必须容忍——那个文件里混着注释头、表头、
+    空行，解析器只能「认不出就跳过」。而数组里的每一项都只可能是条目，跳过一条
+    格式写错的等于让它悄悄失效，那正是这次搬家要消灭的东西。
     """
     priorities: list[SkillPriority] = []
-    pattern = _PRIORITY_LINE_PATTERN
-    for raw_line in Path(path).read_text(encoding="utf-8-sig").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or _COMMENT_PUNCTUATION.search(line):
-            # 空行、# 注释，以及带冒号/括号的说明文字都不是条目。序号变成可选
-            # 之后，表头「技能选择优先级（技能名称_英雄名称）：」也会匹配到
-            # 条目格式（它同样含下划线），必须显式排除。
-            continue
-        match = pattern.match(line)
-        if not match:
-            continue
+    seen: set[tuple[str, str]] = set()
+    for index, item in enumerate(entries, start=1):
+        if not isinstance(item, str):
+            raise ValueError(f"第 {index} 条不是字符串：{item!r}")
+        match = SKILL_ENTRY_PATTERN.match(item.strip())
+        if match is None:
+            raise ValueError(
+                f"第 {index} 条格式不对：{item!r}，应为「技能名_英雄名」"
+            )
+        key = (match.group(1), match.group(2))
+        if key in seen:
+            # 重复条目只有第一条起作用，后面那条永远轮不到。既然它不可能是
+            # 有意为之，就当场报错，而不是留一个「配了但不生效」的坑。
+            raise ValueError(f"第 {index} 条重复了：{item!r}")
+        seen.add(key)
         priorities.append(
             SkillPriority(
-                # rank 取行序而非行首数字：它是「第几条」，不是「写了几」。
+                # rank 取序号而非写在名字里的数字：它是「第几条」。
                 rank=len(priorities) + 1,
-                skill_name=match.group(2),
-                hero_name=match.group(3),
+                skill_name=key[0],
+                hero_name=key[1],
             )
         )
-    return priorities
+    return tuple(priorities)
 
 
 def choose_skill(

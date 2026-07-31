@@ -8,7 +8,6 @@ import time
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
 from wechat_helper.loop_assembly import EXECUTED_OUTCOMES, build_capture_step
-from wechat_helper.policy.skill_policy import load_skill_priorities
 from wechat_helper.runtime import RuntimeController, START_HOTKEY, STOP_HOTKEY
 from wechat_helper.window import enable_dpi_awareness
 
@@ -22,11 +21,15 @@ from wechat_helper.window import enable_dpi_awareness
 _EXECUTED_OUTCOMES = EXECUTED_OUTCOMES
 
 
-def build_asset_summary(hero_root: Path, skill_priority_path: Path) -> dict[str, int]:
+def build_asset_summary(hero_root: Path) -> dict[str, int]:
+    """素材数量小结。
+
+    技能优先级的条数不在这里——它现在住在 `用户设置.json` 里、而且**每个角色
+    各一份**，不再是一个可以用一个数字概括的全局量。条数与两类缺口由
+    :func:`preflight_check` 逐角色报出。
+    """
     catalog = AssetCatalog(hero_root)
-    priorities = load_skill_priorities(skill_priority_path)
     return {
-        "skill_priority_count": len(priorities),
         "hero_template_count": len(catalog.hero_templates),
         "board_reference_count": len(catalog.board_references),
     }
@@ -79,14 +82,16 @@ def preflight_check() -> dict:
     # 判成「认不出」）。实测出厂配置里超过一半的条目属于这种，量级比难度层大得多。
     from wechat_helper.skill_catalog import (
         entries_without_templates,
-        read_priority_entries,
         templates_not_configured,
     )
 
     _priorities = {
-        role: read_priority_entries(settings.skill_priority_file)
+        role: tuple(
+            f"{item.skill_name}_{item.hero_name}" for item in settings.skill_priorities
+        )
         for role, settings in config.roles.items()
     }
+    report["技能优先级条数"] = {role: len(items) for role, items in _priorities.items()}
     report["技能缺卡片模板"] = {
         role: entries_without_templates(entries)
         for role, entries in _priorities.items()
@@ -248,12 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.check:
         return run_resident()
     project_root = Path(__file__).resolve().parents[1]
-    summary = build_asset_summary(
-        project_root / "英雄",
-        project_root / "技能" / "技能选择优先级.txt",
-    )
+    summary = build_asset_summary(project_root / "英雄")
     print("素材检查完成")
-    print(f"技能优先级：{summary['skill_priority_count']} 条")
     print(f"单格英雄模板：{summary['hero_template_count']} 张")
     print(f"棋盘参考图：{summary['board_reference_count']} 张")
 
@@ -281,6 +282,13 @@ def main(argv: list[str] | None = None) -> int:
                 "　← 招募频道里认不出这些层，配了也永远勾不上（不会报错）。"
                 "要用它们得先补 recruit_detector 的字模取材"
             )
+    print(
+        "技能优先级："
+        + "，".join(
+            f"{role} {count} 条" for role, count in report["技能优先级条数"].items()
+        )
+        + "　← 存在 用户设置.json 的各角色小节里"
+    )
     for role, missing in report["技能缺卡片模板"].items():
         if missing:
             print(

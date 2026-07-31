@@ -10,9 +10,8 @@
   ``0.0～1.0``），并校验其合法性；
 - 提供 ``CaptureConfig`` 数据类描述截图缓存参数，并支持由
   ``RuntimeConfig`` 派生构建；
-- 复用 ``wechat_helper.policy.skill_policy.load_skill_priorities`` 对
-  ``技能/技能选择优先级.txt`` 做启动前校验（重复序号、缺失英雄名、
-  非法格式），不重复实现解析逻辑。
+- 复用 ``wechat_helper.policy.skill_policy.parse_skill_priorities`` 解析
+  每个角色的「技能优先级」数组（格式、重复条目），不重复实现解析逻辑。
 
 所有配置文件均要求 UTF-8 编码；读取时显式指定 ``encoding="utf-8"``，
 校验失败时抛出携带中文说明的 :class:`ConfigError` 异常，便于在
@@ -34,7 +33,7 @@ from wechat_helper.policy.battle_policy import (
     HeroMergeRule,
     MergeRules,
 )
-from wechat_helper.policy.skill_policy import SkillPriority, load_skill_priorities
+from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorities
 from wechat_helper.vision import Region
 
 
@@ -57,7 +56,6 @@ DEFAULT_RUNTIME_CONFIG_PATH = _project_root() / "config" / "runtime.json"
 #: 天天打开同一个文件。两份合起来仍然装进同一个 `RuntimeConfig`，调用方无感。
 DEFAULT_USER_CONFIG_PATH = _project_root() / "config" / "用户设置.json"
 DEFAULT_REGIONS_CONFIG_PATH = _project_root() / "config" / "regions.json"
-DEFAULT_SKILL_PRIORITY_PATH = _project_root() / "技能" / "技能选择优先级.txt"
 
 
 class TeamMode(Enum):
@@ -253,8 +251,8 @@ ROLE_NAMES = ("队长", "队员")
 #: 「难度层数」只对队员有意义（队长自己发起，不进招募频道筛难度），
 #: 要求队长也写一份等于逼人填一个不会被读的值。
 _ROLE_REQUIRED_FIELDS = {
-    "队长": ("技能优先级文件", "英雄合成规则"),
-    "队员": ("技能优先级文件", "难度层数", "英雄合成规则"),
+    "队长": ("技能优先级", "英雄合成规则"),
+    "队员": ("技能优先级", "难度层数", "英雄合成规则"),
 }
 
 #: 难度层名。招募频道里的标签是「合作模式-第10层」「合作模式-彩虹1层」，
@@ -404,17 +402,46 @@ class RoleSettings:
     不做任何字段级的互相回填——那会让「这个角色到底怎么设的」需要同时记住另一份
     才拼得出来，与 `HeroMergeRule` 整组沿用默认值是同一个理由。
 
-    技能表刻意仍是 TXT，这里只记文件路径：调优先级的动作是把整行上下移动，那正是
-    当初特意去掉序号换来的；搬进 JSON 数组后每行要带引号和逗号，移动行更容易改坏。
+    技能表原先另存在 TXT 里、这里只记路径，已改为**直接存在本节的「技能优先级」
+    数组里**。搬家是为了消灭三件事：一份配置散在两种文件里（另存/加载配置方案时
+    快照不全）、技能顺序不走「保存设置／撤销修改」（它当时是立刻写盘的），以及
+    最要命的一条——`runner.py` 实际读的是全局那份 `技能/技能选择优先级.txt`，
+    **角色各自的那份从来没生效过**，而配置校验照样通过、日志照样安静。
     """
 
     name: str
-    #: 该角色的技能优先级 TXT。启动时就校验存在性——写错文件名若拖到打强化面板
-    #: 时才发作，那时人早已不在电脑前。
-    skill_priority_file: Path
+    #: 该角色的技能优先级，按配置顺序，越靠前越优先。
+    skill_priorities: tuple[SkillPriority, ...]
     merge_rules: MergeRules
     #: 队员要在招募频道里勾选的难度层，按配置顺序。队长恒为空元组。
     difficulty_layers: tuple[str, ...] = ()
+
+
+#: 已废弃的键。留一条专门的报错，是因为它的症状会很难认：新解析器只会说
+#: 「缺少『技能优先级』」，而使用者盯着文件里明明写着的「技能优先级文件」，
+#: 只会以为程序读错了地方。
+_OBSOLETE_SKILL_FILE_KEY = "技能优先级文件"
+
+
+def _parse_skill_priority_section(section: dict, role: str) -> tuple[SkillPriority, ...]:
+    """解析角色小节里的「技能优先级」数组。
+
+    空数组是合法的——那表示「不主动选任何技能」，强化面板会走兜底选左侧第一张。
+    这是个有意义的配置（比如还没补齐卡片模板时），不该拦。
+    """
+    if _OBSOLETE_SKILL_FILE_KEY in section:
+        raise ConfigError(
+            f"用户设置的「合作模式 → {role}」还在用已废弃的"
+            f"「{_OBSOLETE_SKILL_FILE_KEY}」。技能顺序现在直接写在同一节的"
+            "「技能优先级」数组里（一条一个「技能名_英雄名」，越靠前越优先），"
+            "原来的 TXT 已经删除"
+        )
+    try:
+        return parse_skill_priorities(section["技能优先级"])
+    except ValueError as exc:
+        raise ConfigError(
+            f"用户设置的「合作模式 → {role} → 技能优先级」{exc}"
+        ) from exc
 
 
 def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
@@ -434,17 +461,9 @@ def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
         for field_name in _ROLE_REQUIRED_FIELDS[name]:
             if field_name not in section:
                 raise ConfigError(f"用户设置的「合作模式 → {name}」缺少「{field_name}」")
-        skill_file = section["技能优先级文件"]
-        if not isinstance(skill_file, str) or not skill_file.strip():
-            raise ConfigError(f"用户设置的「合作模式 → {name} → 技能优先级文件」必须是非空路径")
-        resolved = root / skill_file
-        if not resolved.is_file():
-            raise ConfigError(
-                f"用户设置的「合作模式 → {name} → 技能优先级文件」指向的文件不存在：{resolved}"
-            )
         roles[name] = RoleSettings(
             name=name,
-            skill_priority_file=resolved,
+            skill_priorities=_parse_skill_priority_section(section, name),
             merge_rules=_parse_merge_rules(section["英雄合成规则"]),
             difficulty_layers=(
                 _parse_difficulty_layers(section["难度层数"], name)
@@ -719,67 +738,3 @@ def build_capture_config(runtime_config: RuntimeConfig, *, save_frames: bool = F
         cache_dir=runtime_config.cache_dir,
         max_error_frames=runtime_config.max_error_screenshots,
     )
-
-
-# 技能优先级文件中，形如「01 千刃横飞_暴风」的合法条目行的严格格式。
-# 捕获分组（序号/技能名/英雄名）必须与
-# wechat_helper/policy/skill_policy.py 中的模块级 _PRIORITY_LINE_PATTERN
-# （load_skill_priorities 使用的宽松解析正则）语义保持一致：本处用于
-# 主动发现格式错误（不匹配则报错），对方用于实际解析（不匹配则静默
-# 跳过）。两者一旦分歧会出现“校验通过但解析结果不一致”的隐患，一致性由
-# tests/test_config.py::PriorityRegexCrossConsistencyTests 交叉校验，
-# 修改任一处正则时必须同步跑该测试。
-_STRICT_PRIORITY_LINE_PATTERN = re.compile(r"^(?:(\d+)\s+)?([^_\s]+)_([^_\s]+)$")
-
-
-def validate_skill_priorities(path: str | Path = DEFAULT_SKILL_PRIORITY_PATH) -> list[SkillPriority]:
-    """启动前校验技能优先级文件，返回解析结果。
-
-    校验规则：
-
-    - 条目格式为「技能名称_英雄名称」，行首序号可选；
-    - 空行、`#` 注释、含冒号或括号的说明文字直接跳过；
-    - **不需要序号**。优先级由行的先后顺序决定，调整就是上下移动整行；
-    - 行首若仍带着旧格式的数字，会被当作标签忽略，并在日志里提示可以删掉。
-      **不检查数字是否升序**——恰恰相反：把某一行往前移之后数字必然乱序，
-      若据此报错就等于亲手废掉了「移动行即可调整顺序」这件事。
-
-    校验通过后复用 :func:`wechat_helper.policy.skill_policy.load_skill_priorities`
-    完成实际解析，避免重复实现解析逻辑。
-    """
-    priority_path = Path(path)
-    try:
-        raw_text = priority_path.read_text(encoding="utf-8-sig")
-    except FileNotFoundError as exc:
-        raise ConfigError(f"技能优先级文件不存在：{priority_path}") from exc
-
-    from wechat_helper.policy.skill_policy import _COMMENT_PUNCTUATION
-
-    numbers: list[int] = []
-    for raw_line in raw_text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or _COMMENT_PUNCTUATION.search(line):
-            continue  # 空行、注释或带标点的说明文字（标题、刷新规则等），跳过
-        if not line[0].isdigit() and "_" not in line:
-            continue  # 既不以序号开头也不含下划线，是整行说明而非条目
-        # 反过来，**以数字开头或含下划线就必须是合法条目**——否则像
-        # 「01 千刃横飞」这种漏写英雄名的行会被静默跳过，配了却不生效。
-
-        match = _STRICT_PRIORITY_LINE_PATTERN.match(line)
-        if not match:
-            raise ConfigError(
-                f"技能优先级文件格式非法，应为“技能名称_英雄名称”（行首序号可选）：{line!r}"
-            )
-
-        rank_text, _skill_name, _hero_name = match.groups()
-        if rank_text is not None:
-            numbers.append(int(rank_text))
-
-    if numbers:
-        logging.getLogger(__name__).info(
-            "技能优先级文件里还留着 %d 个行首序号。它们不参与排序（优先级看行的先后顺序），"
-            "可以直接删掉；留着也不影响运行。",
-            len(numbers),
-        )
-
-    return load_skill_priorities(priority_path)

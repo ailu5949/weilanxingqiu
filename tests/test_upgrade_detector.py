@@ -17,8 +17,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from wechat_helper.config import DEFAULT_SKILL_PRIORITY_PATH
-from wechat_helper.policy.skill_policy import choose_skill, load_skill_priorities
+from wechat_helper.config import load_runtime_config
+from wechat_helper.policy.skill_policy import choose_skill
 from wechat_helper.runner import REFERENCE_CLIENT_SIZE
 from wechat_helper.upgrade_detector import UpgradeCardDetector
 
@@ -58,7 +58,7 @@ class PolicyIntegrationTests(unittest.TestCase):
 
     def test_picks_the_highest_priority_card_regardless_of_position(self):
         cards = _detect()
-        priorities = load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
+        priorities = load_runtime_config().roles["队长"].skill_priorities
 
         decision = choose_skill(cards, priorities, refresh_used=False)
 
@@ -67,7 +67,7 @@ class PolicyIntegrationTests(unittest.TestCase):
 
     def test_does_not_refresh_when_a_configured_skill_is_present(self):
         cards = _detect()
-        priorities = load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)
+        priorities = load_runtime_config().roles["队长"].skill_priorities
 
         decision = choose_skill(cards, priorities, refresh_used=False)
 

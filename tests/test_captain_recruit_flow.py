@@ -23,8 +23,8 @@ from PIL import Image
 from wechat_helper.actions import ActionExecutor, ActionOutcome
 from wechat_helper.config import DEFAULT_REGIONS_CONFIG_PATH, load_regions_config
 from wechat_helper.lobby_detector import DEFAULT_SCREENSHOT_ROOT, TeamLobbyDetector
-from wechat_helper.config import DEFAULT_SKILL_PRIORITY_PATH
-from wechat_helper.policy.skill_policy import SkillChoice, load_skill_priorities
+from wechat_helper.config import load_runtime_config
+from wechat_helper.policy.skill_policy import SkillChoice
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import (
     ACTION_BULK_INVITE,
@@ -102,7 +102,7 @@ class UpgradeStateWiringTests(unittest.TestCase):
         return TeamWorkflowEngine(
             controller=RuntimeController(),
             min_confidence=0.88,
-            skill_priorities=load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH),
+            skill_priorities=load_runtime_config().roles["队长"].skill_priorities,
         )
 
     def test_engine_handles_every_declared_upgrade_state(self):

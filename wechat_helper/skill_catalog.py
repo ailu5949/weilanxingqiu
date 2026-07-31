@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""技能目录：哪些技能真的可能被选中，以及优先级 TXT 的读写。
+"""技能目录：哪些技能真的可能被选中。
 
 **这个模块存在的理由和 `difficulty_catalog` 一样：堵一个静默失效。**
 
@@ -7,7 +7,7 @@
 `UpgradeCardDetector._match` 对库里没有的技能返回 `None`，而且刻意设了「领先幅度」
 门槛——防止拿一个标题相近的技能名去查优先级、选出本不该选的那张卡。
 
-于是**优先级 TXT 里配了一个没有卡片模板的技能，那一条永远轮不到**。程序照跑、日志
+于是**优先级表里配了一个没有卡片模板的技能，那一条永远轮不到**。程序照跑、日志
 安静，只是那张卡每次都被判成「认不出」。`upgrade_detector` 的模块说明本来就写着
 「认不出的常见原因是模板库里没有这个技能，而这是永久的」；本模块把这句话变成一个
 可以查、可以在界面上看见的东西。
@@ -24,7 +24,6 @@ from __future__ import annotations
 from enum import Enum
 from pathlib import Path
 import logging
-import os
 import re
 
 logger = logging.getLogger(__name__)
@@ -116,60 +115,3 @@ def templates_not_configured(
     认得出，却永远不会被主动选中，因为优先级表里一条都没有。
     """
     return tuple(sorted(set(scan_card_templates(card_root)) - set(entries)))
-
-
-def read_priority_entries(path: str | Path) -> tuple[str, ...]:
-    """读优先级 TXT 里的条目，**顺序即优先级**。
-
-    跳过空行、`#` 注释、以及不含下划线的说明文字；行首序号只当标签剥掉。文件不存在时
-    返回空元组——界面据此显示「这个文件不存在」，比抛异常好。
-    """
-    file_path = Path(path)
-    try:
-        raw = file_path.read_text(encoding="utf-8-sig")
-    except OSError:
-        return ()
-
-    entries: list[str] = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        match = _ENTRY_PATTERN.match(line)
-        if match is None:
-            continue  # 整行说明文字（标题、括号注释等）
-        entries.append(f"{match.group(1)}_{match.group(2)}")
-    return tuple(entries)
-
-
-def write_priority_entries(path: str | Path, entries: tuple[str, ...] | list[str]) -> None:
-    """把新的顺序写回优先级 TXT，**注释头原样保留**。
-
-    保留注释的理由与用户设置里的「说明」数组一样：那段注释就是这份文件的使用说明
-    （格式、怎么调整、三张都不匹配时怎么办），别处没有副本，界面重写时丢掉它等于删文档。
-
-    做法是「保留所有非条目行的原文与相对位置，条目行整体换成新顺序」：注释头留在前面，
-    条目跟在后面。先写 `.tmp` 再 `os.replace`——写坏一半的优先级文件会让下一局选卡全乱。
-    """
-    file_path = Path(path)
-    try:
-        original = file_path.read_text(encoding="utf-8-sig")
-    except OSError:
-        original = ""
-
-    kept: list[str] = []
-    for line in original.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or _ENTRY_PATTERN.match(stripped) is None:
-            kept.append(line)
-
-    # 非条目行**连空行一起原样留下**，不做任何规整。曾经在这里「去掉尾部空行再补一个」，
-    # 结果注释头后面原本的两个空行被压成一个——虽然只是空白，但那意味着「打开界面碰一下
-    # 顺序」就会把文件重新排版一遍，git diff 里多出一处与改动无关的噪音。既然声称注释头
-    # 原样保留，就该逐字节原样。
-    #
-    # 空行不会随写入次数累积：它们只来自原文的非条目行，条目行一律被排除后重新拼接。
-    body = "\n".join(kept + list(entries)) + "\n"
-    tmp_path = file_path.with_name(file_path.name + ".tmp")
-    tmp_path.write_text(body, encoding="utf-8")
-    os.replace(tmp_path, file_path)

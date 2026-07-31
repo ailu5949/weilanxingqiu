@@ -150,8 +150,11 @@ class UnconfiguredTemplateTests(unittest.TestCase):
 
     def test_the_two_gaps_are_complementary_on_the_shipped_assets(self):
         """出厂素材上跑一遍，确认两个缺口算的是不同方向的东西。"""
-        entries = skill_catalog.read_priority_entries(
-            _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
+        from wechat_helper.config import load_runtime_config
+
+        entries = tuple(
+            f"{item.skill_name}_{item.hero_name}"
+            for item in load_runtime_config().roles["队长"].skill_priorities
         )
         missing = set(skill_catalog.entries_without_templates(entries))
         unused = set(skill_catalog.templates_not_configured(entries))
@@ -165,153 +168,9 @@ class UnconfiguredTemplateTests(unittest.TestCase):
         )
 
 
-class PriorityFileTests(unittest.TestCase):
-    """读优先级 TXT 里的条目，顺序即优先级。"""
-
-    def setUp(self):
-        self._dir = tempfile.TemporaryDirectory()
-        self.path = Path(self._dir.name) / "优先级.txt"
-
-    def tearDown(self):
-        self._dir.cleanup()
-
-    def test_reads_entries_in_file_order(self):
-        self.path.write_text(
-            "# 注释\n\n乙技_甲雄\n甲技_甲雄\n", encoding="utf-8"
-        )
-
-        self.assertEqual(
-            skill_catalog.read_priority_entries(self.path), ("乙技_甲雄", "甲技_甲雄")
-        )
-
-    def test_ignores_leading_rank_numbers(self):
-        """旧格式残留的行首序号只是标签，不参与排序，也不该出现在条目里。"""
-        self.path.write_text("01 甲技_甲雄\n02 乙技_甲雄\n", encoding="utf-8")
-
-        self.assertEqual(
-            skill_catalog.read_priority_entries(self.path), ("甲技_甲雄", "乙技_甲雄")
-        )
-
-    def test_skips_comments_and_prose(self):
-        self.path.write_text(
-            "# 标题\n【怎么调整】把某一行上下移动即可\n甲技_甲雄\n", encoding="utf-8"
-        )
-
-        self.assertEqual(skill_catalog.read_priority_entries(self.path), ("甲技_甲雄",))
-
-    def test_missing_file_returns_empty(self):
-        self.assertEqual(skill_catalog.read_priority_entries(self.path), ())
-
-    def test_matches_what_the_real_parser_reads(self):
-        """必须与 `skill_policy.load_skill_priorities` 读出同一批条目。
-
-        两个解析器读同一个文件却得出不同结果，会让界面上排的顺序和实际生效的顺序
-        不一致——而那种不一致完全看不出来。
-        """
-        from wechat_helper.policy.skill_policy import load_skill_priorities
-
-        for name in ("技能选择优先级_队长.txt", "技能选择优先级_队员.txt"):
-            path = _PROJECT_ROOT / "技能" / name
-            with self.subTest(name=name):
-                mine = skill_catalog.read_priority_entries(path)
-                theirs = tuple(
-                    f"{item.skill_name}_{item.hero_name}"
-                    for item in load_skill_priorities(path)
-                )
-                self.assertEqual(mine, theirs)
-
-
-class WritePriorityFileTests(unittest.TestCase):
-    """写回优先级 TXT。**注释头必须原样保留**——它就是这份文件的使用说明。"""
-
-    def setUp(self):
-        self._dir = tempfile.TemporaryDirectory()
-        self.path = Path(self._dir.name) / "优先级.txt"
-        self.header = "# 强化技能选择优先级\n#\n# 【格式】 技能名称_英雄名称\n\n"
-        self.path.write_text(self.header + "甲技_甲雄\n乙技_甲雄\n", encoding="utf-8")
-
-    def tearDown(self):
-        self._dir.cleanup()
-
-    def test_keeps_the_comment_header_verbatim(self):
-        skill_catalog.write_priority_entries(self.path, ("乙技_甲雄", "甲技_甲雄"))
-
-        text = self.path.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith(self.header.rstrip("\n")))
-
-    def test_writes_entries_in_the_given_order(self):
-        skill_catalog.write_priority_entries(self.path, ("乙技_甲雄", "甲技_甲雄"))
-
-        self.assertEqual(
-            skill_catalog.read_priority_entries(self.path), ("乙技_甲雄", "甲技_甲雄")
-        )
-
-    def test_round_trip_of_the_real_file_changes_only_the_entry_lines(self):
-        """拿出厂那份真文件走一遍：注释一行不少，条目顺序不变。"""
-        source = _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
-        target = Path(self._dir.name) / "队长.txt"
-        target.write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8")
-        before_comments = [
-            line
-            for line in target.read_text(encoding="utf-8").splitlines()
-            if line.strip().startswith("#")
-        ]
-        entries = skill_catalog.read_priority_entries(target)
-
-        skill_catalog.write_priority_entries(target, entries)
-
-        after = target.read_text(encoding="utf-8")
-        self.assertEqual(
-            [line for line in after.splitlines() if line.strip().startswith("#")],
-            before_comments,
-        )
-        self.assertEqual(skill_catalog.read_priority_entries(target), entries)
-
-    def test_round_trip_of_the_real_file_is_byte_exact(self):
-        """顺序不变时写回，文件**逐字节不变**。
-
-        这条比「注释还在」严格得多，是有原因的：先前的实现会把注释头后面原本的两个空行
-        压成一个。虽然只是空白，但那意味着「打开界面碰一下顺序」就会把文件重新排版，
-        git diff 里多出一处与改动无关的噪音；而声称「原样保留」就该做到原样。
-        """
-        source = _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
-        target = Path(self._dir.name) / "逐字节.txt"
-        target.write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8")
-        before = target.read_text(encoding="utf-8")
-
-        skill_catalog.write_priority_entries(
-            target, skill_catalog.read_priority_entries(target)
-        )
-
-        self.assertEqual(target.read_text(encoding="utf-8"), before)
-
-    def test_repeated_writes_do_not_accumulate_blank_lines(self):
-        """反复写回不该让空行越来越多——空行只来自原文的非条目行。"""
-        source = _PROJECT_ROOT / "技能" / "技能选择优先级_队长.txt"
-        target = Path(self._dir.name) / "反复.txt"
-        target.write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8")
-        entries = skill_catalog.read_priority_entries(target)
-
-        for _ in range(3):
-            skill_catalog.write_priority_entries(target, entries)
-
-        self.assertEqual(
-            target.read_text(encoding="utf-8"),
-            source.read_text(encoding="utf-8-sig"),
-        )
-
-    def test_dropping_an_entry_removes_only_that_line(self):
-        skill_catalog.write_priority_entries(self.path, ("甲技_甲雄",))
-
-        self.assertEqual(skill_catalog.read_priority_entries(self.path), ("甲技_甲雄",))
-        self.assertIn("【格式】", self.path.read_text(encoding="utf-8"))
-
-    def test_write_is_atomic_on_failure(self):
-        """写坏一半的优先级文件会让下一局选卡全乱，所以先写 .tmp 再替换。"""
-        skill_catalog.write_priority_entries(self.path, ("甲技_甲雄",))
-
-        leftovers = [p.name for p in self.path.parent.iterdir()]
-        self.assertEqual(leftovers, [self.path.name])
+# 原先这里有 `PriorityFileTests` 与 `WritePriorityFileTests`，守着优先级 TXT 的读写
+# （含「注释头逐字节保留」）。技能表搬进 `用户设置.json` 之后那两个函数已删除，
+# 顺序的读写归 `config.py` 与配置界面管，用例在 `tests/test_skill_policy.py`。
 
 
 if __name__ == "__main__":

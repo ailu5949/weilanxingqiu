@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """合作模式页：整块启停、当队长/当队员、以及两个角色各自的打法配置。
 
-自上而下：启用开关 → 角色页签 → 该角色的启用开关 → 技能优先级文件行 →
-英雄合成规则（场上下限 + 僵局顺序双栏 + 逐英雄表）。队员页签额外有难度层数。
+自上而下：三个开关（启用／当队长／当队员）→ 角色页签 → 该角色的打法配置
+（难度层数 / 技能优先级 / 英雄合成规则三个子页签）。难度层数只有队员有。
 
 **队长页签不显示难度层数。** `config.py:_ROLE_REQUIRED_FIELDS` 刻意只让队员有这
 一项——队长自己发起，不进招募频道筛难度；给队长也画一个等于逼人填一个不会被读的值。
@@ -13,8 +13,6 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -38,7 +36,6 @@ from wechat_helper.difficulty_catalog import (
     load_difficulty_catalog,
 )
 from wechat_helper.policy.battle_policy import BOARD_SLOT_COUNT
-from wechat_helper.skill_catalog import read_priority_entries, write_priority_entries
 from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
 from wechat_helper.ui.widget_hero_rules import HeroRulesTable
@@ -49,7 +46,7 @@ _COOP = "合作模式"
 _ENABLED = "启用"
 _AS_CAPTAIN = "当队长"
 _AS_MEMBER = "当队员"
-_SKILL_FILE = "技能优先级文件"
+_SKILL_ORDER = "技能优先级"
 _MERGE_RULES = "英雄合成规则"
 _DIFFICULTY = "难度层数"
 _MIN_ON_BOARD = "场上英雄数下限"
@@ -304,9 +301,6 @@ class RoleSection(QWidget):
         body = QVBoxLayout(self._body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(8)
-        body.addLayout(self._build_skill_file_row())
-        body.addWidget(self._separator())
-
         self._sub_tabs = QTabWidget()
         if self._is_member:
             # 排在最前：难度层是队员路线最常改的一项。它曾被塞在「英雄合成规则」
@@ -334,10 +328,9 @@ class RoleSection(QWidget):
         self._skill_order.changed.connect(self._on_skill_order_changed)
         box.addWidget(self._skill_order)
         hint = QLabel(
-            "这一页的改动会立刻写回上面那个 TXT，不经过「保存设置」——那个按钮管的是"
-            "用户设置.json，两个文件挂同一个按钮会让「点了保存到底存了哪些」说不清。"
-            "因此技能顺序没有「撤销修改」；写回是原子的，且注释头原样保留，随时可以直接"
-            "编辑那个 TXT。"
+            "顺序即优先级，越靠上越先选。改动和本页其余设置一样，点「保存设置」才落盘，"
+            "点「撤销修改」可以退回。这份表存在 用户设置.json 的本角色小节里，"
+            "因此配置方案另存时会连它一起带走。"
         )
         hint.setProperty("role", "dim")
         hint.setWordWrap(True)
@@ -361,28 +354,6 @@ class RoleSection(QWidget):
         line.setProperty("role", "sep")
         line.setFixedHeight(1)
         return line
-
-    def _build_skill_file_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        label = QLabel("技能优先级文件")
-        label.setFixedWidth(110)
-        row.addWidget(label)
-
-        self._skill_path = QLabel("")
-        self._skill_path.setProperty("role", "monoText")
-        self._skill_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        row.addWidget(self._skill_path)
-
-        self._skill_count = QLabel("")
-        self._skill_count.setProperty("role", "dim")
-        row.addWidget(self._skill_count)
-
-        self._open_skill = QPushButton("打开文件")
-        self._open_skill.clicked.connect(self._open_skill_file)
-        row.addWidget(self._open_skill)
-        row.addStretch(1)
-        return row
 
     def _build_difficulty_block(self) -> QVBoxLayout:
         box = QVBoxLayout()
@@ -571,13 +542,8 @@ class RoleSection(QWidget):
         section = self._section()
         self._loading = True
         try:
-            self._reload_skill_file(section)
             self._min_on_board.setValue(int(self._rules().get(_MIN_ON_BOARD, 0)))
-            self._skill_order.set_entries(
-                read_priority_entries(self._skill_file_path)
-                if self._skill_file_path.is_file()
-                else ()
-            )
+            self._skill_order.set_entries(self._configured_entries())
             self._reload_order()
             if self._is_member:
                 self._reload_layers()
@@ -585,33 +551,13 @@ class RoleSection(QWidget):
         finally:
             self._loading = False
 
-    def _reload_skill_file(self, section: dict) -> None:
-        raw = section.get(_SKILL_FILE, "")
-        self._skill_path.setText(str(raw))
-        resolved = _PROJECT_ROOT / str(raw)
-        self._skill_file_path = resolved
-        if not raw:
-            self._skill_count.setText("（没有配置）")
-            self._skill_count.setProperty("role", "error")
-        elif not resolved.is_file():
-            self._skill_count.setText("← 这个文件不存在")
-            self._skill_count.setProperty("role", "error")
-        else:
-            try:
-                from wechat_helper.policy.skill_policy import load_skill_priorities
-
-                count = len(load_skill_priorities(resolved))
-                self._skill_count.setText(f"读到 {count} 条")
-                self._skill_count.setProperty("role", "dim")
-            except Exception as exc:  # noqa: BLE001 - 读不出来只影响这一行的提示
-                self._skill_count.setText(f"读不出来：{exc}")
-                self._skill_count.setProperty("role", "error")
-        self._skill_count.style().unpolish(self._skill_count)
-        self._skill_count.style().polish(self._skill_count)
-        self._open_skill.setEnabled(resolved.is_file())
-
-    def _open_skill_file(self) -> None:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._skill_file_path)))
+    def _configured_entries(self) -> tuple[str, ...]:
+        """本角色配置里的技能优先级条目，按顺序。"""
+        return tuple(
+            item
+            for item in self._section().get(_SKILL_ORDER, [])
+            if isinstance(item, str)
+        )
 
     def _reload_order(self) -> None:
         order = [
@@ -671,25 +617,16 @@ class RoleSection(QWidget):
         self.changed.emit()
 
     def _on_skill_order_changed(self) -> None:
-        """技能顺序改动**立刻写回 TXT**，不等「保存设置」。
+        """技能顺序改动写回 `doc.data`，和别的设置一样等「保存设置」。
 
-        与其余设置不同：那些都在 `用户设置.json` 里，由主窗口那个保存按钮统一落盘；技能
-        优先级在另一个文件（TXT），若也挂到那个按钮上，就会出现「点了保存，一半存进
-        JSON、一半存进 TXT」这种要解释的行为。写回是原子的（先写 .tmp 再替换）且保留
-        注释头，所以立刻写是安全的。
-
-        代价是技能顺序没有「撤销修改」。已在界面上写明。
+        原先它是**立刻写盘**的，因为技能表住在另一个 TXT 里，挂到那个保存按钮上
+        会出现「点了保存，一半存进 JSON、一半存进 TXT」这种要解释的行为。表搬进
+        用户设置.json 之后这个理由不存在了，于是它也一并有了「撤销修改」。
         """
         if self._loading:
             return
-        if not self._skill_file_path.is_file():
-            return
-        try:
-            write_priority_entries(self._skill_file_path, self._skill_order.entries())
-        except OSError as exc:
-            logger.warning("技能优先级写不进去：%s（%s）", self._skill_file_path, exc)
-            return
-        self._reload_skill_file(self._section())
+        self._section()[_SKILL_ORDER] = list(self._skill_order.entries())
+        self.changed.emit()
 
     def _on_hero_table_changed(self) -> None:
         if self._loading:

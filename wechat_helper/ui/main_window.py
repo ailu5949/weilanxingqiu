@@ -19,7 +19,9 @@ from PySide6.QtCore import QElapsedTimer, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
+    QInputDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -46,6 +48,14 @@ from wechat_helper.config_io import (
     load_document,
     save_document,
 )
+from wechat_helper.config_presets import (
+    ensure_default_preset,
+    is_protected,
+    list_presets,
+)
+from wechat_helper.config_presets import delete_preset as remove_preset
+from wechat_helper.config_presets import load_preset as read_preset
+from wechat_helper.config_presets import save_preset as write_preset
 from wechat_helper.ui.log_bridge import LogBridge
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
@@ -84,6 +94,8 @@ class MainWindow(QMainWindow):
         #: 兜出来的 AttributeError 发生在 Qt 槽函数里，而槽里的异常不会往外抛：
         #: 表现是程序卡住不动而终端一声不响，排查会绕很久（实测就绕了一次）。
         self._log_unread = False
+        #: 方案行那三个按钮，按文案索引，用来按选中项启停。
+        self._preset_buttons: dict[str, QPushButton] = {}
 
         #: 运行状态与工作线程。controller 是界面与自动化之间唯一的共享状态。
         self._controller = RuntimeController()
@@ -112,6 +124,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(self._theme)
         self._select("basic")
         self._refresh_dirty()
+        self.refresh_presets()
 
         # 底栏每秒刷一次：计时要走，暂停原因也可能在任意一帧被自动化改写
         # （认不出页面、票不够……），只在按钮被点时刷新会让底栏停在旧状态上。
@@ -236,11 +249,44 @@ class MainWindow(QMainWindow):
         layout.addWidget(path_label)
 
         layout.addStretch(1)
+        layout.addLayout(self._build_preset_row())
 
         self._theme_button = QPushButton()
         self._theme_button.clicked.connect(self._toggle_theme)
         layout.addWidget(self._theme_button)
         return bar
+
+    def _build_preset_row(self) -> QHBoxLayout:
+        """配置方案：整份设置的带名快照，随时换回来。
+
+        放在标题栏、紧挨着配置文件路径，因为它们回答的是同一个问题——「现在用的是
+        哪一份配置」。放进某一页的话，另一页就看不见自己正处在哪个方案里。
+        """
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(QLabel("方案"))
+
+        self._preset_box = QComboBox()
+        self._preset_box.setMinimumWidth(140)
+        self._preset_box.setToolTip(
+            "整份设置的快照（含技能优先级）。选中后点「加载」才会套用到界面上，"
+            "再点「保存设置」才落盘。"
+        )
+        row.addWidget(self._preset_box)
+
+        for text, slot, tip in (
+            ("加载", self.load_preset, "把选中的方案套到界面上（之后仍需「保存设置」）"),
+            ("另存为", self.save_preset_as, "把界面上当前这份设置存成一个新方案"),
+            ("删除", self.delete_preset, "删掉选中的方案。默认方案删不掉"),
+        ):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+            self._preset_buttons[text] = button
+
+        self._preset_box.currentTextChanged.connect(self._refresh_preset_buttons)
+        return row
 
     def _build_nav(self) -> QWidget:
         nav = QFrame()
@@ -659,6 +705,104 @@ class MainWindow(QMainWindow):
         self._saved_snapshot = copy.deepcopy(fresh.data)
         self._reload_pages()
         self._refresh_dirty()
+
+    # ---------- 配置方案 ----------
+
+    def refresh_presets(self, *, select: str | None = None) -> None:
+        """重扫方案目录并刷新下拉框。`select` 指定刷新后选中谁。"""
+        ensure_default_preset()
+        current = select or self._preset_box.currentText()
+        names = list_presets()
+        self._preset_box.blockSignals(True)
+        self._preset_box.clear()
+        self._preset_box.addItems(names)
+        if current in names:
+            self._preset_box.setCurrentText(current)
+        self._preset_box.blockSignals(False)
+        self._refresh_preset_buttons()
+
+    def _refresh_preset_buttons(self, *_args) -> None:
+        name = self._preset_box.currentText()
+        has = bool(name)
+        self._preset_buttons["加载"].setEnabled(has)
+        self._preset_buttons["另存为"].setEnabled(self._doc is not None)
+        # 默认方案删不掉。**把按钮置灰而不是点了再报错**：一个点下去只会挨骂的
+        # 按钮，每次都要人试一遍才想起来。
+        self._preset_buttons["删除"].setEnabled(has and not is_protected(name))
+
+    def load_preset(self) -> bool:
+        """把选中的方案套到界面上。**只改内存**，落盘仍要点「保存设置」。
+
+        走的是和「撤销修改」同一条路（换掉 `doc.data` 再 `_reload_pages`），因此
+        套错了方案可以直接「撤销修改」退回去——这条正是不让它直接落盘换来的。
+        """
+        if self._doc is None:
+            return False
+        name = self._preset_box.currentText()
+        if not name:
+            return False
+        try:
+            data = read_preset(name)
+        except ConfigError as exc:
+            QMessageBox.warning(self, "这个方案加载不了", str(exc))
+            return False
+
+        if diff_count(self._doc.data, self._saved_snapshot):
+            choice = QMessageBox.question(
+                self,
+                "还有没保存的修改",
+                f"界面上有没保存的修改，加载「{name}」会覆盖掉它们。要继续吗？",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                return False
+
+        self._doc.data.clear()
+        self._doc.data.update(copy.deepcopy(data))
+        self._reload_pages()
+        self._refresh_dirty()
+        logger.info("已加载配置方案：%s（还需点「保存设置」才生效）", name)
+        return True
+
+    def save_preset_as(self) -> bool:
+        """把界面上当前这份设置存成一个新方案。"""
+        if self._doc is None:
+            return False
+        name, ok = QInputDialog.getText(self, "另存为方案", "方案名")
+        if not ok:
+            return False
+        try:
+            path = write_preset(self._doc.data, name)
+        except ConfigError as exc:
+            QMessageBox.warning(self, "这个方案存不进去", str(exc))
+            return False
+        except OSError as exc:
+            QMessageBox.warning(self, "写不进磁盘", str(exc))
+            return False
+        logger.info("已另存配置方案：%s", path)
+        self.refresh_presets(select=path.stem)
+        return True
+
+    def delete_preset(self) -> bool:
+        name = self._preset_box.currentText()
+        if not name:
+            return False
+        choice = QMessageBox.question(
+            self,
+            "删除方案",
+            f"确定删掉方案「{name}」吗？这个动作不可撤销。",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if choice != QMessageBox.Yes:
+            return False
+        try:
+            remove_preset(name)
+        except (ConfigError, OSError) as exc:
+            QMessageBox.warning(self, "删不掉", str(exc))
+            return False
+        logger.info("已删除配置方案：%s", name)
+        self.refresh_presets()
+        return True
 
     def _reload_pages(self) -> None:
         for attr in ("_basic_page", "_coop_page"):

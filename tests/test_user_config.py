@@ -153,18 +153,23 @@ class RoleSettingsTests(unittest.TestCase):
 
         self.assertEqual(sorted(config.roles), ["队员", "队长"])
 
-    def test_each_role_has_its_own_merge_rules_and_skill_file(self):
+    def test_each_role_carries_its_own_skill_priorities_and_merge_rules(self):
+        """两个角色各带一套，且**技能表是内容不是路径**。
+
+        原先这里存的是 TXT 路径，于是「配置里指着哪份表」和「实机真的读了哪份表」
+        是两件事——实测 `runner.py` 读的是全局那份，角色各自的从来没生效过。
+        """
         config = load_runtime_config()
 
-        captain, member = config.roles["队长"], config.roles["队员"]
-        self.assertNotEqual(captain.skill_priority_file, member.skill_priority_file)
-        for role in (captain, member):
+        for role in config.roles.values():
             with self.subTest(角色=role.name):
-                self.assertTrue(
-                    role.skill_priority_file.exists(),
-                    msg=f"技能优先级文件不存在：{role.skill_priority_file}",
-                )
+                self.assertGreater(len(role.skill_priorities), 0)
                 self.assertIsInstance(role.merge_rules, MergeRules)
+                self.assertEqual(
+                    [item.rank for item in role.skill_priorities],
+                    list(range(1, len(role.skill_priorities) + 1)),
+                    msg="rank 必须是 1..N 的行序，不是写在名字里的数字",
+                )
 
     def test_the_switches_are_read(self):
         config = load_runtime_config()

@@ -211,14 +211,13 @@ class AutomationRunner:
         禁止点击的动作不会进入点击点表，由 `ActionExecutor` 在构造时把关。
         """
         from wechat_helper.config import (
-            DEFAULT_SKILL_PRIORITY_PATH,
+            TeamMode,
             load_regions_config,
             load_runtime_config,
         )
         from wechat_helper.daily_progress import DailyProgress
         from wechat_helper.lobby_detector import TeamLobbyDetector
         from wechat_helper.recruit_detector import RecruitDetector
-        from wechat_helper.policy.skill_policy import load_skill_priorities
         from wechat_helper.upgrade_detector import UpgradeCardDetector
         from wechat_helper.workflow import WorkflowStateTracker
         from wechat_helper.actions import resolve_forbidden_actions
@@ -340,7 +339,13 @@ class AutomationRunner:
                 claim_double_reward=config.claim_double_reward,
                 invite_timeout_seconds=config.invite_timeout_seconds,
                 chest_retry_seconds=config.chest_retry_seconds,
-                skill_priorities=tuple(load_skill_priorities(DEFAULT_SKILL_PRIORITY_PATH)),
+                # 按**当前路线对应的角色**取技能表。这里原先写死读全局那份
+                # `技能/技能选择优先级.txt`，于是配置里两个角色各自的技能优先级
+                # 从来没生效过——校验照样通过、日志照样安静，实机用的是另一份表
+                # （实测两者顺序完全不同）。技能表搬进用户设置.json 时一并修好。
+                skill_priorities=config.roles[
+                    "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
+                ].skill_priorities,
                 difficulty_layers=config.roles["队员"].difficulty_layers,
                 slot_point=slot_point,
                 daily_progress=DailyProgress(
