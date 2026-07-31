@@ -137,9 +137,22 @@ QPushButton:checked {{
     border: 1px solid {accent};
     font-weight: 700;
 }}
-/* 既被配置选中、又因缺字模而停用的层：仍要看得出「它被选了」，但不能显得可点。
-   这种组合真会出现——配置里留着一个还没补字模的层。 */
+/* 选中但整块停用（比如「当队员」关着）：仍要看得出选了哪几层，只是整体压暗。
+   **不能用错误色**——停用不是出错。 */
 QPushButton:checked:disabled {{
+    background: {panel2};
+    color: {dim};
+    border: 1px solid {line};
+    font-weight: 700;
+}}
+/* 既被配置选中、又缺字模的层：虚线红框。这种组合真会出现——配置里留着一个还没补
+   字模的层，而它配了也永远勾不上、且不报错，这里是唯一看得见的地方。
+
+   靠 `noTemplate` 属性而不是 `:disabled` 认它。曾经写的是 `:checked:disabled`，
+   于是「角色关掉」把整块置灰时，所有选中的层统统变成虚线红框——一个纯粹的误报，
+   而误报会把人引去补根本不缺的字模。停用和缺素材是两件事，不能共用一种外观。
+   放在上一条之后：两者特异度相同，后写的赢。 */
+QPushButton[noTemplate="true"]:checked {{
     background: {panel2};
     color: {err};
     border: 1px dashed {err};
@@ -154,6 +167,28 @@ QSpinBox, QLineEdit, QComboBox {{
     font-family: Consolas,monospace;
 }}
 QSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled {{ color: {dim}; }}
+/* 加减按钮必须显式摆位。Windows 11 样式默认把它们**并排**放（左加右减），且控件
+   上下各约 4px 是死区——照「上面那半是加」去点，点到的要么是减、要么是空白，
+   症状就是「上箭头点了没反应」。写死 top right / bottom right 才是上加下减。
+   Qt 的命中判定跟着这里的矩形走，所以摆对了位置就点得对。
+   箭头本身由 `Spin` 自绘，见 `spin.py`：QSS 接管 QSpinBox 之后，Qt 只在
+   `::up-arrow` 带 image 时才画箭头，光有按钮会得到两块空白。 */
+QSpinBox {{ padding-right: 20px; }}
+QSpinBox::up-button, QSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: 18px;
+    background: {btn};
+    border-left: 1px solid {line};
+}}
+QSpinBox::up-button {{ subcontrol-position: top right; }}
+QSpinBox::down-button {{ subcontrol-position: bottom right; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {btnHover}; }}
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed {{ background: {head}; }}
+QSpinBox::up-button:disabled, QSpinBox::down-button:disabled {{
+    background: {panel2};
+    border-left: 1px solid {line2};
+}}
+Spin {{ qproperty-arrowColor: {text}; }}
 *[invalid="true"] {{ border: 1px solid {err}; }}
 
 QTabBar::tab {{

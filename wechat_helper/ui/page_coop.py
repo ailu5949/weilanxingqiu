@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -40,6 +39,7 @@ from wechat_helper.difficulty_catalog import (
 )
 from wechat_helper.policy.battle_policy import BOARD_SLOT_COUNT
 from wechat_helper.skill_catalog import read_priority_entries, write_priority_entries
+from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
 from wechat_helper.ui.widget_hero_rules import HeroRulesTable
 from wechat_helper.ui.widget_skill_order import SkillOrderWidget
@@ -129,6 +129,16 @@ class CoopPage(QWidget):
         row.addStretch(1)
         return row
 
+    # ---------- 供外部与测试用的读法 ----------
+
+    def role_section(self, role: str) -> "RoleSection":
+        """取某个角色（`队长`／`队员`）的那一块。"""
+        return self._role_widgets[role]
+
+    def set_coop_enabled(self, on: bool) -> None:
+        """等价于人手拨「启用合作模式」那个开关。"""
+        self._enabled.setChecked(bool(on))
+
     # ---------- 读写 ----------
 
     def reload_from_document(self) -> None:
@@ -216,23 +226,50 @@ class RoleSection(QWidget):
     # ---------- 装配 ----------
 
     def _build(self) -> None:
-        """角色区 = 顶部两行（角色开关、技能文件信息）+ 两个子页签。
+        """角色区 = 角色开关 + 一个随它启停的主体（技能文件行 + 若干子页签）。
 
-        分子页签是因为两块内容都很高：技能优先级要左右双栏，合成规则要一张表加僵局
+        分子页签是因为几块内容都很高：技能优先级要左右双栏，合成规则要一张表加僵局
         顺序双栏，硬塞在同一页会让两边都只剩几行可见（P1 时就是那样，实测两处都得滚）。
+
+        **主体单独装进 `self._body`，是为了让「当队长／当队员」这个开关真的管事。**
+        原先它只写配置、界面纹丝不动：队员关着，队员页里的技能表、合成规则、难度层
+        照样能点能改。于是「这一节到底跑不跑」在界面上无从判断，只能回去读 JSON。
         """
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(8)
 
         outer.addLayout(self._build_role_switch_row())
-        outer.addLayout(self._build_skill_file_row())
-        outer.addWidget(self._separator())
+        self._off_hint = QLabel("")
+        self._off_hint.setProperty("role", "dim")
+        self._off_hint.setWordWrap(True)
+        outer.addWidget(self._off_hint)
+
+        self._body = QWidget()
+        body = QVBoxLayout(self._body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(8)
+        body.addLayout(self._build_skill_file_row())
+        body.addWidget(self._separator())
 
         self._sub_tabs = QTabWidget()
+        if self._is_member:
+            # 排在最前：难度层是队员路线最常改的一项。它曾被塞在「英雄合成规则」
+            # 子页签的顶部——和合成毫无关系，还要点两层才看得到。
+            self._sub_tabs.addTab(self._build_difficulty_tab(), "难度层数")
         self._sub_tabs.addTab(self._build_skill_tab(), "技能优先级")
-        self._sub_tabs.addTab(self._build_merge_tab(), "英雄合成规则")
-        outer.addWidget(self._sub_tabs, stretch=1)
+        self._merge_tab = self._build_merge_tab()
+        self._sub_tabs.addTab(self._merge_tab, "英雄合成规则")
+        body.addWidget(self._sub_tabs, stretch=1)
+        outer.addWidget(self._body, stretch=1)
+
+    def _build_difficulty_tab(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(10, 10, 10, 10)
+        box.addLayout(self._build_difficulty_block())
+        box.addStretch(1)
+        return page
 
     def _build_skill_tab(self) -> QWidget:
         page = QWidget()
@@ -257,9 +294,6 @@ class RoleSection(QWidget):
         box = QVBoxLayout(page)
         box.setContentsMargins(10, 10, 10, 10)
         box.setSpacing(10)
-        if self._is_member:
-            box.addLayout(self._build_difficulty_block())
-            box.addWidget(self._separator())
         box.addLayout(self._build_merge_head())
 
         self._hero_table = HeroRulesTable(self._rules())
@@ -282,7 +316,7 @@ class RoleSection(QWidget):
         row.addWidget(label)
 
         self._role_switch = Switch()
-        self._role_switch.toggled.connect(lambda on: self._set_coop(key, on))
+        self._role_switch.toggled.connect(self._on_role_switch_toggled)
         row.addWidget(self._role_switch)
 
         note = QLabel(
@@ -355,6 +389,9 @@ class RoleSection(QWidget):
             button = QPushButton(layer)
             button.setCheckable(True)
             status = classify_layer(layer, self._catalog)
+            # 缺字模走属性而不是靠 `:disabled` 认：角色开关关掉时整块也会 disabled，
+            # 那时若共用一种外观，每个选中的层都会变成「缺字模」的红框——纯误报。
+            button.setProperty("noTemplate", status is LayerStatus.NO_TEMPLATE)
             if status is LayerStatus.NO_TEMPLATE:
                 # 没字模的层配了也勾不上，而且不报错。置灰是不让人配出一个必然
                 # 无效的值——这正是难度层清单存在的理由。
@@ -390,7 +427,7 @@ class RoleSection(QWidget):
         label = QLabel("场上英雄数下限")
         label.setFixedWidth(110)
         row.addWidget(label)
-        self._min_on_board = QSpinBox()
+        self._min_on_board = Spin()
         self._min_on_board.setRange(0, BOARD_SLOT_COUNT)
         self._min_on_board.setSpecialValueText("不限制")
         self._min_on_board.setSuffix(" 个")
@@ -458,6 +495,39 @@ class RoleSection(QWidget):
 
     # ---------- 读写 ----------
 
+    # ---------- 供外部与测试用的读法 ----------
+
+    def sub_tabs(self) -> QTabWidget:
+        """这个角色的子页签容器。"""
+        return self._sub_tabs
+
+    def merge_tab(self) -> QWidget:
+        """「英雄合成规则」那一页。"""
+        return self._merge_tab
+
+    def layer_buttons(self) -> dict[str, QPushButton]:
+        """`{层名: 按钮}`；清单读不到而退化成手工输入时为空。"""
+        return dict(self._layer_buttons)
+
+    def body_enabled(self) -> bool:
+        """这个角色的设置此刻能不能改。合作模式总开关关着时也是 False。"""
+        return self._body.isEnabled()
+
+    def role_switch_enabled(self) -> bool:
+        return self._role_switch.isEnabled()
+
+    def set_role_enabled(self, on: bool) -> None:
+        """等价于人手拨那个开关。"""
+        self._role_switch.setChecked(bool(on))
+
+    def toggle_layer(self, layer: str) -> None:
+        """等价于人手点一下那个层的标签。"""
+        button = self._layer_buttons[layer]
+        button.setChecked(not button.isChecked())
+        self._toggle_layer(layer)
+
+    # ---------- 读写 ----------
+
     def reload_from_document(self) -> None:
         section = self._section()
         coop = self._coop()
@@ -478,6 +548,30 @@ class RoleSection(QWidget):
             self._hero_table.reload()
         finally:
             self._loading = False
+        self._refresh_body()
+
+    def _on_role_switch_toggled(self, on: bool) -> None:
+        """开关一拨，界面当场跟上——不用保存、不用重开。
+
+        `_refresh_body` 放在 `_set_coop` 的**外面**：载入配置时 `_set_coop` 会因
+        `_loading` 直接返回，而那时界面同样需要按新读到的值刷一遍。
+        """
+        key = _AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER
+        self._set_coop(key, on)
+        self._refresh_body()
+
+    def _refresh_body(self) -> None:
+        """按角色开关启停整块主体，并给出停用的原因。
+
+        开关本身不跟着灰——它要是也灰了就再也开不回来了。
+        """
+        on = self._role_switch.isChecked()
+        self._body.setEnabled(on)
+        self._off_hint.setVisible(not on)
+        self._off_hint.setText(
+            "" if on else f"「{_AS_CAPTAIN if self._role == _ROLE_CAPTAIN else _AS_MEMBER}」"
+            "已关闭，下面这些设置本次不会被用到。打开上面那个开关即可编辑。"
+        )
 
     def _reload_skill_file(self, section: dict) -> None:
         raw = section.get(_SKILL_FILE, "")

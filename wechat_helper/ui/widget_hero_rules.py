@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -40,6 +39,7 @@ from wechat_helper.policy.battle_policy import (
     DEFAULT_MIN_KEEP,
     HeroMergeRule,
 )
+from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
 
 #: 表里那四项的中文名与取值范围，与 `config.py:_HERO_RULE_FIELDS` 一致。
@@ -209,12 +209,12 @@ class HeroRulesTable(QWidget):
         name_item.setFlags(Qt.ItemIsEnabled)
         self._table.setItem(row, 0, name_item)
 
-        spins: dict[str, QSpinBox] = {}
+        spins: dict[str, Spin] = {}
         for column, field in enumerate(
             (FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR), start=1
         ):
             low, high = _RANGES[field]
-            spin = QSpinBox()
+            spin = Spin()
             spin.setRange(low, high)
             if field == FIELD_MAX_TOTAL_STAR:
                 # 0 显示成「不限」，与配置里「0 表示不限制」的约定一致。

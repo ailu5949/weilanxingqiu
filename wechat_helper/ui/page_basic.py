@@ -5,7 +5,7 @@
 `changed` 信号让主窗口刷新未保存计数。**不做校验**——校验的唯一权威是保存时用
 `load_runtime_config()` 试解析（见 `config_io.save_document`）。
 
-这里的控件约束（`QSpinBox.setRange`）与页内的红字提示只是**提前反馈**，让人不必
+这里的控件约束（`Spin.setRange`）与页内的红字提示只是**提前反馈**，让人不必
 点了保存才知道填错；它们不是权威，也刻意不去复述解析器的全部规则——复述就会有
 两份规则各自漂移的那天。
 """
@@ -17,13 +17,13 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from wechat_helper.config import ConfigError, load_runtime_config
 from wechat_helper.config_io import UserDocument
+from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
 
 #: 三列栅格的列宽：标签 | 控件 | 说明（自适应）。取自设计规范。
@@ -114,7 +114,7 @@ class BasicPage(QWidget):
             "开启后只把判断结果写进日志，不执行任何点击，用来核对规则与坐标是否正确",
         )
 
-        self._daily_limit = QSpinBox()
+        self._daily_limit = Spin()
         # 0 直接显示成「不限制」，比显示 0 再靠旁边一句说明去解释更直接。
         self._daily_limit.setRange(0, 999)
         self._daily_limit.setSpecialValueText("不限制")
@@ -153,7 +153,7 @@ class BasicPage(QWidget):
         grid.setVerticalSpacing(6)
         grid.setColumnStretch(2, 1)
 
-        self._invite_timeout = QSpinBox()
+        self._invite_timeout = Spin()
         self._invite_timeout.setRange(5, 600)
         self._invite_timeout.setSuffix(" 秒")
         self._invite_timeout.valueChanged.connect(
@@ -168,11 +168,14 @@ class BasicPage(QWidget):
         delay_box = QHBoxLayout(delay_holder)
         delay_box.setContentsMargins(0, 0, 0, 0)
         delay_box.setSpacing(4)
-        self._delay_min = QSpinBox()
-        self._delay_max = QSpinBox()
+        self._delay_min = Spin()
+        self._delay_max = Spin()
         for spin in (self._delay_min, self._delay_max):
             spin.setRange(0, 10000)
-            spin.setFixedWidth(74)
+            # 96 而不是 74：加减按钮那一列占掉 20px（见 `theme.py` 的 padding-right），
+            # 74 时四位数会被截成三位——「1600」显示成「160」，而这一项恰恰常年是四位数，
+            # 且截掉的是个位，看起来完全像个合法的值。
+            spin.setFixedWidth(96)
         self._delay_min.valueChanged.connect(self._on_delay_changed)
         self._delay_max.valueChanged.connect(self._on_delay_changed)
         delay_box.addWidget(self._delay_min)
@@ -247,7 +250,7 @@ class BasicPage(QWidget):
             self._daily_limit.setValue(int(data.get("每天最多局数", 0)))
             self._record_results.setChecked(bool(data.get("记录战斗结果", False)))
             self._double_reward.setChecked(bool(data.get("领取双倍奖励", False)))
-            # 容忍浮点：现有配置里「等待队友超时秒数」是 45.0，而 QSpinBox 只收
+            # 容忍浮点：现有配置里「等待队友超时秒数」是 45.0，而数字框只收
             # 整数。不容忍的话界面根本打不开，而那个值本来就是人随手写的。
             self._invite_timeout.setValue(
                 int(round(float(data.get("等待队友超时秒数", 45))))

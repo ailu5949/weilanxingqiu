@@ -1,0 +1,260 @@
+# -*- coding: utf-8 -*-
+"""界面控件的行为测试：要拉起 Qt，因此**没装 PySide6 就整体跳过**。
+
+跳过而不是失败，是为了守住「控制台入口与全套测试都不依赖 Qt」这条：没装 PySide6
+的机器照样能跑 `python -m unittest discover`，只是少验这几条。装了的机器（也就是
+开发机）必须全绿。
+
+这里只测**能自动验的那部分**——几何、点击后的取值、控件的启用状态。像「箭头看起来
+好不好看」这种只能靠眼睛，不在这里假装测过。
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+try:  # pragma: no cover - 装没装 Qt 是环境差异，不是分支
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QApplication
+
+    HAS_QT = True
+except ImportError:  # pragma: no cover
+    HAS_QT = False
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _app() -> "QApplication":
+    """整个测试进程共用一个 QApplication——Qt 不允许有第二个。"""
+    return QApplication.instance() or QApplication([])
+
+
+def _temp_user_config() -> Path:
+    """把真实配置复制一份到临时目录再改。
+
+    **不能直接拿仓库里那份**：界面的一部分改动（技能顺序）是立刻落盘的，
+    真拿仓库那份跑测试会把使用者的配置改掉。这事已经发生过一次。
+    """
+    tmp = Path(tempfile.mkdtemp())
+    shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", tmp / "用户设置.json")
+    return tmp / "用户设置.json"
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class SpinArrowTests(unittest.TestCase):
+    """数字框的上下箭头。
+
+    实机症状是「上箭头点了无效」。根因有两层：windows11 样式把两个按钮**并排**放
+    （左加右减，不是上加下减），而且控件上下各约 4 像素是死区——照着「上面那半是加」
+    的常识去点，点到的要么是减、要么是空白。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.spin import Spin
+        from wechat_helper.ui.theme import PALETTES, build_qss
+
+        app = _app()
+        app.setStyleSheet(build_qss(PALETTES["light"]))
+        self._spin = Spin()
+        self._spin.setRange(0, 999)
+        self._spin.setValue(15)
+        self._spin.show()
+        for _ in range(20):
+            app.processEvents()
+
+    def tearDown(self) -> None:
+        self._spin.hide()
+        self._spin.deleteLater()
+
+    def test_up_button_sits_above_the_down_button(self):
+        """上加下减是所有人对数字框的预期，并排放就没有「上」可言。"""
+        up, down = self._spin.button_rects()
+
+        self.assertLess(up.bottom(), down.top(), f"上={up} 下={down}，没有上下叠放")
+        self.assertEqual(up.left(), down.left(), "两个按钮该左对齐在同一列")
+
+    def test_clicking_the_top_right_corner_increases(self):
+        """按肉眼位置点，不按 subControlRect 点。
+
+        用 `subControlRect` 的中心点去测等于「用它自己的答案考它自己」——并排布局
+        那版也能过。使用者点的是右上角。
+        """
+        from PySide6.QtTest import QTest
+
+        QTest.mouseClick(
+            self._spin,
+            Qt.LeftButton,
+            Qt.NoModifier,
+            QPoint(self._spin.width() - 6, 4),
+        )
+
+        self.assertEqual(self._spin.value(), 16)
+
+    def test_clicking_the_bottom_right_corner_decreases(self):
+        from PySide6.QtTest import QTest
+
+        QTest.mouseClick(
+            self._spin,
+            Qt.LeftButton,
+            Qt.NoModifier,
+            QPoint(self._spin.width() - 6, self._spin.height() - 5),
+        )
+
+        self.assertEqual(self._spin.value(), 14)
+
+    def test_arrows_are_actually_painted(self):
+        """按钮区域必须真有箭头画出来。
+
+        这条不是形式主义：QSS 一旦给 QSpinBox 设了 border/padding，Qt 就改用
+        QStyleSheetStyle 画这个复杂控件，而它**只在 up-arrow 有 image 时才画箭头**。
+        只写 up-button 的位置和大小，得到的是两块什么都没有的空白——几何全对、点了
+        也管用，但看起来像控件坏了。自绘就是为了补这个。
+        """
+        up, _down = self._spin.button_rects()
+        image = self._spin.grab().toImage()
+
+        # 取按钮矩形内的颜色种类：只有背景色说明什么都没画。
+        colours = {
+            image.pixel(x, y)
+            for x in range(up.left() + 2, up.right() - 1)
+            for y in range(up.top() + 2, up.bottom() - 1)
+        }
+        self.assertGreater(len(colours), 1, "上按钮区域是纯色的，箭头没画出来")
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class RoleSwitchGatesTheSectionTests(unittest.TestCase):
+    """「当队长」「当队员」关掉后，那一整块必须看得出来是停用的。
+
+    原状是：开关照样写配置，但界面纹丝不动——队员关着，队员页里的技能表、合成规则、
+    难度层照样能点能改。于是「这一节到底跑不跑」在界面上无从判断，只能回去读 JSON。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.config_io import load_document
+        from wechat_helper.ui.page_coop import CoopPage
+
+        _app()
+        self._doc = load_document(_temp_user_config())
+        self._doc.data["合作模式"]["当队长"] = True
+        self._doc.data["合作模式"]["当队员"] = False
+        self._page = CoopPage(self._doc)
+        self._page.reload_from_document()
+
+    def tearDown(self) -> None:
+        self._page.deleteLater()
+
+    def _section(self, role: str):
+        return self._page.role_section(role)
+
+    def test_disabled_role_body_is_not_editable(self):
+        self.assertFalse(self._section("队员").body_enabled())
+
+    def test_enabled_role_body_is_editable(self):
+        self.assertTrue(self._section("队长").body_enabled())
+
+    def test_toggling_the_switch_flips_the_body(self):
+        """开关一拨，界面当场跟上——不用保存、不用重开。"""
+        member = self._section("队员")
+
+        member.set_role_enabled(True)
+
+        self.assertTrue(member.body_enabled())
+        self.assertIs(self._doc.data["合作模式"]["当队员"], True)
+
+    def test_the_role_switch_itself_stays_clickable(self):
+        """整块置灰但开关本身不能一起灰掉，否则就再也开不回来了。"""
+        member = self._section("队员")
+
+        self.assertTrue(member.role_switch_enabled())
+
+    def test_turning_off_the_whole_coop_block_disables_both_roles(self):
+        self._page.set_coop_enabled(False)
+
+        self.assertFalse(self._section("队长").body_enabled())
+        self.assertFalse(self._section("队员").body_enabled())
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class DifficultyLayersArePlacedSensiblyTests(unittest.TestCase):
+    """难度层数不该埋在「英雄合成规则」底下。
+
+    它跟合成毫无关系——它决定招募频道里勾哪几层。原状要「队员页签 → 英雄合成规则
+    子页签 → 往上看」三步才找得到，而它恰恰是队员路线最常改的一项。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.config_io import load_document
+        from wechat_helper.ui.page_coop import CoopPage
+
+        _app()
+        self._doc = load_document(_temp_user_config())
+        self._page = CoopPage(self._doc)
+
+    def tearDown(self) -> None:
+        self._page.deleteLater()
+
+    def _tab_titles(self, role: str) -> list[str]:
+        section = self._page.role_section(role)
+        tabs = section.sub_tabs()
+        return [tabs.tabText(i) for i in range(tabs.count())]
+
+    def test_member_has_a_difficulty_tab_of_its_own(self):
+        self.assertIn("难度层数", self._tab_titles("队员"))
+
+    def test_difficulty_tab_comes_first_for_the_member(self):
+        """队员路线里它是最常改的一项，排最前。"""
+        self.assertEqual(self._tab_titles("队员")[0], "难度层数")
+
+    def test_captain_has_no_difficulty_tab(self):
+        """队长自己发起，不进招募频道筛难度；`config.py` 也不读队长的这一项。"""
+        self.assertNotIn("难度层数", self._tab_titles("队长"))
+
+    def test_layer_buttons_live_outside_the_merge_tab(self):
+        section = self._page.role_section("队员")
+        merge_tab = section.merge_tab()
+        button = section.layer_buttons()["第10层"]
+
+        self.assertFalse(
+            merge_tab.isAncestorOf(button),
+            "难度层按钮还在「英雄合成规则」子页签里",
+        )
+
+    def test_ticking_a_layer_still_writes_the_config(self):
+        """挪了位置不能把功能挪丢。"""
+        section = self._page.role_section("队员")
+
+        section.toggle_layer("彩虹1层")
+
+        self.assertIn("彩虹1层", self._doc.data["合作模式"]["队员"]["难度层数"])
+
+
+class NoRawSpinBoxInTheUiTests(unittest.TestCase):
+    """界面里不许再直接用 `QSpinBox`，一律走 `Spin`。
+
+    这条**不需要 Qt**，纯粹扫源码。之所以要守：漏一个的表现是那一个数字框的箭头
+    画不出来（两块空白），而它跟旁边的长得几乎一样，扫一眼看不出来——正是那种
+    「新加一处就悄悄退化」的东西。
+    """
+
+    def test_ui_modules_instantiate_spin_instead_of_qspinbox(self):
+        """找的是 `QSpinBox(` 这种实例化，不是字面量。
+
+        `theme.py` 里必然出现 `QSpinBox` ——QSS 选择器就得按 Qt 的类名写，而 `Spin`
+        继承它，那些规则本来就该同时命中两者。按字面量找会把它误判成违规。
+        """
+        offenders = []
+        for path in (_PROJECT_ROOT / "wechat_helper" / "ui").glob("*.py"):
+            if path.name == "spin.py":
+                continue  # 它自己就是 QSpinBox 的子类
+            if "QSpinBox(" in path.read_text(encoding="utf-8"):
+                offenders.append(path.name)
+
+        self.assertEqual(offenders, [], f"这些模块还在直接 new QSpinBox：{offenders}")
+
+
+if __name__ == "__main__":
+    unittest.main()
