@@ -49,6 +49,7 @@ from wechat_helper.config_io import (
 from wechat_helper.ui.log_bridge import LogBridge
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
+from wechat_helper.ui.page_diagnostics import DiagnosticsPage
 from wechat_helper.ui.page_log import LogPage
 from wechat_helper.ui.hotkeys import HotkeyFilter
 from wechat_helper.ui.runbar import RunBar
@@ -65,6 +66,7 @@ _NAV_ITEMS = (
     ("basic", "基本"),
     ("coop", "合作模式"),
     ("log", "运行日志"),
+    ("diag", "诊断"),
 )
 
 
@@ -267,6 +269,8 @@ class MainWindow(QMainWindow):
                 page = self._build_coop_page()
             elif key == "log":
                 page = self._build_log_page()
+            elif key == "diag":
+                page = DiagnosticsPage()
             else:
                 page = self._build_placeholder_page(label)
             page.setProperty("role", "page")
