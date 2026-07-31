@@ -250,10 +250,16 @@ ROLE_NAMES = ("队长", "队员")
 #: 每个角色必填的字段。刻意**按角色区分**而不是取并集：
 #: 「难度层数」只对队员有意义（队长自己发起，不进招募频道筛难度），
 #: 要求队长也写一份等于逼人填一个不会被读的值。
-_ROLE_REQUIRED_FIELDS = {
+_ROLE_REQUIRED_FIELDS = {name: ("当前方案",) for name in ROLE_NAMES}
+
+#: 方案文件里必须写全的项。**按角色区分**，理由同上：「难度层数」只对队员有意义。
+_PRESET_REQUIRED_FIELDS = {
     "队长": ("技能优先级", "英雄合成规则"),
     "队员": ("技能优先级", "难度层数", "英雄合成规则"),
 }
+
+#: 方案根目录。`config/方案/{角色}/{名字}.json`。
+DEFAULT_PRESET_ROOT = _project_root() / "config" / "方案"
 
 #: 难度层名。招募频道里的标签是「合作模式-第10层」「合作模式-彩虹1层」，
 #: 前缀恒定，配置只写后半截。用全名而不是数字，是因为**彩虹层放不进数字**。
@@ -402,11 +408,13 @@ class RoleSettings:
     不做任何字段级的互相回填——那会让「这个角色到底怎么设的」需要同时记住另一份
     才拼得出来，与 `HeroMergeRule` 整组沿用默认值是同一个理由。
 
-    技能表原先另存在 TXT 里、这里只记路径，已改为**直接存在本节的「技能优先级」
-    数组里**。搬家是为了消灭三件事：一份配置散在两种文件里（另存/加载配置方案时
-    快照不全）、技能顺序不走「保存设置／撤销修改」（它当时是立刻写盘的），以及
-    最要命的一条——`runner.py` 实际读的是全局那份 `技能/技能选择优先级.txt`，
-    **角色各自的那份从来没生效过**，而配置校验照样通过、日志照样安静。
+    **这一整套来自该角色的「当前方案」文件**（`config/方案/{角色}/{名字}.json`），
+    不在 `用户设置.json` 里——那边只记一个方案名。两个角色的方案互相独立，队长跑
+    队长那份、队员跑队员那份，可以各自切换。
+
+    技能表更早以前另存在 TXT 里、配置只记路径。那种存法出过一次很难查的事故：
+    `runner.py` 读的是全局那份 `技能/技能选择优先级.txt`，**角色各自的那份从来
+    没生效过**，而配置校验照样通过、日志照样安静。
     """
 
     name: str
@@ -423,29 +431,72 @@ class RoleSettings:
 _OBSOLETE_SKILL_FILE_KEY = "技能优先级文件"
 
 
-def _parse_skill_priority_section(section: dict, role: str) -> tuple[SkillPriority, ...]:
-    """解析角色小节里的「技能优先级」数组。
+#: 方案名里绝不允许出现的东西。名字直接拼进文件路径，放行分隔符就能读到目录外面去。
+#: 完整的取名规则（长度、Windows 保留名等）在 `config_presets.validate_preset_name`；
+#: 这里只做**安全底线**，因为本模块不能反过来 import 那个模块（它 import 本模块）。
+_UNSAFE_IN_PRESET_NAME = ("/", "\\", "..", "\x00")
 
-    空数组是合法的——那表示「不主动选任何技能」，强化面板会走兜底选左侧第一张。
-    这是个有意义的配置（比如还没补齐卡片模板时），不该拦。
+
+def parse_role_preset(
+    data: object, role: str, *, source: str = "方案"
+) -> RoleSettings:
+    """把一份方案内容解析成 :class:`RoleSettings`，不合法时抛 :class:`ConfigError`。
+
+    **公开出来是给配置界面用的**：另存方案前要先确认它真的载得回来，而校验的唯一
+    权威必须只有一份。界面自己写一套规则，必然出现「界面放行但程序起不来」的分歧日。
+
+    `source` 只进报错文案，用来说清是哪一份方案出的问题——同名的键在两个角色下
+    各有一份，不说清楚会让人对着另一个文件改半天。
     """
-    if _OBSOLETE_SKILL_FILE_KEY in section:
+    if not isinstance(data, dict):
+        raise ConfigError(f"{source} 的根节点必须是 JSON 对象")
+    if _OBSOLETE_SKILL_FILE_KEY in data:
         raise ConfigError(
-            f"用户设置的「合作模式 → {role}」还在用已废弃的"
-            f"「{_OBSOLETE_SKILL_FILE_KEY}」。技能顺序现在直接写在同一节的"
-            "「技能优先级」数组里（一条一个「技能名_英雄名」，越靠前越优先），"
+            f"{source} 还在用已废弃的「{_OBSOLETE_SKILL_FILE_KEY}」。技能顺序现在"
+            "直接写在「技能优先级」数组里（一条一个「技能名_英雄名」，越靠前越优先），"
             "原来的 TXT 已经删除"
         )
+    missing = [key for key in _PRESET_REQUIRED_FIELDS[role] if key not in data]
+    if missing:
+        raise ConfigError(f"{source} 缺少必填项：{'、'.join(missing)}")
+
     try:
-        return parse_skill_priorities(section["技能优先级"])
+        # 空数组是合法的——那表示「不主动选任何技能」，强化面板会走兜底选左侧第一张。
+        # 这是个有意义的配置（比如还没补齐卡片模板时），不该拦。
+        priorities = parse_skill_priorities(data["技能优先级"])
     except ValueError as exc:
+        raise ConfigError(f"{source} 的「技能优先级」{exc}") from exc
+
+    return RoleSettings(
+        name=role,
+        skill_priorities=priorities,
+        merge_rules=_parse_merge_rules(data["英雄合成规则"]),
+        difficulty_layers=(
+            _parse_difficulty_layers(data["难度层数"], role)
+            if "难度层数" in _PRESET_REQUIRED_FIELDS[role]
+            else ()
+        ),
+    )
+
+
+def role_preset_path(role: str, name: object, *, preset_root: Path) -> Path:
+    """`config/方案/{角色}/{名字}.json`。名字不合法时抛 :class:`ConfigError`。"""
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigError(f"用户设置的「合作模式 → {role} → 当前方案」必须是非空的方案名")
+    trimmed = name.strip()
+    if any(token in trimmed for token in _UNSAFE_IN_PRESET_NAME):
         raise ConfigError(
-            f"用户设置的「合作模式 → {role} → 技能优先级」{exc}"
-        ) from exc
+            f"用户设置的「合作模式 → {role} → 当前方案」里有非法字符：{trimmed!r}"
+        )
+    return Path(preset_root) / role / f"{trimmed}.json"
 
 
-def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
-    """解析「合作模式」下的两个角色小节，两个都必须写全。"""
+def _parse_roles(value: object, path: Path, preset_root: Path) -> dict[str, RoleSettings]:
+    """解析「合作模式」下的两个角色小节。
+
+    小节里只有一个「当前方案」，真正的打法内容去 `config/方案/{角色}/` 下读。
+    **两个角色各读各的**，互不影响。
+    """
     if not isinstance(value, dict):
         raise ConfigError("用户设置中的「合作模式」必须是对象")
     missing = [name for name in ROLE_NAMES if name not in value]
@@ -453,7 +504,6 @@ def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
         raise ConfigError(f"用户设置的「合作模式」缺少角色小节：{'、'.join(missing)}")
 
     roles: dict[str, RoleSettings] = {}
-    root = _project_root()
     for name in ROLE_NAMES:
         section = value[name]
         if not isinstance(section, dict):
@@ -461,20 +511,24 @@ def _parse_roles(value: object, path: Path) -> dict[str, RoleSettings]:
         for field_name in _ROLE_REQUIRED_FIELDS[name]:
             if field_name not in section:
                 raise ConfigError(f"用户设置的「合作模式 → {name}」缺少「{field_name}」")
-        roles[name] = RoleSettings(
-            name=name,
-            skill_priorities=_parse_skill_priority_section(section, name),
-            merge_rules=_parse_merge_rules(section["英雄合成规则"]),
-            difficulty_layers=(
-                _parse_difficulty_layers(section["难度层数"], name)
-                if "难度层数" in _ROLE_REQUIRED_FIELDS[name]
-                else ()
-            ),
+
+        preset_path = role_preset_path(name, section["当前方案"], preset_root=preset_root)
+        if not preset_path.is_file():
+            # 报出**完整路径**而不只是方案名：方案是按角色分目录的，只说名字的话，
+            # 「队长/冲榜.json 存在而队员/冲榜.json 不存在」这种情况看不出差别。
+            raise ConfigError(
+                f"用户设置的「合作模式 → {name} → 当前方案」指向的方案不存在："
+                f"{preset_path}"
+            )
+        roles[name] = parse_role_preset(
+            _load_json_utf8(preset_path, f"{name} 的方案"),
+            name,
+            source=f"方案「{section['当前方案']}」（{preset_path}）",
         )
     return roles
 
 
-def _parse_user_config(path: Path) -> dict:
+def _parse_user_config(path: Path, preset_root: Path) -> dict:
     """加载并校验 `config/用户设置.json`，返回内部字段名到取值的字典。
 
     报错一律用**使用者在文件里看到的那些中文名**，不拿内部字段名去说话——
@@ -549,7 +603,7 @@ def _parse_user_config(path: Path) -> dict:
         "focus_game_window": data["启动时切到前台"],
         "play_as_captain": coop["当队长"],
         "play_as_member": coop["当队员"],
-        "roles": _parse_roles(coop, path),
+        "roles": _parse_roles(coop, path, preset_root),
     }
 
 
@@ -557,11 +611,14 @@ def load_runtime_config(
     path: str | Path = DEFAULT_RUNTIME_CONFIG_PATH,
     *,
     user_path: str | Path = DEFAULT_USER_CONFIG_PATH,
+    preset_root: str | Path = DEFAULT_PRESET_ROOT,
 ) -> RuntimeConfig:
     """加载并校验**两份**配置，合成一个 :class:`RuntimeConfig`。
 
     - `path`（`config/runtime.json`）——系统参数，英文键，一般不用碰；
-    - `user_path`（`config/用户设置.json`）——日常要改的设置，中文键、自带说明。
+    - `user_path`（`config/用户设置.json`）——日常要改的设置，中文键、自带说明；
+    - `preset_root`（`config/方案/`）——每个角色的打法方案。用户设置里只记方案名，
+      两个角色各读各的。
 
     分开是因为混在一起时，为了调一个游戏偏好就得打开那份「改错就跑不起来」的
     文件。调用方拿到的仍然是同一个数据类，感觉不到分了两份。
@@ -578,7 +635,7 @@ def load_runtime_config(
     if missing_keys:
         raise ConfigError(f"运行时配置缺少必填字段：{', '.join(missing_keys)}")
 
-    user = _parse_user_config(Path(user_path))
+    user = _parse_user_config(Path(user_path), Path(preset_root))
 
     window_title = data["window_title"]
     if not isinstance(window_title, str) or not window_title.strip():

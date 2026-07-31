@@ -15,6 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from wechat_helper.config_io import UserDocument
+from wechat_helper.config_presets import is_protected
 from wechat_helper.difficulty_catalog import (
     LayerStatus,
     classify_layer,
@@ -64,10 +66,18 @@ class CoopPage(QWidget):
     """合作模式页。直接改 `doc.data["合作模式"]`。"""
 
     changed = Signal()
+    #: `(角色, 方案名)`：使用者想把某个角色切到另一份方案。
+    presetRequested = Signal(str, str)
+    #: `(角色)`：想把某个角色当前这份打法另存为新方案 / 删掉选中的方案。
+    saveAsRequested = Signal(str)
+    deleteRequested = Signal(str)
 
-    def __init__(self, doc: UserDocument, parent=None) -> None:
+    def __init__(self, doc: UserDocument, presets: dict[str, dict], parent=None) -> None:
         super().__init__(parent)
         self._doc = doc
+        #: `{角色: 该角色当前方案的内容}`。主窗口持有同一批字典对象，换方案时
+        #: 就地 clear+update，本页不必重建控件。
+        self._presets = presets
         self._loading = False
         self._role_widgets: dict[str, RoleSection] = {}
         #: `{配置键: 开关}`，三个键与配置里同一层的三项一一对应。
@@ -101,8 +111,13 @@ class CoopPage(QWidget):
 
         self._tabs = QTabWidget()
         for role in (_ROLE_CAPTAIN, _ROLE_MEMBER):
-            section = RoleSection(self._doc, role)
+            section = RoleSection(self._doc, role, self._presets.setdefault(role, {}))
             section.changed.connect(self._on_section_changed)
+            section.presetRequested.connect(
+                lambda name, r=role: self.presetRequested.emit(r, name)
+            )
+            section.saveAsRequested.connect(lambda r=role: self.saveAsRequested.emit(r))
+            section.deleteRequested.connect(lambda r=role: self.deleteRequested.emit(r))
             self._role_widgets[role] = section
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -246,14 +261,25 @@ class CoopPage(QWidget):
 
 
 class RoleSection(QWidget):
-    """一个角色（队长／队员）的全部打法配置。"""
+    """一个角色（队长／队员）的打法配置，内容来自它**当前选中的方案**。
+
+    `preset` 是那份方案的内容字典，本控件就地改它；换方案时由主窗口把同一个字典
+    `clear()` + `update()` 成新内容再让本控件重载——保持对象不变，省掉重建整页控件。
+    """
 
     changed = Signal()
+    #: 使用者在下拉框里选了另一份方案。参数是新方案名，由主窗口负责真正切过去
+    #: （要先问「没保存的改动怎么办」，那是跨文档的事，本控件管不了）。
+    presetRequested = Signal(str)
+    #: 点了「另存为」／「删除」。同样只发信号：落盘与确认框归主窗口管。
+    saveAsRequested = Signal()
+    deleteRequested = Signal()
 
-    def __init__(self, doc: UserDocument, role: str, parent=None) -> None:
+    def __init__(self, doc: UserDocument, role: str, preset: dict, parent=None) -> None:
         super().__init__(parent)
         self._doc = doc
         self._role = role
+        self._preset = preset
         self._is_member = role == _ROLE_MEMBER
         self._loading = False
         self._layer_buttons: dict[str, QPushButton] = {}
@@ -266,11 +292,16 @@ class RoleSection(QWidget):
     def _coop(self) -> dict:
         return self._doc.data.setdefault(_COOP, {})
 
-    def _section(self) -> dict:
+    def _role_entry(self) -> dict:
+        """用户设置里这个角色的小节。如今只装一个「当前方案」。"""
         return self._coop().setdefault(self._role, {})
 
+    def _section(self) -> dict:
+        """打法内容所在的字典——即当前方案的内容，不在用户设置里。"""
+        return self._preset
+
     def _rules(self) -> dict:
-        return self._section().setdefault(_MERGE_RULES, {})
+        return self._preset.setdefault(_MERGE_RULES, {})
 
     # ---------- 装配 ----------
 
@@ -292,6 +323,7 @@ class RoleSection(QWidget):
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(8)
 
+        outer.addLayout(self._build_preset_row())
         self._off_hint = QLabel("")
         self._off_hint.setProperty("role", "dim")
         self._off_hint.setWordWrap(True)
@@ -312,6 +344,71 @@ class RoleSection(QWidget):
         body.addWidget(self._sub_tabs, stretch=1)
         outer.addWidget(self._body, stretch=1)
 
+    def _build_preset_row(self) -> QHBoxLayout:
+        """这个角色的方案：选哪一份、另存、删除。
+
+        **方案是按角色分的**，队长跑队长那份、队员跑队员那份，因此选择器就画在各自
+        页签里，而不是窗口顶部一个全局的。全局那种做法把「队长用冲榜打法、队员用
+        稳健打法」这件事表达不出来。
+        """
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        label = QLabel(f"{self._role}方案")
+        label.setFixedWidth(70)
+        row.addWidget(label)
+
+        self._preset_box = QComboBox()
+        self._preset_box.setMinimumWidth(160)
+        self._preset_box.setToolTip(
+            f"这一份决定{self._role}怎么打：技能强化顺序、英雄合成规则"
+            + ("、难度层数。" if self._is_member else "。")
+            + "两个角色各自独立，可以用不同的方案。"
+        )
+        self._preset_box.activated.connect(self._on_preset_picked)
+        row.addWidget(self._preset_box)
+
+        self._save_as_button = QPushButton("另存为")
+        self._save_as_button.setToolTip("把当前这份打法存成一个新方案")
+        self._save_as_button.clicked.connect(self.saveAsRequested)
+        row.addWidget(self._save_as_button)
+
+        self._delete_button = QPushButton("删除")
+        self._delete_button.setToolTip("删掉选中的方案。默认方案删不掉")
+        self._delete_button.clicked.connect(self.deleteRequested)
+        row.addWidget(self._delete_button)
+
+        row.addStretch(1)
+        return row
+
+    def _on_preset_picked(self, _index: int) -> None:
+        """只发信号，不自己切。
+
+        切方案要先问「这份还有没保存的改动怎么办」，而那是跨文档的判断——本控件
+        只看得见自己这一份。自作主张切过去会让人丢改动。
+        """
+        if self._loading:
+            return
+        self.presetRequested.emit(self._preset_box.currentText())
+
+    def set_preset_names(self, names, current: str) -> None:
+        """刷新下拉框。`current` 不在列表里时也照样显示出来并选中——那种情况
+        （配置指向一份被删掉的方案）必须看得见，静默换成别的只会让人以为没事。"""
+        self._loading = True
+        try:
+            items = list(names)
+            if current and current not in items:
+                items.insert(0, current)
+            self._preset_box.clear()
+            self._preset_box.addItems(items)
+            if current:
+                self._preset_box.setCurrentText(current)
+        finally:
+            self._loading = False
+        self._delete_button.setEnabled(bool(current) and not is_protected(current))
+
+    def current_preset_name(self) -> str:
+        return self._preset_box.currentText()
+
     def _build_difficulty_tab(self) -> QWidget:
         page = QWidget()
         box = QVBoxLayout(page)
@@ -329,8 +426,7 @@ class RoleSection(QWidget):
         box.addWidget(self._skill_order)
         hint = QLabel(
             "顺序即优先级，越靠上越先选。改动和本页其余设置一样，点「保存设置」才落盘，"
-            "点「撤销修改」可以退回。这份表存在 用户设置.json 的本角色小节里，"
-            "因此配置方案另存时会连它一起带走。"
+            "点「撤销修改」可以退回。这份表属于上面选中的那个方案——换方案它就跟着换。"
         )
         hint.setProperty("role", "dim")
         hint.setWordWrap(True)

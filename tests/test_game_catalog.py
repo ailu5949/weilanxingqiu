@@ -72,8 +72,17 @@ class TheBoundaryHoldsTests(unittest.TestCase):
     """公共库是游戏事实，方案是我的选择。两边不许互相渗透。"""
 
     def setUp(self):
+        from wechat_helper.config import DEFAULT_PRESET_ROOT
+
         self.root = Path(tempfile.mkdtemp()) / "方案"
-        self.data = json.loads(_SHIPPED.read_text(encoding="utf-8"))
+        self.presets = {
+            role: json.loads(
+                (DEFAULT_PRESET_ROOT / role / "默认方案.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            for role in ("队长", "队员")
+        }
 
     def test_a_preset_carries_no_hero_roster(self):
         """方案里只该有「我给某个英雄设了什么」，不该有「游戏里有哪些英雄」。
@@ -81,11 +90,11 @@ class TheBoundaryHoldsTests(unittest.TestCase):
         判据：方案里出现的英雄名是**它自己配过的那些**，不是公共库那份全名单。
         真带了全名单的话，游戏加英雄就得把所有方案翻一遍。
         """
-        save_preset(self.data, "试试", root=self.root)
-        restored = load_preset("试试", root=self.root)
+        save_preset("队长", self.presets["队长"], "试试", root=self.root)
+        restored = load_preset("队长", "试试", root=self.root)
 
-        configured = set(restored["合作模式"]["队长"]["英雄合成规则"]["英雄"])
-        self.assertTrue(configured, "出厂配置本来就配了几个英雄")
+        configured = set(restored["英雄合成规则"]["英雄"])
+        self.assertTrue(configured, "出厂方案本来就配了几个英雄")
         self.assertTrue(
             configured.issubset(set(game_catalog.heroes())),
             "方案里出现了公共库没有的英雄",
@@ -93,16 +102,16 @@ class TheBoundaryHoldsTests(unittest.TestCase):
 
     def test_a_preset_carries_no_layer_catalog(self):
         """「勾了哪几层」是选择；「游戏有哪几层」是事实，在难度层清单.json 里。"""
-        save_preset(self.data, "试试", root=self.root)
-        restored = load_preset("试试", root=self.root)
+        save_preset("队员", self.presets["队员"], "试试", root=self.root)
+        restored = load_preset("队员", "试试", root=self.root)
 
-        chosen = restored["合作模式"]["队员"]["难度层数"]
+        chosen = restored["难度层数"]
         all_layers = game_catalog.difficulty_layers().layers
         self.assertLess(
             len(chosen), len(all_layers), "方案里存的应是勾选结果，不是整份清单"
         )
 
-    def test_loading_a_preset_does_not_change_the_catalogs(self):
+    def test_switching_presets_does_not_change_the_catalogs(self):
         """换方案不该改变游戏里有什么——这条就是分开存的全部意义。"""
         before = (
             game_catalog.heroes(),
@@ -110,13 +119,13 @@ class TheBoundaryHoldsTests(unittest.TestCase):
             game_catalog.difficulty_layers().layers,
         )
 
-        changed = json.loads(json.dumps(self.data))
-        changed["合作模式"]["队长"]["技能优先级"] = []
+        changed = json.loads(json.dumps(self.presets["队员"]))
+        changed["技能优先级"] = []
         # 难度层数不能清空——`config.py` 要求非空。改成只勾一层，同样能证明
         # 「方案里的选择变了，公共库那份清单纹丝不动」。
-        changed["合作模式"]["队员"]["难度层数"] = ["第10层"]
-        save_preset(changed, "改过的", root=self.root)
-        load_preset("改过的", root=self.root)
+        changed["难度层数"] = ["第10层"]
+        save_preset("队员", changed, "改过的", root=self.root)
+        load_preset("队员", "改过的", root=self.root)
 
         self.assertEqual(
             before,
@@ -129,18 +138,18 @@ class TheBoundaryHoldsTests(unittest.TestCase):
 
     def test_the_catalogs_live_outside_the_preset_directory(self):
         """公共库的东西不能落在 config/方案/ 下，否则每个方案都会带一份副本。"""
-        from wechat_helper.config_presets import DEFAULT_PRESET_DIR
+        from wechat_helper.config import DEFAULT_PRESET_ROOT
         from wechat_helper.difficulty_catalog import DEFAULT_DIFFICULTY_CATALOG_PATH
         from wechat_helper.skill_catalog import DEFAULT_CARD_ROOT
 
-        preset_dir = DEFAULT_PRESET_DIR.resolve()
+        preset_root = DEFAULT_PRESET_ROOT.resolve()
         for path in (
             DEFAULT_DIFFICULTY_CATALOG_PATH,
             DEFAULT_CARD_ROOT,
             game_catalog.DEFAULT_HERO_ASSET_ROOT,
         ):
             with self.subTest(path=path):
-                self.assertNotIn(preset_dir, path.resolve().parents)
+                self.assertNotIn(preset_root, path.resolve().parents)
 
 
 class UiDoesNotScanAssetsItselfTests(unittest.TestCase):

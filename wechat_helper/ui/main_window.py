@@ -35,7 +35,9 @@ from PySide6.QtWidgets import (
 )
 
 from wechat_helper.config import (
+    DEFAULT_PRESET_ROOT,
     DEFAULT_USER_CONFIG_PATH,
+    ROLE_NAMES,
     ConfigError,
     load_runtime_config,
 )
@@ -49,7 +51,7 @@ from wechat_helper.config_io import (
     save_document,
 )
 from wechat_helper.config_presets import (
-    ensure_default_preset,
+    DEFAULT_PRESET_NAME,
     is_protected,
     list_presets,
 )
@@ -81,21 +83,29 @@ _NAV_ITEMS = (
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, user_path=DEFAULT_USER_CONFIG_PATH) -> None:
+    def __init__(
+        self, user_path=DEFAULT_USER_CONFIG_PATH, preset_root=DEFAULT_PRESET_ROOT
+    ) -> None:
         super().__init__()
         self._theme = DEFAULT_THEME
         self._nav_buttons: dict[str, QPushButton] = {}
         self._pages: dict[str, QWidget] = {}
         self._current = _NAV_ITEMS[0][0]
         self._user_path = Path(user_path)
+        #: 方案根目录。必须跟着 `user_path` 走——「当前方案」是靠它解析的。
+        self._preset_root = Path(preset_root)
         #: 每页顶部各有一份保存行；它们控制同一份文档，统一刷新。
         self._save_bars: list[dict] = []
         #: 日志页有没有「没看过的警告」。在这里显式初始化，不靠 getattr 兜——
         #: 兜出来的 AttributeError 发生在 Qt 槽函数里，而槽里的异常不会往外抛：
         #: 表现是程序卡住不动而终端一声不响，排查会绕很久（实测就绕了一次）。
         self._log_unread = False
-        #: 方案行那三个按钮，按文案索引，用来按选中项启停。
-        self._preset_buttons: dict[str, QPushButton] = {}
+        #: `{角色: 该角色当前方案的内容}`，与 `_preset_saved` 一起构成第二、三份
+        #: 「文档」。保存/撤销/未保存计数都必须**跨这三份**算——一份配置如今分散在
+        #: 用户设置与两份方案里，只盯着用户设置会让「改了合成规则却显示已保存」。
+        self._presets: dict[str, dict] = {}
+        self._preset_saved: dict[str, dict] = {}
+        self._preset_names: dict[str, str] = {}
 
         #: 运行状态与工作线程。controller 是界面与自动化之间唯一的共享状态。
         self._controller = RuntimeController()
@@ -114,6 +124,7 @@ class MainWindow(QMainWindow):
         try:
             self._doc = load_document(self._user_path)
             self._saved_snapshot = copy.deepcopy(self._doc.data)
+            self._load_role_presets()
         except ConfigError as exc:
             self._load_error = str(exc)
             logger.error("用户设置载入失败：%s", exc)
@@ -124,7 +135,6 @@ class MainWindow(QMainWindow):
         self.apply_theme(self._theme)
         self._select("basic")
         self._refresh_dirty()
-        self.refresh_presets()
 
         # 底栏每秒刷一次：计时要走，暂停原因也可能在任意一帧被自动化改写
         # （认不出页面、票不够……），只在按钮被点时刷新会让底栏停在旧状态上。
@@ -139,6 +149,123 @@ class MainWindow(QMainWindow):
         self._hotkeys.stopPressed.connect(self.stop_automation)
         self._hotkeys_registered = False
         self._build_tray()
+
+    # ---------- 角色方案 ----------
+
+    def _load_role_presets(self) -> None:
+        """把两个角色各自的「当前方案」读进内存。
+
+        读不出来（文件被删、JSON 坏了）时**退回默认方案并记一条 WARNING**，不抛异常：
+        界面必须打得开，否则配置坏掉的那一刻恰恰把唯一的修复工具锁在了门后。默认方案
+        受保护、不可删不可覆盖，正是为了让这条退路一定存在。
+        """
+        coop = self._doc.data.setdefault("合作模式", {})
+        for role in ROLE_NAMES:
+            entry = coop.setdefault(role, {})
+            name = entry.get("当前方案") or DEFAULT_PRESET_NAME
+            try:
+                data = read_preset(role, name, root=self._preset_root)
+            except ConfigError as exc:
+                logger.warning("%s 的方案「%s」读不出来，退回默认方案：%s", role, name, exc)
+                name = DEFAULT_PRESET_NAME
+                try:
+                    data = read_preset(role, name, root=self._preset_root)
+                except ConfigError as fallback_exc:
+                    logger.error("%s 连默认方案都读不出来：%s", role, fallback_exc)
+                    data = {}
+            self._preset_names[role] = name
+            self._presets[role] = data
+            self._preset_saved[role] = copy.deepcopy(data)
+
+    def _refresh_preset_boxes(self) -> None:
+        page = getattr(self, "_coop_page", None)
+        if page is None:
+            return
+        for role in ROLE_NAMES:
+            page.role_section(role).set_preset_names(
+                list_presets(role, root=self._preset_root), self._preset_names.get(role, "")
+            )
+
+    def switch_preset(self, role: str, name: str) -> bool:
+        """把某个角色切到另一份方案。只改内存，落盘仍要点「保存设置」。"""
+        if self._doc is None or name == self._preset_names.get(role):
+            return False
+        if diff_count(self._presets[role], self._preset_saved[role]):
+            choice = QMessageBox.question(
+                self,
+                "这份方案还有没保存的改动",
+                f"{role}的方案「{self._preset_names[role]}」有没保存的改动，"
+                f"切到「{name}」会丢掉它们。要继续吗？",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                self._refresh_preset_boxes()  # 把下拉框拨回原来那份
+                return False
+        try:
+            data = read_preset(role, name, root=self._preset_root)
+        except ConfigError as exc:
+            QMessageBox.warning(self, "这份方案加载不了", str(exc))
+            self._refresh_preset_boxes()
+            return False
+
+        # 就地换内容而不是换字典对象：控件持有的是同一个引用。
+        self._presets[role].clear()
+        self._presets[role].update(data)
+        self._preset_saved[role] = copy.deepcopy(data)
+        self._preset_names[role] = name
+        self._doc.data["合作模式"].setdefault(role, {})["当前方案"] = name
+        self._coop_page.role_section(role).reload_from_document()
+        self._refresh_preset_boxes()
+        self._refresh_dirty()
+        logger.info("%s 切换到方案「%s」（还需点「保存设置」才生效）", role, name)
+        return True
+
+    def save_preset_as(self, role: str) -> bool:
+        """把某个角色当前这份打法另存为新方案，并立刻切过去。"""
+        if self._doc is None:
+            return False
+        name, ok = QInputDialog.getText(self, f"另存为{role}方案", "方案名")
+        if not ok:
+            return False
+        try:
+            path = write_preset(role, self._presets[role], name, root=self._preset_root)
+        except ConfigError as exc:
+            QMessageBox.warning(self, "这个方案存不进去", str(exc))
+            return False
+        except OSError as exc:
+            QMessageBox.warning(self, "写不进磁盘", str(exc))
+            return False
+
+        self._preset_names[role] = path.stem
+        self._preset_saved[role] = copy.deepcopy(self._presets[role])
+        self._doc.data["合作模式"].setdefault(role, {})["当前方案"] = path.stem
+        self._refresh_preset_boxes()
+        self._refresh_dirty()
+        logger.info("已另存%s方案：%s", role, path)
+        return True
+
+    def delete_preset(self, role: str) -> bool:
+        name = self._preset_names.get(role, "")
+        if not name:
+            return False
+        choice = QMessageBox.question(
+            self,
+            "删除方案",
+            f"确定删掉{role}的方案「{name}」吗？这个动作不可撤销。",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if choice != QMessageBox.Yes:
+            return False
+        try:
+            remove_preset(role, name, root=self._preset_root)
+        except (ConfigError, OSError) as exc:
+            QMessageBox.warning(self, "删不掉", str(exc))
+            return False
+        logger.info("已删除%s方案：%s", role, name)
+        # 删掉的正是当前那份，必须切到一个还在的——留着会让配置指向一个不存在的方案。
+        self._preset_names[role] = ""
+        self.switch_preset(role, DEFAULT_PRESET_NAME)
+        return True
 
     def _build_tray(self) -> None:
         """托盘图标。挂机时窗口占着任务栏没意义，收进托盘更合适。
@@ -249,44 +376,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(path_label)
 
         layout.addStretch(1)
-        layout.addLayout(self._build_preset_row())
 
         self._theme_button = QPushButton()
         self._theme_button.clicked.connect(self._toggle_theme)
         layout.addWidget(self._theme_button)
         return bar
-
-    def _build_preset_row(self) -> QHBoxLayout:
-        """配置方案：整份设置的带名快照，随时换回来。
-
-        放在标题栏、紧挨着配置文件路径，因为它们回答的是同一个问题——「现在用的是
-        哪一份配置」。放进某一页的话，另一页就看不见自己正处在哪个方案里。
-        """
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        row.addWidget(QLabel("方案"))
-
-        self._preset_box = QComboBox()
-        self._preset_box.setMinimumWidth(140)
-        self._preset_box.setToolTip(
-            "整份设置的快照（含技能优先级）。选中后点「加载」才会套用到界面上，"
-            "再点「保存设置」才落盘。"
-        )
-        row.addWidget(self._preset_box)
-
-        for text, slot, tip in (
-            ("加载", self.load_preset, "把选中的方案套到界面上（之后仍需「保存设置」）"),
-            ("另存为", self.save_preset_as, "把界面上当前这份设置存成一个新方案"),
-            ("删除", self.delete_preset, "删掉选中的方案。默认方案删不掉"),
-        ):
-            button = QPushButton(text)
-            button.setToolTip(tip)
-            button.clicked.connect(slot)
-            row.addWidget(button)
-            self._preset_buttons[text] = button
-
-        self._preset_box.currentTextChanged.connect(self._refresh_preset_buttons)
-        return row
 
     def _build_nav(self) -> QWidget:
         nav = QFrame()
@@ -385,9 +479,13 @@ class MainWindow(QMainWindow):
             layout.addLayout(box)
             return page
 
-        self._coop_page = CoopPage(self._doc)
+        self._coop_page = CoopPage(self._doc, self._presets)
         self._coop_page.changed.connect(self._refresh_dirty)
+        self._coop_page.presetRequested.connect(self.switch_preset)
+        self._coop_page.saveAsRequested.connect(self.save_preset_as)
+        self._coop_page.deleteRequested.connect(self.delete_preset)
         layout.addWidget(self._coop_page, stretch=1)
+        self._refresh_preset_boxes()
         return page
 
     def _build_log_page(self) -> QWidget:
@@ -571,7 +669,7 @@ class MainWindow(QMainWindow):
         """
         if self._doc is None:
             return ""
-        if diff_count(self._doc.data, self._saved_snapshot):
+        if self._dirty_count():
             return "有未保存的修改：正在跑的是磁盘上那份"
         return ""
 
@@ -635,7 +733,9 @@ class MainWindow(QMainWindow):
                 bar["undo"].setEnabled(False)
                 bar["dirty"].setText("")
             return
-        count = diff_count(self._doc.data, self._saved_snapshot)
+        # **跨三份文档算**：一份配置如今分散在用户设置与两份角色方案里，只盯着
+        # 用户设置会出现「改了合成规则却显示已保存」，而那正是最要命的一种谎报。
+        count = self._dirty_count()
         text = (
             f"有 {count} 处未保存的修改"
             if count
@@ -645,6 +745,24 @@ class MainWindow(QMainWindow):
             bar["dirty"].setText(text)
             bar["save"].setEnabled(bool(count))
             bar["undo"].setEnabled(bool(count))
+
+    def _dirty_count(self) -> int:
+        """未保存的修改处数，**含两个角色的方案**。"""
+        if self._doc is None:
+            return 0
+        count = diff_count(self._doc.data, self._saved_snapshot)
+        for role in ROLE_NAMES:
+            count += diff_count(
+                self._presets.get(role, {}), self._preset_saved.get(role, {})
+            )
+        return count
+
+    def _dirty_roles(self) -> list[str]:
+        return [
+            role
+            for role in ROLE_NAMES
+            if diff_count(self._presets.get(role, {}), self._preset_saved.get(role, {}))
+        ]
 
     def save(self) -> bool:
         """保存整份文档。返回是否真的写进去了。"""
@@ -667,8 +785,27 @@ class MainWindow(QMainWindow):
                 self.reload_from_disk()
                 return False
 
+        # **先存方案再存用户设置。** 用户设置里那个「当前方案」名指向方案文件，
+        # 反过来的顺序会短暂出现「配置指着一份还没写出来的方案」——中途崩溃就留下
+        # 一个起不来的配置。先写被指的一方，任何时刻的磁盘状态都是自洽的。
+        for role in self._dirty_roles():
+            try:
+                write_preset(
+                    role,
+                    self._presets[role],
+                    self._preset_names[role],
+                    root=self._preset_root,
+                )
+            except ConfigError as exc:
+                QMessageBox.warning(self, f"{role}的方案存不进去", str(exc))
+                return False
+            except OSError as exc:
+                QMessageBox.warning(self, "写不进磁盘", str(exc))
+                return False
+            self._preset_saved[role] = copy.deepcopy(self._presets[role])
+
         try:
-            save_document(self._doc)
+            save_document(self._doc, preset_root=self._preset_root)
         except ConfigError as exc:
             # 试解析没过：原文件一点没动。中文原文直接显示，它用的就是使用者在
             # 配置文件里看到的那些名字。
@@ -684,11 +821,15 @@ class MainWindow(QMainWindow):
         return True
 
     def undo(self) -> None:
-        """回到上次保存的状态。只动内存，不碰磁盘。"""
+        """回到上次保存的状态。只动内存，不碰磁盘。**三份一起撤。**"""
         if self._doc is None:
             return
         self._doc.data.clear()
         self._doc.data.update(copy.deepcopy(self._saved_snapshot))
+        for role in ROLE_NAMES:
+            preset = self._presets.setdefault(role, {})
+            preset.clear()
+            preset.update(copy.deepcopy(self._preset_saved.get(role, {})))
         self._reload_pages()
         self._refresh_dirty()
 
@@ -703,106 +844,11 @@ class MainWindow(QMainWindow):
         self._doc.data.update(fresh.data)
         self._doc.digest = fresh.digest
         self._saved_snapshot = copy.deepcopy(fresh.data)
+        # 用户设置里那个「当前方案」可能也被改过，方案内容要跟着重读。
+        self._load_role_presets()
         self._reload_pages()
+        self._refresh_preset_boxes()
         self._refresh_dirty()
-
-    # ---------- 配置方案 ----------
-
-    def refresh_presets(self, *, select: str | None = None) -> None:
-        """重扫方案目录并刷新下拉框。`select` 指定刷新后选中谁。"""
-        ensure_default_preset()
-        current = select or self._preset_box.currentText()
-        names = list_presets()
-        self._preset_box.blockSignals(True)
-        self._preset_box.clear()
-        self._preset_box.addItems(names)
-        if current in names:
-            self._preset_box.setCurrentText(current)
-        self._preset_box.blockSignals(False)
-        self._refresh_preset_buttons()
-
-    def _refresh_preset_buttons(self, *_args) -> None:
-        name = self._preset_box.currentText()
-        has = bool(name)
-        self._preset_buttons["加载"].setEnabled(has)
-        self._preset_buttons["另存为"].setEnabled(self._doc is not None)
-        # 默认方案删不掉。**把按钮置灰而不是点了再报错**：一个点下去只会挨骂的
-        # 按钮，每次都要人试一遍才想起来。
-        self._preset_buttons["删除"].setEnabled(has and not is_protected(name))
-
-    def load_preset(self) -> bool:
-        """把选中的方案套到界面上。**只改内存**，落盘仍要点「保存设置」。
-
-        走的是和「撤销修改」同一条路（换掉 `doc.data` 再 `_reload_pages`），因此
-        套错了方案可以直接「撤销修改」退回去——这条正是不让它直接落盘换来的。
-        """
-        if self._doc is None:
-            return False
-        name = self._preset_box.currentText()
-        if not name:
-            return False
-        try:
-            data = read_preset(name)
-        except ConfigError as exc:
-            QMessageBox.warning(self, "这个方案加载不了", str(exc))
-            return False
-
-        if diff_count(self._doc.data, self._saved_snapshot):
-            choice = QMessageBox.question(
-                self,
-                "还有没保存的修改",
-                f"界面上有没保存的修改，加载「{name}」会覆盖掉它们。要继续吗？",
-                QMessageBox.Yes | QMessageBox.No,
-            )
-            if choice != QMessageBox.Yes:
-                return False
-
-        self._doc.data.clear()
-        self._doc.data.update(copy.deepcopy(data))
-        self._reload_pages()
-        self._refresh_dirty()
-        logger.info("已加载配置方案：%s（还需点「保存设置」才生效）", name)
-        return True
-
-    def save_preset_as(self) -> bool:
-        """把界面上当前这份设置存成一个新方案。"""
-        if self._doc is None:
-            return False
-        name, ok = QInputDialog.getText(self, "另存为方案", "方案名")
-        if not ok:
-            return False
-        try:
-            path = write_preset(self._doc.data, name)
-        except ConfigError as exc:
-            QMessageBox.warning(self, "这个方案存不进去", str(exc))
-            return False
-        except OSError as exc:
-            QMessageBox.warning(self, "写不进磁盘", str(exc))
-            return False
-        logger.info("已另存配置方案：%s", path)
-        self.refresh_presets(select=path.stem)
-        return True
-
-    def delete_preset(self) -> bool:
-        name = self._preset_box.currentText()
-        if not name:
-            return False
-        choice = QMessageBox.question(
-            self,
-            "删除方案",
-            f"确定删掉方案「{name}」吗？这个动作不可撤销。",
-            QMessageBox.Yes | QMessageBox.No,
-        )
-        if choice != QMessageBox.Yes:
-            return False
-        try:
-            remove_preset(name)
-        except (ConfigError, OSError) as exc:
-            QMessageBox.warning(self, "删不掉", str(exc))
-            return False
-        logger.info("已删除配置方案：%s", name)
-        self.refresh_presets()
-        return True
 
     def _reload_pages(self) -> None:
         for attr in ("_basic_page", "_coop_page"):

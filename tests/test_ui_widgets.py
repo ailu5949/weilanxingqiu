@@ -32,6 +32,21 @@ def _app() -> "QApplication":
     return QApplication.instance() or QApplication([])
 
 
+def _role_presets() -> dict[str, dict]:
+    """两个角色的出厂方案内容。打法（技能优先级/合成规则/难度层）住在这里，
+    用户设置里只记一个方案名。"""
+    import json
+
+    from wechat_helper.config import DEFAULT_PRESET_ROOT
+
+    return {
+        role: json.loads(
+            (DEFAULT_PRESET_ROOT / role / "默认方案.json").read_text(encoding="utf-8")
+        )
+        for role in ("队长", "队员")
+    }
+
+
 def _temp_user_config() -> Path:
     """把真实配置复制一份到临时目录再改。
 
@@ -146,7 +161,7 @@ class RoleSwitchesSitWhereTheConfigPutsThemTests(unittest.TestCase):
         self._doc = load_document(_temp_user_config())
         self._doc.data["合作模式"]["当队长"] = True
         self._doc.data["合作模式"]["当队员"] = False
-        self._page = CoopPage(self._doc)
+        self._page = CoopPage(self._doc, _role_presets())
         self._page.reload_from_document()
 
     def tearDown(self) -> None:
@@ -217,7 +232,7 @@ class DifficultyLayersArePlacedSensiblyTests(unittest.TestCase):
 
         _app()
         self._doc = load_document(_temp_user_config())
-        self._page = CoopPage(self._doc)
+        self._page = CoopPage(self._doc, _role_presets())
 
     def tearDown(self) -> None:
         self._page.deleteLater()
@@ -248,13 +263,17 @@ class DifficultyLayersArePlacedSensiblyTests(unittest.TestCase):
             "难度层按钮还在「英雄合成规则」子页签里",
         )
 
-    def test_ticking_a_layer_still_writes_the_config(self):
-        """挪了位置不能把功能挪丢。"""
-        section = self._page.role_section("队员")
+    def test_ticking_a_layer_still_writes_the_preset(self):
+        """挪了位置不能把功能挪丢。难度层如今写在队员那份**方案**里。"""
+        from wechat_helper.ui.page_coop import CoopPage
 
-        section.toggle_layer("彩虹1层")
+        presets = _role_presets()
+        page = CoopPage(self._doc, presets)
+        self.addCleanup(page.deleteLater)
 
-        self.assertIn("彩虹1层", self._doc.data["合作模式"]["队员"]["难度层数"])
+        page.role_section("队员").toggle_layer("彩虹1层")
+
+        self.assertIn("彩虹1层", presets["队员"]["难度层数"])
 
 
 class NoRawSpinBoxInTheUiTests(unittest.TestCase):

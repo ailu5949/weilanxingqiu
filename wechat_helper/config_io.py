@@ -82,21 +82,34 @@ def load_document(path: str | Path) -> UserDocument:
     return UserDocument(data=data, path=config_path, digest=_digest_of(raw))
 
 
-def save_document(doc: UserDocument, *, runtime_path: str | Path | None = None) -> None:
+def save_document(
+    doc: UserDocument,
+    *,
+    runtime_path: str | Path | None = None,
+    preset_root: str | Path | None = None,
+) -> None:
     """把 `doc.data` 写回磁盘：先写 .tmp → 试解析 → 通过才 ``os.replace``。
 
     试解析不通过时抛出 :class:`ConfigError`（中文原文可直接显示），**原文件一点
     没动**，`.tmp` 也已清理。这个顺序不能调整：先覆盖再校验的话，发现问题时正确
     的版本已经没了，而使用者手上并没有别的副本。
+
+    **`preset_root` 必须跟着 `doc` 走。** 用户设置里那个「当前方案」是靠方案根目录
+    解析出来的；不传的话试解析永远盯着仓库里那份 `config/方案/`，于是在别处的配置
+    副本上（测试、临时目录）保存必然报「方案不存在」——而使用者明明刚刚才另存过
+    那份方案。这个坑是写冒烟脚本时踩出来的。
     """
     tmp_path = doc.path.with_name(doc.path.name + ".tmp")
     payload = json.dumps(doc.data, ensure_ascii=False, indent=2) + "\n"
     tmp_path.write_text(payload, encoding="utf-8")
+    kwargs: dict = {"user_path": tmp_path}
+    if preset_root is not None:
+        kwargs["preset_root"] = preset_root
     try:
         if runtime_path is not None:
-            load_runtime_config(runtime_path, user_path=tmp_path)
+            load_runtime_config(runtime_path, **kwargs)
         else:
-            load_runtime_config(user_path=tmp_path)
+            load_runtime_config(**kwargs)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise

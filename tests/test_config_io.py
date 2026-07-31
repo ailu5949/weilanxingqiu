@@ -60,12 +60,8 @@ class ConfigIoTests(unittest.TestCase):
         written = self._written()
         self.assertEqual(written["说明"], self.original["说明"])
         self.assertEqual(written["合作模式"]["说明"], self.original["合作模式"]["说明"])
-        for role in ("队长", "队员"):
-            self.assertEqual(
-                written["合作模式"][role]["英雄合成规则"]["说明"],
-                self.original["合作模式"][role]["英雄合成规则"]["说明"],
-                f"{role} 的合成规则说明被改动了",
-            )
+        # 角色的打法（含合成规则那段说明）已搬进 `config/方案/{角色}/`，
+        # 本模块只管用户设置这一份；方案的读写与说明保留由 `config_presets` 负责。
 
     def test_round_trip_changes_nothing_at_all(self):
         """不改任何值时写出去的内容与原文完全相等——多写或少写一个键都算破坏。"""
@@ -123,17 +119,19 @@ class ConfigIoTests(unittest.TestCase):
 
         self.assertIn("每天最多局数", str(caught.exception))
 
-    def test_save_rejects_a_hero_rule_missing_one_of_its_four_fields(self):
-        """界面若只写一半设置项，必须在保存时就被拦下而不是留到下次启动才发作。"""
+    def test_save_rejects_a_role_pointing_at_a_missing_preset(self):
+        """界面若把「当前方案」改成一个不存在的名字，必须保存时就被拦下。
+
+        逐英雄合成规则那类校验现在发生在方案文件那一侧（见
+        `tests/test_config_presets.py`）；这里守的是用户设置这一份里唯一的角色字段。
+        """
         doc = config_io.load_document(self.user_path)
-        rules = doc.data["合作模式"]["队长"]["英雄合成规则"]["英雄"]
-        hero = next(iter(rules))
-        del rules[hero]["最少保留"]
+        doc.data["合作模式"]["队长"]["当前方案"] = "根本没存过这份"
 
         with self.assertRaises(ConfigError) as caught:
             self._save(doc)
 
-        self.assertIn("最少保留", str(caught.exception))
+        self.assertIn("根本没存过这份", str(caught.exception))
         self.assertEqual(self._written(), self.original)
 
     def test_diff_count_counts_one_changed_number_as_one(self):

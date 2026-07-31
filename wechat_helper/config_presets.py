@@ -1,39 +1,41 @@
 # -*- coding: utf-8 -*-
-"""配置方案：把整份用户设置存成一份带名字的快照，随时换回来。
+"""打法方案：每个角色一套，存在 `config/方案/{角色}/{名字}.json`。
 
-**方案就是 `config/用户设置.json` 的整份副本**，存在 `config/方案/{名字}.json`。
-「加载方案」把副本的内容灌回内存文档，使用者再点「保存设置」落盘——和手工改设置
-走的是同一条路，因此也同样可以「撤销修改」。
+**方案是按角色分的，不是全局一份。** 队长跑队长的方案，队员跑队员的方案，两边
+可以各自切换——队长用「第12层冲榜」的同时队员用「稳健蹭车」，互不影响。这是因为
+两个角色的定位本就不同（队长偏辅助、队员偏输出），共用一套打法没有意义。
 
-**为什么不让运行中的循环直接去读方案文件。** `loop_assembly.build_capture_step()`
-调的是不带参数的 `load_runtime_config()`，控制台入口与界面共用这一条装配路径。
-让它去读某个「当前选中的方案」意味着要在装配层和控制台入口各开一个口子，而收益
-只是省掉一次「保存设置」。保持「运行时只有一份配置」这条，排障时才说得清程序到底
-读了什么。
+一份方案装的是**这个角色怎么打**：技能强化顺序、英雄合成规则（场上英雄数下限、
+僵局合成顺序、逐英雄的最高星级／最少保留／总星级上限／棋盘未满不合成），队员另有
+难度层数。`config/用户设置.json` 的角色小节里只记一个「当前方案」名。
 
-**为什么方案是完整快照而不是差量。** 差量要回答「基准是谁」，而基准本身会变；
-更要命的是新增配置项时旧方案里没有那一项，加载后是取默认值还是保留当前值，两种
-都能讲通——那种说不清的行为出现在「我明明存过」的场景里最伤人。
+**不进方案的两类：**
 
-技能优先级也在方案里：它已经搬进 `用户设置.json` 的各角色小节，不再是另一个 TXT。
-这正是当初非搬不可的理由之一——存的是路径的话，两个方案指着同一个文件，快照就是
-不全的，而且不全得毫无征兆。
+- **不分角色的运行偏好**（演练模式、每天最多局数、点击后等待……）留在用户设置里。
+  它们与「这一局怎么打」无关，塞进方案只会让每个方案都带一份副本；
+- **游戏事实**（有哪些英雄、每个英雄有哪些技能、有哪些难度层）属于公共库
+  `game_catalog`，见那里的说明。方案里存的是**选择**，不是名单。
+
+**存之前用真正的解析器试解析。** 权威是 `config.parse_role_preset`，与启动时读方案
+走的是同一个函数。界面自己写一套规则，必然出现「界面放行但程序起不来」的分歧日。
 """
 from __future__ import annotations
 
 from pathlib import Path
 import json
+import os
 import re
 
-from wechat_helper.config import ConfigError, DEFAULT_USER_CONFIG_PATH
-from wechat_helper.config_io import UserDocument, load_document, save_document
-
-#: 方案存放目录。与用户设置同在 `config/` 下——它们是同一类东西。
-DEFAULT_PRESET_DIR = DEFAULT_USER_CONFIG_PATH.parent / "方案"
+from wechat_helper.config import (
+    DEFAULT_PRESET_ROOT,
+    ROLE_NAMES,
+    ConfigError,
+    parse_role_preset,
+)
 
 #: 出厂方案的名字。**不可删除、不可覆盖**，用来重置或当作新方案的起点。
 #:
-#: 保护它是因为它是唯一一份「一定回得去」的配置。方案的用途本来就包含「改坏了退回
+#: 保护它是因为它是唯一一份「一定回得去」的方案。方案的用途本来就包含「改坏了退回
 #: 去」，而一个能被自己覆盖掉的兜底等于没有兜底。想改它就另存一个新名字。
 DEFAULT_PRESET_NAME = "默认方案"
 
@@ -49,6 +51,16 @@ _RESERVED_NAMES = frozenset(
 
 #: 名字长度上限。够长到能写清用途（「第12层冲榜」），短到能显示在下拉框里。
 MAX_NAME_LENGTH = 40
+
+
+def validate_role(role: str) -> str:
+    """角色名必须是 `队长`／`队员` 之一。
+
+    单独校验是因为它也要拼进路径：放行任意字符串等于允许在方案目录下凭空造目录。
+    """
+    if role not in ROLE_NAMES:
+        raise ConfigError(f"角色只能是 {'、'.join(ROLE_NAMES)}，收到：{role!r}")
+    return role
 
 
 def validate_preset_name(name: str) -> str:
@@ -75,17 +87,24 @@ def validate_preset_name(name: str) -> str:
     return trimmed
 
 
-def preset_path(name: str, *, root: str | Path = DEFAULT_PRESET_DIR) -> Path:
-    """某个方案的文件路径。名字先过一遍校验。"""
-    return Path(root) / f"{validate_preset_name(name)}.json"
+def preset_dir(role: str, *, root: str | Path = DEFAULT_PRESET_ROOT) -> Path:
+    """某个角色的方案目录。"""
+    return Path(root) / validate_role(role)
 
 
-def list_presets(*, root: str | Path = DEFAULT_PRESET_DIR) -> tuple[str, ...]:
-    """全部方案名。**默认方案恒排第一**，其余按名称排序。
+def preset_path(
+    role: str, name: str, *, root: str | Path = DEFAULT_PRESET_ROOT
+) -> Path:
+    """某个角色的某份方案的文件路径。角色与名字都先过一遍校验。"""
+    return preset_dir(role, root=root) / f"{validate_preset_name(name)}.json"
+
+
+def list_presets(role: str, *, root: str | Path = DEFAULT_PRESET_ROOT) -> tuple[str, ...]:
+    """某个角色的全部方案名。**默认方案恒排第一**，其余按名称排序。
 
     目录不存在时返回空元组，不报错也不建目录——列方案是个只读动作，不该有副作用。
     """
-    directory = Path(root)
+    directory = preset_dir(role, root=root)
     if not directory.is_dir():
         return ()
     names = sorted(path.stem for path in directory.glob("*.json") if path.is_file())
@@ -96,82 +115,71 @@ def list_presets(*, root: str | Path = DEFAULT_PRESET_DIR) -> tuple[str, ...]:
 
 
 def is_protected(name: str) -> bool:
-    """这个方案能不能删/能不能覆盖。"""
-    return name.strip() == DEFAULT_PRESET_NAME
+    """这份方案能不能删/能不能覆盖。"""
+    return isinstance(name, str) and name.strip() == DEFAULT_PRESET_NAME
 
 
 def save_preset(
+    role: str,
     data: dict,
     name: str,
     *,
-    root: str | Path = DEFAULT_PRESET_DIR,
-    runtime_path: str | Path | None = None,
+    root: str | Path = DEFAULT_PRESET_ROOT,
 ) -> Path:
-    """把一份配置内容另存为方案，返回落盘路径。
+    """把一份打法内容另存为该角色的方案，返回落盘路径。
 
-    **存之前照样用真正的解析器试解析一遍**（复用 :func:`config_io.save_document`）。
-    存一份自己都载不回来的方案毫无意义，而那种坏方案要等到「加载 → 保存 → 启动」
-    三步之后才发作，那时人早已想不起是哪一步存坏的。
+    先写 `.tmp` → 用 `config.parse_role_preset` 试解析 → 通过才 `os.replace`。
+    这个顺序不能调整：先覆盖再校验的话，发现问题时正确的版本已经没了。
+
+    存一份自己都载不回来的方案毫无意义，而那种坏方案要等到「切过去 → 启动」之后
+    才发作，那时人早已想不起是哪一步存坏的。
     """
-    target = preset_path(name, root=root)
+    validate_role(role)
     if is_protected(name):
         raise ConfigError(
             f"「{DEFAULT_PRESET_NAME}」不能被覆盖——它是改坏之后唯一一定回得去的那份。"
             "想保存当前设置请换个名字"
         )
+    target = preset_path(role, name, root=root)
     target.parent.mkdir(parents=True, exist_ok=True)
-    save_document(
-        UserDocument(data=data, path=target), runtime_path=runtime_path
-    )
+
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    tmp_path = target.with_name(target.name + ".tmp")
+    tmp_path.write_text(payload, encoding="utf-8")
+    try:
+        parse_role_preset(data, role, source=f"方案「{validate_preset_name(name)}」")
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.replace(tmp_path, target)
     return target
 
 
-def load_preset(name: str, *, root: str | Path = DEFAULT_PRESET_DIR) -> dict:
-    """读出某个方案的内容。文件不在或不是合法 JSON 时抛 :class:`ConfigError`。"""
-    path = preset_path(name, root=root)
+def load_preset(
+    role: str, name: str, *, root: str | Path = DEFAULT_PRESET_ROOT
+) -> dict:
+    """读出某份方案的内容。文件不在或不是合法 JSON 时抛 :class:`ConfigError`。"""
+    path = preset_path(role, name, root=root)
     if not path.is_file():
-        raise ConfigError(f"方案不存在：{name}")
+        raise ConfigError(f"{role} 没有名为「{name}」的方案：{path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"方案读不出来：{name}，原因：{exc}") from exc
+        raise ConfigError(f"{role} 的方案「{name}」读不出来，原因：{exc}") from exc
     if not isinstance(data, dict):
-        raise ConfigError(f"方案的根节点必须是 JSON 对象：{name}")
+        raise ConfigError(f"{role} 的方案「{name}」根节点必须是 JSON 对象")
     return data
 
 
-def delete_preset(name: str, *, root: str | Path = DEFAULT_PRESET_DIR) -> None:
-    """删掉一个方案。默认方案不许删。"""
+def delete_preset(
+    role: str, name: str, *, root: str | Path = DEFAULT_PRESET_ROOT
+) -> None:
+    """删掉某个角色的一份方案。默认方案不许删。"""
     if is_protected(name):
         raise ConfigError(
             f"「{DEFAULT_PRESET_NAME}」不能删除——它是改坏之后唯一一定回得去的那份"
         )
-    path = preset_path(name, root=root)
+    path = preset_path(role, name, root=root)
     if not path.is_file():
-        raise ConfigError(f"方案不存在：{name}")
+        raise ConfigError(f"{role} 没有名为「{name}」的方案：{path}")
     path.unlink()
-
-
-def ensure_default_preset(
-    *,
-    root: str | Path = DEFAULT_PRESET_DIR,
-    source: str | Path = DEFAULT_USER_CONFIG_PATH,
-) -> Path | None:
-    """默认方案不在时，用当前用户设置补一份出来，返回它的路径。
-
-    已存在则原样不动并返回它的路径；源文件读不出来时返回 `None` 而不报错——补兜底
-    是件锦上添花的事，不该因为它失败而让界面打不开。
-    """
-    target = Path(root) / f"{DEFAULT_PRESET_NAME}.json"
-    if target.is_file():
-        return target
-    try:
-        document = load_document(source)
-    except ConfigError:
-        return None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(document.data, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    return target

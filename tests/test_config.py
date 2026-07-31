@@ -106,29 +106,54 @@ class _UserPayloadProxy(dict):
 _VALID_USER_PAYLOAD = _UserPayloadProxy(_valid_user_payload())
 
 
-def _load_payload(payload: dict, user_payload: dict | None = None):
-    """把两份配置写到临时文件再走正常加载路径，确保校验逻辑真的被执行到。
+def _valid_preset(role: str) -> dict:
+    """真实的出厂方案副本。理由同上：拿真文件当基准，不另抄一份。"""
+    import json
 
-    配置拆成了「系统参数」与「用户设置」两份，因此这里也要写两份；只关心其中
-    一份的用例把另一份留空即可，它会用真实文件的内容。
+    from wechat_helper.config import DEFAULT_PRESET_ROOT
+
+    return json.loads(
+        (DEFAULT_PRESET_ROOT / role / "默认方案.json").read_text(encoding="utf-8")
+    )
+
+
+def _load_payload(
+    payload: dict,
+    user_payload: dict | None = None,
+    presets: dict[str, dict] | None = None,
+):
+    """把三份配置写到临时目录再走正常加载路径，确保校验逻辑真的被执行到。
+
+    配置分三层：「系统参数」`runtime.json`、「用户设置」`用户设置.json`、以及每个
+    角色的打法方案 `方案/{角色}/{名字}.json`。只关心其中一层的用例把另外两层留空
+    即可，它们会用真实文件的内容。
+
+    `presets` 传 `{"队长": {...}}` 即可只改队长那份，队员仍用出厂方案。
     """
     import json
     import tempfile
     from pathlib import Path
+
+    from wechat_helper.config import ROLE_NAMES
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         root = Path(tmp_dir)
         path = root / "runtime.json"
         user_path = root / "用户设置.json"
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        user_path.write_text(
-            json.dumps(
-                user_payload if user_payload is not None else _valid_user_payload(),
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        return load_runtime_config(path, user_path=user_path)
+        user = user_payload if user_payload is not None else _valid_user_payload()
+        user_path.write_text(json.dumps(user, ensure_ascii=False), encoding="utf-8")
+
+        preset_root = root / "方案"
+        for role in ROLE_NAMES:
+            content = (presets or {}).get(role) or _valid_preset(role)
+            # 固定写成「默认方案」，**不跟着用户设置里那个「当前方案」走**——
+            # 跟着走会让「方案不存在」那类用例永远测不到（helper 顺手把文件造出来了）。
+            target = preset_root / role / "默认方案.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+
+        return load_runtime_config(path, user_path=user_path, preset_root=preset_root)
 
 
 class RuntimeConfigJsonTests(unittest.TestCase):
@@ -463,17 +488,17 @@ class MergeRulesConfigTests(unittest.TestCase):
     """
 
     def _rules(self, **overrides):
-        """改队长那一套合成规则并加载。
+        """改队长那份**方案**里的合成规则并加载。
 
-        合成规则已按角色拆开（队长偏辅助、队员偏输出），不再是顶层键。
+        合成规则先按角色拆开（队长偏辅助、队员偏输出），后来又随角色的打法一起
+        搬进 `config/方案/{角色}/{名字}.json`——用户设置里如今只记一个方案名。
         本组用例只验证解析与校验本身，改哪个角色都一样，取队长。
         """
-        import copy
-
-        user = copy.deepcopy(_VALID_USER_PAYLOAD)
-        section = user["合作模式"]["队长"]["英雄合成规则"]
-        section.update(overrides)
-        return _load_payload(_VALID_RUNTIME_PAYLOAD.copy(), user).merge_rules
+        preset = _valid_preset("队长")
+        preset["英雄合成规则"].update(overrides)
+        return _load_payload(
+            _VALID_RUNTIME_PAYLOAD.copy(), presets={"队长": preset}
+        ).merge_rules
 
     @staticmethod
     def _hero(**overrides):
@@ -498,7 +523,10 @@ class MergeRulesConfigTests(unittest.TestCase):
         self.assertTrue(data["合作模式"]["说明"], msg="合作模式这一节本身也要有说明")
         for role in ("队长", "队员"):
             with self.subTest(角色=role):
-                self.assertTrue(data["合作模式"][role]["英雄合成规则"]["说明"])
+                # 合成规则随打法搬进了方案文件，说明块也要跟着搬。
+                preset = _valid_preset(role)
+                self.assertTrue(preset["说明"], msg="方案本身要有说明")
+                self.assertTrue(preset["英雄合成规则"]["说明"])
 
     def test_reads_every_field_of_a_hero(self):
         rules = self._rules(

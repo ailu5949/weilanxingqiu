@@ -20,8 +20,10 @@ import unittest
 from pathlib import Path
 
 from wechat_helper.config import (
+    DEFAULT_PRESET_ROOT,
     DEFAULT_RUNTIME_CONFIG_PATH,
     DEFAULT_USER_CONFIG_PATH,
+    ROLE_NAMES,
     ConfigError,
     load_runtime_config,
 )
@@ -33,10 +35,17 @@ def _valid_user_payload() -> dict:
     return json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
 
 
-def _load_user(user: dict):
-    """只改用户设置、系统参数照旧地加载一次配置。"""
+def _valid_preset(role: str) -> dict:
+    """真实出厂方案的副本。角色的打法住在 `config/方案/{角色}/{名字}.json`。"""
+    return json.loads(
+        (DEFAULT_PRESET_ROOT / role / "默认方案.json").read_text(encoding="utf-8")
+    )
+
+
+def _load_user(user: dict, presets: dict[str, dict] | None = None):
+    """只改用户设置（可选连方案一起改）、系统参数照旧地加载一次配置。"""
     system = json.loads(DEFAULT_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
-    return _load(system, user)
+    return _load(system, user, presets)
 
 
 def _payloads():
@@ -45,7 +54,7 @@ def _payloads():
     return system, user
 
 
-def _load(system: dict, user: dict):
+def _load(system: dict, user: dict, presets: dict[str, dict] | None = None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "runtime.json").write_text(
@@ -54,7 +63,20 @@ def _load(system: dict, user: dict):
         (root / "用户设置.json").write_text(
             json.dumps(user, ensure_ascii=False), encoding="utf-8"
         )
-        return load_runtime_config(root / "runtime.json", user_path=root / "用户设置.json")
+        preset_root = root / "方案"
+        for role in ROLE_NAMES:
+            content = (presets or {}).get(role) or _valid_preset(role)
+            # 固定写成「默认方案」，**不跟着用户设置里那个「当前方案」走**。
+            # 跟着走的话，把「当前方案」改成一个不存在的名字时这里会顺手把文件造出来，
+            # 于是「方案不存在」这条用例永远测不到——写这个 helper 时就踩过一次。
+            target = preset_root / role / "默认方案.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+        return load_runtime_config(
+            root / "runtime.json",
+            user_path=root / "用户设置.json",
+            preset_root=preset_root,
+        )
 
 
 class ConfigSplitTests(unittest.TestCase):
@@ -197,15 +219,31 @@ class RoleSettingsTests(unittest.TestCase):
 
         self.assertIn("队员", str(caught.exception))
 
-    def test_a_missing_skill_file_is_refused_at_startup(self):
-        """写错文件名只会在打到强化面板时才发作，那时人早就不在电脑前了。"""
+    def test_a_missing_preset_is_refused_at_startup(self):
+        """方案名写错只会在打到强化面板时才发作，那时人早就不在电脑前了。
+
+        报错要带**完整路径**：方案按角色分目录，只说名字的话，
+        「队长/冲榜.json 有而队员/冲榜.json 没有」这种情况看不出差别。
+        """
         payload = _valid_user_payload()
-        payload["合作模式"]["队员"]["技能优先级文件"] = "技能/不存在的表.txt"
+        payload["合作模式"]["队员"]["当前方案"] = "根本没存过这份"
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)
 
-        self.assertIn("技能优先级文件", str(caught.exception))
+        message = str(caught.exception)
+        self.assertIn("根本没存过这份", message)
+        self.assertIn("队员", message)
+
+    def test_a_preset_name_with_a_path_separator_is_refused(self):
+        """名字直接拼进路径，放行分隔符就能读到方案目录外面去。"""
+        payload = _valid_user_payload()
+        payload["合作模式"]["队长"]["当前方案"] = "../../跑掉"
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("当前方案", str(caught.exception))
 
 
 class DifficultyLayerTests(unittest.TestCase):
@@ -227,47 +265,47 @@ class DifficultyLayerTests(unittest.TestCase):
         self.assertTrue(config.roles["队员"].difficulty_layers)
 
     def test_layers_keep_the_configured_order(self):
-        payload = _valid_user_payload()
-        payload["合作模式"]["队员"]["难度层数"] = ["第12层", "第10层"]
+        preset = _valid_preset("队员")
+        preset["难度层数"] = ["第12层", "第10层"]
 
-        config = _load_user(payload)
+        config = _load_user(_valid_user_payload(), {"队员": preset})
 
         self.assertEqual(config.roles["队员"].difficulty_layers, ("第12层", "第10层"))
 
     def test_rainbow_layers_are_accepted(self):
-        payload = _valid_user_payload()
-        payload["合作模式"]["队员"]["难度层数"] = ["彩虹1层", "彩虹2层"]
+        preset = _valid_preset("队员")
+        preset["难度层数"] = ["彩虹1层", "彩虹2层"]
 
-        config = _load_user(payload)
+        config = _load_user(_valid_user_payload(), {"队员": preset})
 
         self.assertEqual(config.roles["队员"].difficulty_layers, ("彩虹1层", "彩虹2层"))
 
     def test_an_empty_list_is_refused(self):
         """一个都不勾等于筛不出任何队伍，程序会空转到超时。"""
-        payload = _valid_user_payload()
-        payload["合作模式"]["队员"]["难度层数"] = []
+        preset = _valid_preset("队员")
+        preset["难度层数"] = []
 
         with self.assertRaises(ConfigError) as caught:
-            _load_user(payload)
+            _load_user(_valid_user_payload(), {"队员": preset})
 
         self.assertIn("难度层数", str(caught.exception))
 
     def test_a_malformed_layer_is_refused(self):
         """写错了要当场报错——否则只会表现为「一直找不到队伍」，极难查。"""
-        payload = _valid_user_payload()
-        payload["合作模式"]["队员"]["难度层数"] = ["第10层", "十二层"]
+        preset = _valid_preset("队员")
+        preset["难度层数"] = ["第10层", "十二层"]
 
         with self.assertRaises(ConfigError) as caught:
-            _load_user(payload)
+            _load_user(_valid_user_payload(), {"队员": preset})
 
         self.assertIn("十二层", str(caught.exception))
 
     def test_duplicates_are_refused(self):
-        payload = _valid_user_payload()
-        payload["合作模式"]["队员"]["难度层数"] = ["第10层", "第10层"]
+        preset = _valid_preset("队员")
+        preset["难度层数"] = ["第10层", "第10层"]
 
         with self.assertRaises(ConfigError) as caught:
-            _load_user(payload)
+            _load_user(_valid_user_payload(), {"队员": preset})
 
         self.assertIn("第10层", str(caught.exception))
 
