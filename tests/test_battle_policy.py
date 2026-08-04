@@ -700,7 +700,8 @@ class BattlePolicyTests(unittest.TestCase):
         self.assertEqual(choose_battle_action(snapshot), "wait")
 
     def test_upgrades_when_summon_cost_is_higher_and_upgrade_is_affordable(self):
-        snapshot = _snapshot(summon_cost=110, upgrade_cost=100)
+        """费用倒挂时先强化——**但要先满足场上英雄数下限**，见下面那一组。"""
+        snapshot = _snapshot(hero_count=6, occupied_slots=6, summon_cost=110, upgrade_cost=100)
 
         self.assertEqual(choose_battle_action(snapshot), "upgrade")
 
@@ -742,9 +743,16 @@ class BattlePolicyTests(unittest.TestCase):
 
         self.assertEqual(choose_battle_action(snapshot), "upgrade")
 
-    def test_skips_cost_comparison_rule_when_costs_are_unreadable(self):
-        """费用未识别时不能假设谁贵，「召唤更贵则先强化」这条规则只能跳过。"""
-        snapshot = _snapshot(hero_count=4, occupied_slots=4, summon_cost=None, upgrade_cost=None)
+    def test_费用读不出来时照常决策(self):
+        """费用破千会缩写成 `1.0K`，读不出是常态，不能因此卡住。
+
+        原先这里测的是「费用未识别 → 跳过『召唤更贵则先强化』这条规则」。那条规则
+        已经整条去掉了（场上英雄数下限压过它之后，它再也得不出不同的结论），
+        所以现在测的是更基本的一条：费用是 None 也照样能决策。
+        """
+        snapshot = _snapshot(
+            hero_count=4, occupied_slots=4, summon_cost=None, upgrade_cost=None
+        )
 
         self.assertEqual(choose_battle_action(snapshot), "summon")
 
@@ -992,3 +1000,62 @@ class ForcedMergeConfirmerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 英雄数下限压过费用倒挂Tests(unittest.TestCase):
+    """`场上英雄数下限` 优先于「召唤比强化贵就先强化」。
+
+    实机日志里的表现：开局场上只有 2 个英雄，程序却去点强化——因为召唤 90、
+    强化 100 这类倒挂在开局很常见，而那条规则原先排在英雄数之前。使用者要的是
+    **先把场面铺开**：不满下限就一路召唤，哪怕召唤更贵。
+
+    下限取自 `英雄合成规则 → 场上英雄数下限`，**与合成用的是同一个数**。这里
+    原先写死 5，而合成那边读配置——两处各写各的，改了配置只有一半生效，而且
+    日志上看不出来（合成日志印的是配置值，战斗动作用的是写死的 5）。
+    """
+
+    def test_不满下限时召唤_哪怕召唤更贵(self):
+        snapshot = _snapshot(
+            hero_count=2, occupied_slots=2, summon_cost=110, upgrade_cost=100
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_刚好达到下限就恢复费用倒挂优先(self):
+        snapshot = _snapshot(
+            hero_count=5, occupied_slots=5, summon_cost=110, upgrade_cost=100
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "upgrade")
+
+    def test_下限跟着配置走_不是写死的5(self):
+        """把下限调到 7，第 6 个英雄时仍应召唤。"""
+        snapshot = _snapshot(
+            hero_count=6,
+            occupied_slots=6,
+            unlocked_slots=9,
+            summon_cost=110,
+            upgrade_cost=100,
+            min_heroes_on_board=7,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_不满下限但没空格时照样强化(self):
+        """召唤不了就别干等——空格是硬条件，下限只是偏好。"""
+        snapshot = _snapshot(
+            hero_count=3,
+            occupied_slots=7,
+            unlocked_slots=7,
+            summon_cost=110,
+            upgrade_cost=100,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "upgrade")
+
+    def test_不满下限且召唤买不起时照样强化(self):
+        snapshot = _snapshot(
+            hero_count=2, occupied_slots=2, can_afford_summon=False
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "upgrade")

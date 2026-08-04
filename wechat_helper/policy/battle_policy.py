@@ -8,22 +8,27 @@
 `can_afford_summon` / `can_afford_upgrade` 两个标志，比自己做算术更稳，也
 不会因为读不出数字就整局卡死。
 
-费用数值（`summon_cost`/`upgrade_cost`）仍然保留，但**允许为 ``None``**，
-且只服务于「召唤比强化贵时先强化」这一条规则；读不出来时该规则整条跳过，
-绝不猜测谁更贵。
+费用数值（`summon_cost`/`upgrade_cost`）仍然保留、仍然**允许为 ``None``**
+（破千会缩写成 ``1.0K``），但**不再驱动任何决策**，只进日志。原因见下。
 
-决策优先级（对应计划正文「战斗规则」一节，自上而下短路）：
+决策优先级（自上而下短路）：
 
 1. 有可合成组合就合成——合成不花钱且直接提升战力，永远最优先；
-2. 召唤费用高于强化费用、且强化买得起时先强化，避免把钱花在更贵的召唤上
-   （费用未识别时跳过，见上）；
-3. 英雄不足 5 个、有空的已解锁格子且买得起时优先召唤，先把场面铺开；
-4. 强化买得起就强化——英雄够 5 个之后以强化为主；
-5. 强化买不起但召唤买得起（且有空格）时改为召唤，而不是干等着攒钱；
-6. 都买不起就等待。
+2. 场上英雄数不足 `min_heroes_on_board`、有空的已解锁格子且买得起时召唤，
+   **哪怕召唤更贵**——先把场面铺开；
+3. 强化买得起就强化；
+4. 强化买不起但召唤买得起（且有空格）时改为召唤，而不是干等着攒钱；
+5. 都买不起就等待。
 
-第 5 条来自实战反馈：英雄够 5 个后本应以强化为主，但强化费用涨得比召唤快，
+第 4 条来自实战反馈：英雄够数之后本应以强化为主，但强化费用涨得比召唤快，
 只认强化会让程序在「攒够强化费」之前长时间空闲，白白浪费银币产出。
+
+**曾经有第 2.5 条「召唤费用高于强化且强化买得起就先强化」，已删除。** 它原先
+排在英雄数之前，实机表现是开局场上只有 2 个英雄就去点强化——开局召唤 90 /
+强化 100 这类倒挂很常见。使用者拍板让英雄数下限压过它之后，那条规则**再也
+得不出不同的结论**：它只在「本该召唤」时才改判，而「本该召唤」如今只剩英雄数
+不足这一种，且优先级更高；英雄数够了之后本来就是强化优先。留着一个永远不改变
+结果的分支，会让人以为费用还在参与决策。
 """
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
@@ -466,6 +471,16 @@ class BattleSnapshot:
     merge_pair: tuple[int, int] | None = None
     summon_cost: int | None = None
     upgrade_cost: int | None = None
+    #: 场上英雄数下限：不到这个数就一路召唤，不去强化。
+    #:
+    #: 生产装配填的是 `英雄合成规则 → 场上英雄数下限`（出厂三份方案都是 5），
+    #: **与合成读的是同一个数**。这里原先写死 5、合成那边读配置——两处各写各的，
+    #: 把配置改成 6 只有一半生效，而且日志上看不出来（合成日志印的是配置值，
+    #: 战斗动作用的却是写死的 5）。
+    #:
+    #: 默认仍是 5 而不是 `DEFAULT_MIN_HEROES_ON_BOARD`（那是 0）：那个 0 的含义是
+    #: 「合成不设门槛」，照搬过来会让没接装配的调用方**完全失去**铺场阶段。
+    min_heroes_on_board: int = 5
 
     @property
     def merge_available(self) -> bool:
@@ -474,14 +489,25 @@ class BattleSnapshot:
         return self.merge_pair is not None
 
 
-def _summon_costs_more(snapshot: BattleSnapshot) -> bool:
-    """召唤是否确实比强化贵。任一费用未识别时返回 ``False``（不猜）。"""
-    if snapshot.summon_cost is None or snapshot.upgrade_cost is None:
-        return False
-    return snapshot.summon_cost > snapshot.upgrade_cost
-
-
 def choose_battle_action(snapshot: BattleSnapshot) -> str:
+    """这一帧点什么：合成 / 召唤 / 强化 / 干等。
+
+    判定顺序自上而下、命中即止：
+
+    1. 有可合成组合就合成；
+    2. **场上英雄数不足下限就召唤**，哪怕召唤更贵——先把场面铺开；
+    3. 剩下的以强化为主，强化买不起而召唤买得起（且有空格）时改为召唤。
+
+    第 2 条压过费用的**由使用者拍板**。原先「召唤费用高于强化且强化付得起就先
+    强化」排在英雄数之前，实机表现是开局场上只有 2 个英雄就去点强化——开局
+    召唤 90 / 强化 100 这类倒挂很常见。
+
+    **那条费用规则因此不再改变任何决策**：它只在「本该召唤」时才会改判，而现在
+    「本该召唤」只剩英雄数不足这一种，且它优先级更高；英雄数够了之后本来就是
+    强化优先。所以这里把它整条去掉，而不是留一个永远得不出不同结论的分支——
+    留着会让人以为费用还在参与决策。`summon_cost`/`upgrade_cost` 仍然保留并
+    照常记进日志，只是不再驱动这个选择。
+    """
     can_upgrade = snapshot.can_afford_upgrade
     can_summon = (
         snapshot.can_afford_summon
@@ -490,9 +516,7 @@ def choose_battle_action(snapshot: BattleSnapshot) -> str:
 
     if snapshot.merge_available:
         return "merge"
-    if can_upgrade and _summon_costs_more(snapshot):
-        return "upgrade"
-    if snapshot.hero_count < 5 and can_summon:
+    if snapshot.hero_count < snapshot.min_heroes_on_board and can_summon:
         return "summon"
     if can_upgrade:
         return "upgrade"

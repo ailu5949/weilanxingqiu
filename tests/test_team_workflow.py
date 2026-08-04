@@ -280,10 +280,18 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(intent.action, ACTION_SUMMON)
 
     def test_opens_upgrade_panel_when_policy_chooses_upgrade(self):
+        """英雄数**够了下限**之后才轮得到强化。
+
+        原先这条只给了 `summon_cost=110 > upgrade_cost=100`，靠的是那条「召唤更贵
+        就先强化」的规则——它已经删了（场上英雄数下限压过它之后再也得不出不同
+        结论）。现在把英雄数抬到下限之上，测的才是「该强化时真的去开强化面板」。
+        """
         engine, _, _ = _build_engine()
 
         intent = engine.step(
-            "BATTLE", confidence=0.95, battle=_battle(summon_cost=110, upgrade_cost=100)
+            "BATTLE",
+            confidence=0.95,
+            battle=_battle(hero_count=6, occupied_slots=6, unlocked_slots=9),
         )
 
         self.assertIsNotNone(intent)

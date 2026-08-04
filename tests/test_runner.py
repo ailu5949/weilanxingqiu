@@ -142,6 +142,8 @@ def _build_runner(
         min_confidence=0.88,
         cooldown_seconds=0.0,
     )
+    from wechat_helper.policy.battle_policy import MergeRules
+
     return AutomationRunner(
         controller=controller,
         tracker=tracker,
@@ -150,6 +152,10 @@ def _build_runner(
         resource_detector=resource_detector or _FakeDetector(_resources()),
         engine=engine,
         executor=executor,
+        # 与出厂三份方案一致（都是 5）。**不传的话下限会退化成 0**——那是
+        # `MergeRules` 的默认值，含义是「合成不设门槛」，当成召唤下限用就变成
+        # 「不铺场」，开局第一帧就去点强化。生产装配传的是 config.merge_rules。
+        merge_rules=MergeRules(min_heroes_on_board=5),
     )
 
 
@@ -254,7 +260,14 @@ class BattleWiringTests(unittest.TestCase):
         self.assertEqual(report.outcome, ActionOutcome.EXECUTED)
         self.assertEqual(clicks, [(390, 1010)])
 
-    def test_upgrade_panel_is_opened_when_summoning_costs_more(self):
+    def test_召唤更贵也先铺场_直到满足场上英雄数下限(self):
+        """整条链路上验一遍使用者拍板的那条优先级。
+
+        这条用例原名 `test_upgrade_panel_is_opened_when_summoning_costs_more`，
+        断言的是「召唤 110 > 强化 100 就先强化」。实机日志证明那条排在英雄数
+        之前是错的：开局场上只有 2 个英雄就去点强化，而开局费用倒挂很常见。
+        规则已删，这里改成断言新行为——场上 3 个、下限 5，就该召唤。
+        """
         controller = _running_controller()
         clicks: list = []
         runner = _build_runner(
@@ -267,8 +280,8 @@ class BattleWiringTests(unittest.TestCase):
 
         report = runner.tick(_frame(), timestamp_ms=1000.0)
 
-        self.assertEqual(report.intent.action, "强化按钮")
-        self.assertEqual(clicks, [(200, 1010)])
+        self.assertEqual(report.intent.action, "召唤按钮")
+        self.assertEqual(clicks, [(390, 1010)])
 
     def test_full_board_stops_summoning(self):
         """已解锁格子全被占满时不能再召唤，应转为强化。"""

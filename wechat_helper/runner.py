@@ -810,6 +810,9 @@ class AutomationRunner:
             can_afford_upgrade=resources.can_afford_upgrade,
             summon_cost=resources.summon_cost,
             upgrade_cost=resources.upgrade_cost,
+            # **与合成读的是同一个数**。写死在 policy 里的话，把配置改成 6 只有
+            # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
+            min_heroes_on_board=self._merge_rules.min_heroes_on_board,
         )
 
     def _find_merge_pair(self, frame: Image.Image, board) -> tuple[int, int] | None:
