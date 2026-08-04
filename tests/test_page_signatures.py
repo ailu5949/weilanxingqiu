@@ -550,3 +550,62 @@ class ContinuousStateConfirmerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 首页不能被判成主城Tests(unittest.TestCase):
+    """`MAIN_CITY` 的三个锚点必须**全部**命中。
+
+    实机撞出来的误判：首页与主城**共用同一条底栏**（商城/英雄/国王/…），而
+    `MAIN_CITY` 三个锚点里只有「合作模式入口」有区分度。`min_anchor_hits` 是 2 时，
+    底栏那两个就够了；再按平均分比，MAIN_CITY（0.982）压过 HOME（0.937）。
+
+    一直没被发现是因为参考截图 `windows图10` 自己的三个 HOME 锚点是满分，靠命中数
+    3 > 2 险胜——换一张首页就翻车。
+
+    认错的后果很实在：程序在首页上以为自己在主城，会去点「合作模式入口」，
+    而现在还会去点「矿鼠之家入口」——两个坐标在首页上都是别的东西。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        signatures = load_page_signatures()
+        cls.classifier = AnchorPageClassifier(
+            signatures, build_anchor_matcher(signatures)
+        )
+        cls.signatures = signatures
+
+    def _state(self, path: str) -> str:
+        with Image.open(path) as image:
+            return self.classifier.classify(image.convert("RGB")).state
+
+    def test_主城要求三个锚点全中(self):
+        """两个就够的话，任何带同款底栏的页面都能冒充主城。"""
+        signature = self.signatures["MAIN_CITY"]
+
+        self.assertEqual(signature.min_anchor_hits, len(signature.anchors))
+
+    def test_带邀请挂件的首页不是主城(self):
+        state = self._state(
+            "用户游戏截图/接受组队邀请/01非战斗页面，右侧中部都有可能弹出合作邀请.png"
+        )
+
+        self.assertNotEqual(state, "MAIN_CITY")
+
+    def test_战斗邀请弹框盖住时也不是主城(self):
+        """弹框压暗底下的页面，而模板匹配对亮度线性变化免疫——底栏照样匹配得上。
+        与矿区那处是同一类：只有「被挡住」这件事骗得过它。"""
+        state = self._state(
+            "用户游戏截图/接受组队邀请/02点击弹出的合作邀请提示，进入被邀请列表.png"
+        )
+
+        self.assertNotEqual(state, "MAIN_CITY")
+
+    def test_真正的主城仍然认得出(self):
+        for path in (
+            "用户游戏截图/Windows图1_主城合作模式入口.png",
+            "用户游戏截图/应用宝启动游戏截图.png",
+            "用户游戏截图/矿鼠之家/矿未采集完.png",
+            "用户游戏截图/矿鼠之家/有矿已经采集完了.png",
+        ):
+            with self.subTest(截图=path):
+                self.assertEqual(self._state(path), "MAIN_CITY")
