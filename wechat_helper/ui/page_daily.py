@@ -1,0 +1,273 @@
+# -*- coding: utf-8 -*-
+"""日常任务页：`config/用户设置.json` 的「日常任务」一节。目前只有「矿鼠之家」。
+
+结构照着配置文件的层级来：页头一个「启用」开关（对应 `日常任务 → 启用`），
+底下按子分类分页签（对应 `日常任务 → 矿鼠之家`）。将来加别的日常就多一个页签，
+不必动页头——这与合作模式页把三个同层开关放在页头是同一条：**界面的层级要和
+配置的层级对得上**，否则「这一项到底管哪一块」永远要靠猜。
+
+与别的页一样**不做任何业务判定**，只把值显示成控件、把改动写回 `doc.data`。
+校验的唯一权威是保存时的试解析（`config_io.save_document`）；这里的 `setRange`
+只是提前反馈，不复述解析器的规则——复述就会有两份规则各自漂移的那天。
+
+## 兑换黄金罗盘那一组为什么是灰的
+
+它属于第二期，**还没实现**。整组置灰并注明原因，是不让人配出一个必然无效的值
+——与难度层「缺字模」那处同一种做法。置灰而不说明理由等于让人以为界面坏了，
+所以旁边那句话是必须的。
+
+置灰走的是**控件自身的 `setEnabled(False)`**，而 QSS 里凡是想标「这个值有问题」
+的规则都不挂在 `:disabled` 上：整块置灰（整节关掉时）会让每一个正常值都套上
+错误色，难度层标签就这么误报过一次。
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from wechat_helper.config_io import UserDocument
+from wechat_helper.ui.spin import Spin
+from wechat_helper.ui.switch import Switch
+
+_SECTION = "日常任务"
+_MINE = "矿鼠之家"
+_LABEL_WIDTH = 150
+_CONTROL_WIDTH = 190
+
+#: 第二期那一组为什么不能用。写成常量是因为测试要核对它确实说了理由。
+_COMPASS_NOTE = (
+    "自动兑换黄金罗盘属于第二期、还没实现，这一组配了也不会生效，所以先灰着。"
+    "另外它花的是钻石：每买一个下一个就涨价，一次买 4 个之后就不划算了。"
+)
+
+
+class DailyPage(QWidget):
+    """日常任务页。`doc.data` 会被就地修改，保存由主窗口发起。"""
+
+    changed = Signal()
+
+    def __init__(self, doc: UserDocument, parent=None) -> None:
+        super().__init__(parent)
+        self._doc = doc
+        #: 载入时不该把控件的 valueChanged 当成使用者的改动，否则一打开界面就
+        #: 显示「有 N 处未保存的修改」。
+        self._loading = False
+        self._build()
+        self.reload_from_document()
+
+    # ---------------------------------------------------------------- 装配
+
+    def _build(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel("日常任务")
+        title.setProperty("role", "group")
+        head.addWidget(title)
+        self._enabled = Switch()
+        self._enabled.toggled.connect(self._on_enabled_toggled)
+        head.addWidget(self._enabled)
+        hint = QLabel("整块启停。它与「合作模式」可以只开一个——只跑采矿是合理用法")
+        hint.setProperty("role", "dim")
+        head.addWidget(hint)
+        head.addStretch(1)
+        outer.addLayout(head)
+
+        self._sub_tabs = QTabWidget()
+        self._sub_tabs.addTab(self._build_mine_tab(), _MINE)
+        outer.addWidget(self._sub_tabs, 1)
+
+    def _build_mine_tab(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(10)
+
+        how = QLabel(
+            "隔一阵去主城看一眼矿鼠之家图标上的气泡：罗盘 = 有空坑要雇佣，"
+            "矿石 = 有采完的矿要收，没气泡 = 什么都不用做。要进去就跟着矿区底部"
+            "那颗按钮走，收完矿坑位空出来按钮自己会变成雇佣，雇完就直接离开。"
+        )
+        how.setProperty("role", "dim")
+        how.setWordWrap(True)
+        box.addWidget(how)
+
+        box.addLayout(self._build_mine_grid())
+        box.addWidget(self._build_compass_group())
+        box.addStretch(1)
+        return page
+
+    def _build_mine_grid(self) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        self._auto_mine = Switch()
+        self._auto_mine.toggled.connect(
+            lambda on: self._set_mine("自动采矿", on)
+        )
+        self._row(grid, 0, "自动采矿", self._auto_mine, "关掉之后这一页其余设置都不生效")
+
+        self._interval = Spin()
+        self._interval.setRange(1, 600)
+        self._interval.setSuffix(" 分钟")
+        self._interval.valueChanged.connect(
+            lambda value: self._set_mine("检查间隔分钟", value)
+        )
+        self._row(
+            grid, 1, "检查间隔", self._interval,
+            "距上次检查超过这么久就去看一眼。矿的计时器实测 1~5 小时，30 分钟绰绰有余",
+        )
+
+        self._every_games = Spin()
+        # 0 是个**有含义**的值（关掉这一路、只看时间），显示成 0 会被当成没填。
+        self._every_games.setRange(0, 99)
+        self._every_games.setSpecialValueText("不按局数")
+        self._every_games.setSuffix(" 局")
+        self._every_games.valueChanged.connect(
+            lambda value: self._set_mine("每打完几局检查一次", value)
+        )
+        self._row(
+            grid, 2, "每打完几局看一次", self._every_games,
+            "与上面那项是「或」的关系，任一到点就去看一眼；填 0 表示只看时间。"
+            "只会在刚回到组队大厅、本局还没发邀请时绕道——中途离开会赔掉一张已扣的挑战票",
+        )
+        return grid
+
+    def _build_compass_group(self) -> QWidget:
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(0, 6, 0, 0)
+        box.setSpacing(6)
+
+        title = QLabel("商店兑换黄金罗盘")
+        title.setProperty("role", "group")
+        box.addWidget(title)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        self._auto_buy = Switch()
+        self._auto_buy.setObjectName("自动兑换黄金罗盘")
+        self._row(grid, 0, "自动兑换", self._auto_buy, "罗盘用完了就去兑换商店买")
+
+        self._buy_quantity = Spin()
+        self._buy_quantity.setObjectName("每天兑换个数")
+        self._buy_quantity.setRange(0, 4)
+        self._buy_quantity.setSpecialValueText("不买")
+        self._buy_quantity.setSuffix(" 个")
+        self._row(
+            grid, 1, "每天兑换个数", self._buy_quantity,
+            "上限 4 不是游戏规则（游戏写的是「今日可购买 95/99」），是买多了不划算",
+        )
+
+        self._gem_floor = Spin()
+        self._gem_floor.setObjectName("钻石保留下限")
+        self._gem_floor.setRange(0, 99999)
+        self._gem_floor.setSuffix(" 钻")
+        self._row(grid, 2, "钻石保留下限", self._gem_floor, "钻石低于这个数就不买")
+        box.addLayout(grid)
+
+        note = QLabel(_COMPASS_NOTE)
+        note.setProperty("role", "dim")
+        note.setWordWrap(True)
+        box.addWidget(note)
+
+        for widget in self.compass_widgets():
+            widget.setEnabled(False)
+        return holder
+
+    def _row(self, grid: QGridLayout, row: int, label: str, control, hint: str) -> None:
+        name = QLabel(label)
+        name.setFixedWidth(_LABEL_WIDTH)
+        grid.addWidget(name, row, 0)
+        control.setFixedWidth(_CONTROL_WIDTH)
+        grid.addWidget(control, row, 1)
+        note = QLabel(hint)
+        note.setProperty("role", "dim")
+        note.setWordWrap(True)
+        grid.addWidget(note, row, 2)
+
+    # ---------------------------------------------------------------- 读写
+
+    def reload_from_document(self) -> None:
+        """把 `doc.data` 的值刷进控件。撤销修改后也走这里。"""
+        section = self._section()
+        mine = self._mine()
+        self._loading = True
+        try:
+            self._enabled.setChecked(bool(section.get("启用", True)))
+            self._auto_mine.setChecked(bool(mine.get("自动采矿", True)))
+            self._interval.setValue(int(mine.get("检查间隔分钟", 30)))
+            self._every_games.setValue(int(mine.get("每打完几局检查一次", 0)))
+            self._auto_buy.setChecked(bool(mine.get("自动兑换黄金罗盘", False)))
+            self._buy_quantity.setValue(int(mine.get("每天兑换个数", 0)))
+            self._gem_floor.setValue(int(mine.get("钻石保留下限", 0)))
+        finally:
+            self._loading = False
+        self._refresh_body_enabled()
+
+    def _section(self) -> dict:
+        return self._doc.data.setdefault(_SECTION, {})
+
+    def _mine(self) -> dict:
+        return self._section().setdefault(_MINE, {})
+
+    def _set_mine(self, key: str, value) -> None:
+        if self._loading:
+            return
+        self._mine()[key] = value
+        self.changed.emit()
+
+    def _on_enabled_toggled(self, on: bool) -> None:
+        self._refresh_body_enabled()
+        if self._loading:
+            return
+        self._section()["启用"] = on
+        self.changed.emit()
+
+    def _refresh_body_enabled(self) -> None:
+        """整节关掉时把子页签置灰，但**开关本身不灰**——否则就再也开不回来了。"""
+        self._sub_tabs.setEnabled(self._enabled.isChecked())
+
+    # ------------------------------------------------------- 供测试与主窗口
+
+    def sub_tabs(self) -> QTabWidget:
+        return self._sub_tabs
+
+    def compass_widgets(self) -> tuple:
+        """第二期那一组的三个控件。整组一起置灰、一起解禁。"""
+        return (self._auto_buy, self._buy_quantity, self._gem_floor)
+
+    def compass_note(self) -> str:
+        return _COMPASS_NOTE
+
+    def every_games_text(self) -> str:
+        return self._every_games.text()
+
+    def check_interval_value(self) -> int:
+        return self._interval.value()
+
+    def set_enabled(self, on: bool) -> None:
+        self._enabled.setChecked(on)
+
+    def set_auto_mine(self, on: bool) -> None:
+        self._auto_mine.setChecked(on)
+
+    def set_check_interval(self, minutes: int) -> None:
+        self._interval.setValue(minutes)
+
+    def set_check_every_games(self, games: int) -> None:
+        self._every_games.setValue(games)

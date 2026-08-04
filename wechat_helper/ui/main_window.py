@@ -61,6 +61,7 @@ from wechat_helper.config_presets import save_preset as write_preset
 from wechat_helper.ui.log_bridge import LogBridge
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
+from wechat_helper.ui.page_daily import DailyPage
 from wechat_helper.ui.page_diagnostics import DiagnosticsPage
 from wechat_helper.ui.page_log import LogPage
 from wechat_helper.ui.hotkeys import HotkeyFilter
@@ -77,6 +78,9 @@ _PATH_LABEL_MAX_WIDTH = 560
 _NAV_ITEMS = (
     ("basic", "基本"),
     ("coop", "合作模式"),
+    # 与合作模式并列，不在它下面：日常任务不分角色、也不消耗挑战票，
+    # 两者可以只开一个（只跑采矿是合理用法）。
+    ("daily", "日常任务"),
     ("log", "运行日志"),
     ("diag", "诊断"),
 )
@@ -407,6 +411,8 @@ class MainWindow(QMainWindow):
                 page = self._build_basic_page()
             elif key == "coop":
                 page = self._build_coop_page()
+            elif key == "daily":
+                page = self._build_daily_page()
             elif key == "log":
                 page = self._build_log_page()
             elif key == "diag":
@@ -487,6 +493,40 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._coop_page, stretch=1)
         self._refresh_preset_boxes()
         return page
+
+    def _build_daily_page(self) -> QWidget:
+        """日常任务页 = 顶部保存行 + `DailyPage`。与合作模式页同构。"""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_save_bar(secondary=True))
+
+        if self._doc is None:
+            hint = QLabel("用户设置读不出来，先修好配置再回来")
+            hint.setProperty("role", "error")
+            box = QVBoxLayout()
+            box.setContentsMargins(14, 14, 14, 14)
+            box.addWidget(hint)
+            box.addStretch(1)
+            layout.addLayout(box)
+            return page
+
+        self._daily_page = DailyPage(self._doc)
+        self._daily_page.changed.connect(self._refresh_dirty)
+        layout.addWidget(self._daily_page, stretch=1)
+        return page
+
+    def nav_keys(self) -> list[str]:
+        """左侧导航的键，按显示顺序。供测试核对页签有没有漏。"""
+        return [key for key, _label in _NAV_ITEMS]
+
+    def daily_page(self) -> "DailyPage":
+        return self._daily_page
+
+    def dirty_count(self) -> int:
+        """未保存的修改处数。供测试与外部查询，内部仍走 `_dirty_count`。"""
+        return self._dirty_count()
 
     def _build_log_page(self) -> QWidget:
         """运行日志页。这里把 `LogBridge` 挂到 root logger 上。
@@ -851,7 +891,9 @@ class MainWindow(QMainWindow):
         self._refresh_dirty()
 
     def _reload_pages(self) -> None:
-        for attr in ("_basic_page", "_coop_page"):
+        # 漏掉一页的表现是：撤销修改之后 `doc.data` 已经回到旧值，而那一页的控件
+        # 还显示着新值——界面与配置从此对不上，而且不会有任何提示。
+        for attr in ("_basic_page", "_coop_page", "_daily_page"):
             page = getattr(self, attr, None)
             if page is not None:
                 page.reload_from_document()

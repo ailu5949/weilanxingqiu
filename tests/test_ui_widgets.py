@@ -330,3 +330,114 @@ class NoRawSpinBoxInTheUiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class DailyTaskPageTests(unittest.TestCase):
+    """「日常任务」页：目前只有「矿鼠之家」一个子分类。
+
+    与别的页一样**不做任何业务判定**，只编辑配置。校验的唯一权威仍是 `config.py`。
+
+    兑换黄金罗盘那一组属于第二期、还没实现，所以整组置灰并注明——不让人配出一个
+    必然无效的值，这与难度层「缺字模」是同一种做法。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.config_io import load_document
+        from wechat_helper.ui.page_daily import DailyPage
+
+        _app()
+        self._doc = load_document(_temp_user_config())
+        self._page = DailyPage(self._doc)
+
+    def tearDown(self) -> None:
+        self._page.deleteLater()
+
+    def _mine(self) -> dict:
+        return self._doc.data["日常任务"]["矿鼠之家"]
+
+    def test_矿鼠之家是它的子页签(self):
+        tabs = self._page.sub_tabs()
+        titles = [tabs.tabText(i) for i in range(tabs.count())]
+
+        self.assertIn("矿鼠之家", titles)
+
+    def test_自动采矿开关写回配置(self):
+        self._page.set_auto_mine(False)
+
+        self.assertIs(self._mine()["自动采矿"], False)
+
+    def test_整节启用开关写回配置(self):
+        self._page.set_enabled(False)
+
+        self.assertIs(self._doc.data["日常任务"]["启用"], False)
+
+    def test_检查间隔写回配置(self):
+        self._page.set_check_interval(45)
+
+        self.assertEqual(self._mine()["检查间隔分钟"], 45)
+
+    def test_按局数填零显示为不按局数(self):
+        """0 是个有含义的值（关掉这一路），显示成 0 会让人以为是没填。"""
+        self._page.set_check_every_games(0)
+
+        self.assertEqual(self._page.every_games_text(), "不按局数")
+
+    def test_兑换罗盘那一组是灰的(self):
+        for widget in self._page.compass_widgets():
+            with self.subTest(控件=widget.objectName()):
+                self.assertFalse(widget.isEnabled())
+
+    def test_兑换罗盘那一组注明了原因(self):
+        """置灰而不说明理由，等于让人以为界面坏了。"""
+        self.assertIn("还没实现", self._page.compass_note())
+
+    def test_改动会发出未保存信号(self):
+        收到 = []
+        self._page.changed.connect(lambda: 收到.append(1))
+
+        self._page.set_check_interval(45)
+
+        self.assertTrue(收到)
+
+    def test_撤销修改能把值刷回来(self):
+        self._page.set_check_interval(45)
+        self._mine()["检查间隔分钟"] = 30
+
+        self._page.reload_from_document()
+
+        self.assertEqual(self._page.check_interval_value(), 30)
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class DailyTaskNavTests(unittest.TestCase):
+    """主窗口要有这个页签，且改动要算进未保存计数。"""
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.main_window import MainWindow
+
+        _app()
+        self._window = MainWindow(user_path=_temp_user_config())
+
+    def tearDown(self) -> None:
+        self._window.deleteLater()
+
+    def test_导航里有日常任务(self):
+        self.assertIn("daily", self._window.nav_keys())
+
+    def test_改了日常任务算未保存改动(self):
+        """脏标记漏掉这一份的话，改完点关闭不会提示，改动会静悄悄丢掉。"""
+        before = self._window.dirty_count()
+        self._window.daily_page().set_check_interval(45)
+
+        self.assertGreater(self._window.dirty_count(), before)
+
+    def test_撤销修改会把日常任务页也刷回来(self):
+        """漏掉一页的表现是：撤销之后配置已经回到旧值，而那一页控件还显示新值
+        ——界面与配置从此对不上，且没有任何提示。"""
+        原值 = self._window.daily_page().check_interval_value()
+        self._window.daily_page().set_check_interval(原值 + 7)
+
+        self._window.undo()
+
+        self.assertEqual(self._window.daily_page().check_interval_value(), 原值)
