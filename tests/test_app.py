@@ -149,6 +149,38 @@ class DifficultyLayerTemplateCheckTests(unittest.TestCase):
             msg=f"报告说 {self.report['难度层缺字模']}，但命令输出与之不符",
         )
 
+    def test_check_command_describes_the_members_difficulty_filter(self):
+        """输出里那句难度筛选说明必须真的由配置算出来。
+
+        与上面几条同样**不断言当前配置是哪几层**——难度层是日常会改的项，写死
+        断言等于每次调难度都要顺带改测试。
+        """
+        from wechat_helper.app import describe_difficulty_filter
+        from wechat_helper.config import load_runtime_config
+
+        layers = load_runtime_config().roles["队员"].difficulty_layers
+
+        self.assertIn(describe_difficulty_filter(layers), self.output)
+
+    def test_no_layers_reads_as_unrestricted_rather_than_as_a_blank(self):
+        """队员一层都没配是合法的「不限难度」，但**必须说出来**。
+
+        跳过难度筛选是个有后果的决定（这一轮会抢到任意难度的队伍）。运行时日志
+        每轮会说一次，可那要等程序跑起来；`--check` 是开跑前唯一能看到它的地方，
+        而控制台入口的使用者根本看不到配置界面上那行提示。
+        """
+        from wechat_helper.app import describe_difficulty_filter
+
+        self.assertIn("不限难度", describe_difficulty_filter(()))
+
+    def test_configured_layers_are_listed_instead(self):
+        from wechat_helper.app import describe_difficulty_filter
+
+        described = describe_difficulty_filter(("第10层", "彩虹1层"))
+
+        self.assertIn("第10层、彩虹1层", described)
+        self.assertNotIn("不限难度", described)
+
 
 if __name__ == "__main__":
     unittest.main()

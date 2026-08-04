@@ -35,6 +35,21 @@ def build_asset_summary(hero_root: Path) -> dict[str, int]:
     }
 
 
+def describe_difficulty_filter(layers: tuple[str, ...]) -> str:
+    """`--check` 里那句难度筛选说明。
+
+    单独成一个纯函数是为了能直接测到**空的那一支**：出厂配置是配了层的，只断言
+    命令输出的话，那一支永远跑不到，等于没测。
+
+    空列表不是「没填」而是「不限难度」，必须说出来。跳过难度筛选是个有后果的决定
+    （这一轮会抢到任意难度的队伍），运行时日志每轮会说一次，但那要等程序跑起来；
+    控制台入口的使用者又看不到配置界面上那行提示，这里是开跑前唯一说得出的地方。
+    """
+    if not layers:
+        return "不限难度，有队就进（一层都没勾）"
+    return "、".join(layers)
+
+
 def preflight_check() -> dict:
     """起飞前检查：把**生产装配**真的跑一遍，并报出决定安全性的两个设置。
 
@@ -74,6 +89,9 @@ def preflight_check() -> dict:
     # 写 `.get()` 并自己猜一个默认值。
     from wechat_helper.difficulty_catalog import layers_without_templates
 
+    report["难度层数"] = {
+        role: settings.difficulty_layers for role, settings in config.roles.items()
+    }
     report["难度层缺字模"] = {
         role: layers_without_templates(settings.difficulty_layers)
         for role, settings in config.roles.items()
@@ -275,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         "记录战斗结果："
         + ("开（每局结算页存一张到 战斗记录/年-月-日/）" if report["record_battle_results"] else "关")
     )
+    # 只说队员：队长自己发起、不进招募频道，它那一项恒为空，说了反而像漏配。
+    print(f"队员难度筛选：{describe_difficulty_filter(report['难度层数']['队员'])}")
     for role, missing in report["难度层缺字模"].items():
         if missing:
             print(

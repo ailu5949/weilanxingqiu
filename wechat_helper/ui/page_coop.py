@@ -511,7 +511,8 @@ class RoleSection(QWidget):
         box.addLayout(grid)
 
         note = QLabel(
-            "只加入所选层数的房间。灰掉的层是没有字模的：招募频道里认不出来，"
+            "只加入所选层数的房间；一层都不勾就是不限难度，有队就进。"
+            "灰掉的层是没有字模的：招募频道里认不出来，"
             "配了也永远勾不上。清单在 config/难度层清单.json，游戏加层就改它。"
         )
         note.setProperty("role", "dim")
@@ -607,6 +608,11 @@ class RoleSection(QWidget):
         """`{层名: 按钮}`；清单读不到而退化成手工输入时为空。"""
         return dict(self._layer_buttons)
 
+    def difficulty_summary_text(self) -> str:
+        """难度层标题旁那行摘要。队长没有这一页，返回空串。"""
+        summary = getattr(self, "_difficulty_summary", None)
+        return summary.text() if summary is not None else ""
+
     def body_enabled(self) -> bool:
         """这个角色的设置此刻能不能改。合作模式总开关关着时也是 False。"""
         return self._body.isEnabled()
@@ -678,6 +684,11 @@ class RoleSection(QWidget):
         ]
         if self._layer_edit is not None:
             self._layer_edit.setText("， ".join(configured))
+            # 退化成手工输入时不做清单核对（清单本来就读不到，核对只会把每一层都
+            # 报成「不在清单里」），但「空 = 不限难度」这句照说——它与清单无关。
+            self._difficulty_summary.setText(
+                "" if configured else "未填 = 不限难度，有队就进"
+            )
             return
 
         for layer, button in self._layer_buttons.items():
@@ -694,7 +705,13 @@ class RoleSection(QWidget):
             for layer in configured
             if classify_layer(layer, self._catalog) is LayerStatus.NO_TEMPLATE
         ]
-        parts = [f"已选 {len(configured)} 层"]
+        if configured:
+            parts = [f"已选 {len(configured)} 层"]
+        else:
+            # 0 层是个**有后果的合法选择**（会进到任意难度的房间），不是漏勾。
+            # 只显示「已选 0 层」的话，它和「忘了配」长得一模一样，而这两件事的
+            # 区别恰恰是这一页最要紧的。
+            parts = ["未勾任何层 = 不限难度，有队就进"]
         if outside:
             parts.append(f"不在清单里：{'、'.join(outside)}（可补进清单）")
         if no_template:

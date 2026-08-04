@@ -268,10 +268,23 @@ _DIFFICULTY_LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 
 def _parse_difficulty_layers(value: object, role: str) -> tuple[str, ...]:
     """解析并校验「难度层数」。写错了要当场报错——否则只会表现为「一直找不到
-    队伍」，那是最难查的一类症状。"""
+    队伍」，那是最难查的一类症状。
+
+    **空列表是合法的，含义是「不限难度，有队就进」**：队员路线此时整段跳过难度
+    筛选，直奔招募列表最底部那个「加入」（`member_policy.difficulty_filter_applies`
+    与没有难度控件的账号走的是同一条路）。这一项原先要求非空，理由写的是「一个都
+    不勾等于筛不出任何队伍，程序会空转」——那个理由不成立，拦住的不是坏配置而是
+    一个有人要用的配置。
+
+    键本身仍然必填：**「没写」和「写了空」不能长得一样**。写了 `[]` 是明确表达
+    「我就要不限」，缺了这个键才是漏填。
+    """
     where = f"用户设置的「合作模式 → {role} → 难度层数」"
-    if not isinstance(value, list) or not value:
-        raise ConfigError(f"{where}必须是非空列表，例如 [\"第10层\", \"彩虹1层\"]")
+    if not isinstance(value, list):
+        raise ConfigError(
+            f"{where}必须是列表，例如 [\"第10层\", \"彩虹1层\"]；"
+            "留空 [] 表示不限难度，有队就进"
+        )
     seen: list[str] = []
     for item in value:
         if not isinstance(item, str) or not _DIFFICULTY_LAYER_PATTERN.match(item):

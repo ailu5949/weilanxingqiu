@@ -112,11 +112,32 @@ class DifficultyFilterBranchTests(unittest.TestCase):
         self.assertEqual(intent.action, ACTION_JOIN_TEAM)
 
     def test_nothing_configured_means_the_picker_is_left_alone(self):
+        """**一层都没配 = 不限难度，有队就进**，这是个合法配置而不是漏填。
+
+        控件就在页面上、也认出来了，照样不点它——没有筛选条件时点开弹框只能
+        原样关掉，白白多两次点击和一轮往返。
+        """
         engine = _engine(layers=())
 
         intent = engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot())
 
         self.assertEqual(intent.action, ACTION_JOIN_TEAM)
+
+    def test_no_layers_never_opens_the_picker_across_a_whole_round(self):
+        """一帧对了不算数：这条盯的是**整轮都不会**去碰难度弹框。
+
+        单帧断言挡不住「第一帧抢队、第二帧忽然想起来去筛一下」这类回归，而那种
+        回归在实机上表现为抢队抢到一半弹框冒出来，日志里只看到两个正常动作。
+        """
+        engine = _engine(layers=())
+
+        actions = [
+            engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot()).action
+            for _ in range(5)
+        ]
+
+        self.assertNotIn(ACTION_OPEN_DIFFICULTY_PICKER, actions)
+        self.assertEqual(set(actions), {ACTION_JOIN_TEAM})
 
     def test_the_picker_is_not_reopened_once_this_round_is_filtered(self):
         """筛过一次就别再点了，否则一开一关永远抢不了队。"""

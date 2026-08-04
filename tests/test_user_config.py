@@ -280,10 +280,31 @@ class DifficultyLayerTests(unittest.TestCase):
 
         self.assertEqual(config.roles["队员"].difficulty_layers, ("彩虹1层", "彩虹2层"))
 
-    def test_an_empty_list_is_refused(self):
-        """一个都不勾等于筛不出任何队伍，程序会空转到超时。"""
+    def test_an_empty_list_means_no_difficulty_filter(self):
+        """一个都不勾 = **不限难度，有队就进**，不是配置错误。
+
+        原先这里要求非空，理由是「一个都不勾等于筛不出任何队伍，程序会空转」。
+        那个理由是错的：`member_policy.difficulty_filter_applies` 在配置为空时
+        返回假，队员路线**整段跳过**难度筛选、直接抢最底部那个「加入」——恰恰
+        不会空转。而且没有难度控件的账号本来就走的是同一条路。
+
+        于是非空校验拦住的不是一个坏配置，是一个**合法且有人要用**的配置。
+        """
         preset = _valid_preset("队员")
         preset["难度层数"] = []
+
+        config = _load_user(_valid_user_payload(), {"队员": preset})
+
+        self.assertEqual(config.roles["队员"].difficulty_layers, ())
+
+    def test_a_non_list_is_still_refused(self):
+        """放开的只是「空」，不是「不是列表」。
+
+        写成一个字符串是常见手误，而它一旦被当成可迭代对象就会拆成单个汉字，
+        表现是一堆认不出的层——正是当场报错要防的那种症状。
+        """
+        preset = _valid_preset("队员")
+        preset["难度层数"] = "第10层"
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(_valid_user_payload(), {"队员": preset})

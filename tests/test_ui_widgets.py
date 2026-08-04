@@ -275,6 +275,34 @@ class DifficultyLayersArePlacedSensiblyTests(unittest.TestCase):
 
         self.assertIn("彩虹1层", presets["队员"]["难度层数"])
 
+    def test_selecting_no_layer_reads_as_a_choice_not_as_an_oversight(self):
+        """0 层是个**有后果的合法选择**（会进到任意难度的房间），得说出来。
+
+        光显示「已选 0 层」看起来像忘了勾，而它和「勾了几层」的区别恰恰是这一页
+        最要紧的一件事。
+        """
+        from wechat_helper.ui.page_coop import CoopPage
+
+        presets = _role_presets()
+        presets["队员"]["难度层数"] = []
+        page = CoopPage(self._doc, presets)
+        self.addCleanup(page.deleteLater)
+
+        self.assertIn("不限难度", page.role_section("队员").difficulty_summary_text())
+
+    def test_the_hint_disappears_once_a_layer_is_ticked(self):
+        """勾上任意一层就不再是「不限难度」，提示必须跟着走。"""
+        from wechat_helper.ui.page_coop import CoopPage
+
+        presets = _role_presets()
+        presets["队员"]["难度层数"] = []
+        page = CoopPage(self._doc, presets)
+        self.addCleanup(page.deleteLater)
+
+        page.role_section("队员").toggle_layer("第10层")
+
+        self.assertNotIn("不限难度", page.role_section("队员").difficulty_summary_text())
+
 
 class NoRawSpinBoxInTheUiTests(unittest.TestCase):
     """界面里不许再直接用 `QSpinBox`，一律走 `Spin`。
