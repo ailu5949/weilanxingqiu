@@ -50,6 +50,7 @@ from wechat_helper.policy.battle_policy import (
 from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import ACTION_MERGE
 from wechat_helper.team_workflow import TeamWorkflowEngine
@@ -104,17 +105,9 @@ OUT_OF_BATTLE_STATES = frozenset(
     {"HOME", "MAIN_CITY", "COOP_IDLE", "TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"}
 )
 
-#: 模板取材的参考尺度。识别前会把画面缩放到这个尺寸。
-#:
-#: 取 598x1116 是因为 11 张页面签名截图里有 9 张是这个尺寸——页面状态识别是
-#: 整条链路的第一环，让锚点模板在 1:1 的尺度上匹配最稳。
-#:
-#: **为什么要缩放**：实机画面尺寸取决于系统显示缩放与窗口大小，实测同一台
-#: 机器 125% 缩放下是 601x1124、关掉缩放是 481x899。锚点模板按参考尺寸裁取，
-#: 一旦画面比模板小，模板就比搜索区还大，匹配直接失败——只表现为「页面状态
-#: UNKNOWN、置信度 0.000」，根因藏得很深。缩放到统一尺度后，这类问题与
-#: 显示缩放、窗口大小、换电脑都无关。
-REFERENCE_CLIENT_SIZE = (598, 1116)
+#: 参考尺度。**定义在 `vision` 里**——识别器归一化取材截图、runner 缩放画面，
+#: 两处必须是同一个数。不一致时不报错，只让匹配分数悄悄下滑（见 vision 的注释）。
+#: 这里保留同名以免动到大量 `from wechat_helper.runner import REFERENCE_CLIENT_SIZE`。
 
 #: 表示「本次执行确实发送了输入或通过了全部门控」的结果。
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})

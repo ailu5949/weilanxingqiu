@@ -747,9 +747,10 @@ class TeamWorkflowEngine:
         if remaining and self.session.difficulty_scrolls >= MAX_DIFFICULTY_SCROLLS:
             logger.info(
                 "难度列表拖了 %s 次仍然找不到 %s，放弃筛选直接去抢队——"
-                "进错层比整条路线卡死轻",
+                "进错层比整条路线卡死轻。最后一屏看见的是：%s",
                 self.session.difficulty_scrolls,
                 "、".join(remaining),
+                self._describe_visible(recruit),
             )
             remaining = ()
 
@@ -759,6 +760,17 @@ class TeamWorkflowEngine:
                     f"还差 {'、'.join(remaining)}，但没量出拖动坐标，这一帧不拖"
                 )
                 return None
+            # **每拖一次都说出这一屏看见了什么。** 原先只有拖完 N 次之后那句
+            # 「仍然找不到」，于是现场分不出三种完全不同的原因：拖错了方向、
+            # 层名认不出、还是这个账号根本没有那几层。实机上就撞见过——难度层
+            # 字模是在 561x1040 上裁的、而画面缩放到 598x1116 才识别，「彩虹5层」
+            # 被读成「彩虹7层」，日志里却只有一串「难度列表拖动 executed」。
+            logger.info(
+                "难度筛选第 %s 次拖动：还差 %s；这一屏看见 %s",
+                self.session.difficulty_scrolls + 1,
+                "、".join(remaining),
+                self._describe_visible(recruit),
+            )
             return replace(
                 self._make_intent(ACTION_SCROLL_DIFFICULTY_LIST, state, confidence),
                 kind=ActionKind.DRAG,
@@ -768,6 +780,20 @@ class TeamWorkflowEngine:
             )
 
         return self._make_intent(ACTION_CLOSE_DIFFICULTY_PICKER, state, confidence)
+
+    @staticmethod
+    def _describe_visible(recruit: RecruitSnapshot) -> str:
+        """把当前一屏的五行读成一句话，供日志用。
+
+        认不出的行显示成「?」而不是省略：「五行里有两行认不出」和「只有三行」
+        是两件完全不同的事，省掉之后现场分不出来。
+        """
+        if not recruit.visible_layers:
+            return "（一行都没读出来）"
+        return "、".join(
+            f"{row.name or '?'}{'✓' if row.ticked else ''}"
+            for row in recruit.visible_layers
+        )
 
     def _log_wait_once(self, reason: str) -> None:
         """记录"这一帧为什么不动作"，同一原因不重复刷屏。

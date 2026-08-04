@@ -19,6 +19,8 @@ import unittest
 
 from PIL import Image
 
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
 from wechat_helper.recruit_detector import RecruitDetector
 
 SHOTS = "用户游戏截图/组队当队员/"
@@ -39,8 +41,19 @@ WITHOUT_PICKER = (
 
 
 def _frame(name: str) -> Image.Image:
+    """按**运行时的方式**加载画面：不是参考尺度就等比缩放过去。
+
+    这一步曾经没有，于是本模块测的是一条 runner 从不走的路径——`AutomationRunner.tick`
+    每帧都会先缩放到 `REFERENCE_CLIENT_SIZE` 再识别，而全部字模取材截图都是
+    561×1040。两者差 6.6%，对整块文字锚点无所谓，对一位数的字模却是致命的：
+    实测「彩虹5层」在自己的取材截图上被判成「彩虹7层」（0.880 vs 0.856）。
+    表现就是实机上难度层认不出、一直拖到底也匹配不上，而单测全绿。
+    """
     with Image.open(SHOTS + name) as source:
-        return source.convert("RGB")
+        frame = source.convert("RGB")
+    if frame.size != REFERENCE_CLIENT_SIZE:
+        frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+    return frame
 
 
 class PickerPresenceTests(unittest.TestCase):
@@ -187,10 +200,17 @@ class DifficultyRowTests(unittest.TestCase):
 
         凑出来的后果是勾上一个**没配置过的**难度，而日志里看起来一切正常。
         """
+        from wechat_helper.recruit_detector import _RAINBOW_DIGIT_BOX, _sub_box
+
         detector = RecruitDetector.build()
         # 把第一行的数字区涂掉，制造一个"认不出"的行。
+        #
+        # 涂哪儿**从识别器自己的行几何算**，不写死像素：原先写的是 561x1040 上
+        # 量出来的 (330,610,360,645)，画面归一化到参考尺度之后就涂空了，这条
+        # 用例于是悄悄失去意义（涂了个寂寞，五行照样全认得出）。
         frame = _frame("初始进入的难度选择.png")
-        frame.paste((90, 80, 60), (330, 610, 360, 645))
+        box = _sub_box(detector._row_region(0), _RAINBOW_DIGIT_BOX)  # noqa: SLF001
+        frame.paste((90, 80, 60), box.to_pixels(frame.width, frame.height))
 
         rows = detector.detect(frame).visible_layers
 
@@ -278,7 +298,10 @@ class 全部难度层都认得出Tests(unittest.TestCase):
         from PIL import Image
 
         with Image.open("用户游戏截图/难度关卡选择/" + name) as image:
-            return image.convert("RGB")
+            frame = image.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        return frame
 
     def test_二十五层全部有字模(self):
         from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS

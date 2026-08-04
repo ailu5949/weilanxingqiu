@@ -40,7 +40,7 @@ from PIL import Image
 from wechat_helper.cv_matcher import TemplateMatcher
 from wechat_helper.policy.member_policy import DifficultyRow, RecruitSnapshot
 from wechat_helper.config import load_regions_config
-from wechat_helper.vision import Region
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCREENSHOT_ROOT = _PROJECT_ROOT / "用户游戏截图"
@@ -192,11 +192,26 @@ class RecruitDetector:
         cache: dict[str, Image.Image] = {}
 
         def reference(name: str) -> Image.Image:
+            """取材截图，**归一化到参考尺度之后**再交出去。
+
+            没有这一步的话，字模是在取材截图的原生尺度上裁的（全部是
+            561x1040），而 `AutomationRunner.tick` 每帧都会先把画面缩放到
+            `REFERENCE_CLIENT_SIZE`（598x1116）再识别——6.6% 的尺度差。
+
+            对整块文字的页面锚点这点差距无所谓（实测仍有 0.99），对一位数的
+            字模却是致命的：实测「彩虹5层」在**它自己的取材截图**上被判成
+            「彩虹7层」（0.880 vs 0.856）。实机表现是难度层认不出、列表一直
+            往回拖也匹配不上，最后放弃筛选去抢任意层的队伍；而单测全绿，
+            因为测试喂的是原生尺寸——测的是一条运行时从不走的路径。
+            """
             if name not in cache:
                 path = root / name
                 if not path.exists():
                     raise FileNotFoundError(f"招募频道字模取材截图不存在：{path}")
-                cache[name] = Image.open(path).convert("RGB")
+                image = Image.open(path).convert("RGB")
+                if image.size != REFERENCE_CLIENT_SIZE:
+                    image = image.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+                cache[name] = image
             return cache[name]
 
         def register(key: str, image: Image.Image, region: Region) -> None:
