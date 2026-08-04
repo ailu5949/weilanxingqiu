@@ -182,5 +182,70 @@ class DifficultyLayerTemplateCheckTests(unittest.TestCase):
         self.assertNotIn("不限难度", described)
 
 
+
+
+class MineCheckTests(unittest.TestCase):
+    """`--check` 要说清采矿这一块的状态。
+
+    与技能缺模板、难度层缺字模同一类考虑：控制台入口的使用者看不到配置界面，
+    开跑前唯一能看到「这一块到底开没开、多久看一次」的地方就是这里。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import contextlib
+        import io
+
+        from wechat_helper.app import main, preflight_check
+
+        cls.report = preflight_check()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            cls.exit_code = main(["--check"])
+        cls.output = buffer.getvalue()
+
+    def test_报告里恒有矿鼠之家一节(self):
+        """键恒存在：条件性存在的键会让消费方不得不写 .get() 并猜默认值。"""
+        self.assertIn("矿鼠之家", self.report)
+
+    def test_报告与配置自洽(self):
+        from wechat_helper.config import load_runtime_config
+
+        mine = load_runtime_config().daily_tasks.mine
+
+        self.assertEqual(self.report["矿鼠之家"]["自动采矿"], mine.auto_mine)
+        self.assertEqual(
+            self.report["矿鼠之家"]["检查间隔分钟"], mine.check_interval_minutes
+        )
+
+    def test_输出里说清了开没开(self):
+        self.assertIn("矿鼠之家", self.output)
+
+    def test_关掉时说的是关掉了而不是沉默(self):
+        """静默跳过是本项目一直在防的失效模式：日志安静、程序照跑、事情没做。"""
+        from wechat_helper.app import describe_mine_task
+
+        self.assertIn("关", describe_mine_task({"自动采矿": False}))
+
+    def test_开着时把两个触发条件都说出来(self):
+        from wechat_helper.app import describe_mine_task
+
+        described = describe_mine_task(
+            {"自动采矿": True, "检查间隔分钟": 30, "每打完几局检查一次": 5}
+        )
+
+        self.assertIn("30", described)
+        self.assertIn("5", described)
+
+    def test_按局数填零时不说局数(self):
+        """填 0 是关掉那一路。照样说「每 0 局」会让人以为它每局都跑。"""
+        from wechat_helper.app import describe_mine_task
+
+        described = describe_mine_task(
+            {"自动采矿": True, "检查间隔分钟": 30, "每打完几局检查一次": 0}
+        )
+
+        self.assertNotIn("0 局", described)
+
 if __name__ == "__main__":
     unittest.main()

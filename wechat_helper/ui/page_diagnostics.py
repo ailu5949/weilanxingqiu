@@ -289,6 +289,20 @@ class DiagnosticsPage(QWidget):
                     "error",
                 )
 
+        mine = report.get("矿鼠之家")
+        if mine is not None:
+            self._line("", "dim")
+            self._line("日常任务·矿鼠之家", "group")
+            if not mine.get("整节启用"):
+                self._line("整节关闭", "mono")
+            else:
+                from wechat_helper.app import describe_mine_task
+
+                self._line(describe_mine_task(mine), "mono")
+            self._line(
+                "兑换黄金罗盘属于第二期、还没实现，配置界面里那一组是灰的", "dim"
+            )
+
         self._line("", "dim")
         self._line("识别相关的系统参数（config/runtime.json，界面不改）", "group")
         size = report.get("client_size", ("?", "?"))

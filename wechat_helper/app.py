@@ -50,6 +50,26 @@ def describe_difficulty_filter(layers: tuple[str, ...]) -> str:
     return "、".join(layers)
 
 
+def describe_mine_task(mine: dict) -> str:
+    """`--check` 里那句矿鼠之家说明。
+
+    单独成纯函数的理由与 `describe_difficulty_filter` 一样：几个分支里只有一个
+    对得上当前配置，只断言命令输出的话其余分支永远跑不到、等于没测。
+
+    **关掉也要说出来。** 静默跳过是本项目一直在防的失效模式——日志安静、程序照跑、
+    事情没做，而使用者以为它在做。
+    """
+    if not mine.get("自动采矿"):
+        return "关（不去收矿、也不雇佣）"
+    parts = [f"每 {mine.get('检查间隔分钟')} 分钟去主城看一眼气泡"]
+    every = mine.get("每打完几局检查一次") or 0
+    if every:
+        # 填 0 是关掉这一路。照样说「每 0 局」会让人以为它每局都跑。
+        parts.append(f"或每打完 {every} 局")
+    parts.append("有采完的矿就收、有空坑就雇")
+    return "开：" + "，".join(parts)
+
+
 def preflight_check() -> dict:
     """起飞前检查：把**生产装配**真的跑一遍，并报出决定安全性的两个设置。
 
@@ -89,6 +109,15 @@ def preflight_check() -> dict:
     # 写 `.get()` 并自己猜一个默认值。
     from wechat_helper.difficulty_catalog import layers_without_templates
 
+    # 日常任务·矿鼠之家。**键恒存在**（关掉时也在），理由与「难度层缺字模」同：
+    # 条件性存在的键会让消费方不得不写 `.get()` 并自己猜一个默认值。
+    _mine = config.daily_tasks.mine
+    report["矿鼠之家"] = {
+        "整节启用": config.daily_tasks.enabled,
+        "自动采矿": _mine.auto_mine,
+        "检查间隔分钟": _mine.check_interval_minutes,
+        "每打完几局检查一次": _mine.check_every_games,
+    }
     report["难度层数"] = {
         role: settings.difficulty_layers for role, settings in config.roles.items()
     }
@@ -295,6 +324,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     # 只说队员：队长自己发起、不进招募频道，它那一项恒为空，说了反而像漏配。
     print(f"队员难度筛选：{describe_difficulty_filter(report['难度层数']['队员'])}")
+    _mine_report = report["矿鼠之家"]
+    if not _mine_report["整节启用"]:
+        print("日常任务·矿鼠之家：整节关闭")
+    else:
+        print(f"日常任务·矿鼠之家：{describe_mine_task(_mine_report)}")
     for role, missing in report["难度层缺字模"].items():
         if missing:
             print(
