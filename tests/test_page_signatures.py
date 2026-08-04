@@ -55,6 +55,11 @@ _EXPECTED_STATE_FILES = (
     ("RECRUIT_CHANNEL", "组队当队员/聊天窗_招募频道.png"),
     ("RECRUIT_DIFFICULTY_PICKER", "组队当队员/初始进入的难度选择.png"),
     ("CHAT_OTHER_CHANNEL", "组队当队员/聊天窗_公会频道.png"),
+    # 日常任务·矿鼠之家。MINE_HOME 的三个锚点必须全中，第三个「井道横梁」落在
+    # 弹框会盖住的位置——模板匹配对亮度线性变化免疫，压暗骗不过底栏那两个锚点，
+    # 只有「被挡住」这件事骗得过它。详见 page_signatures.json 里那一节的说明。
+    ("MINE_HOME", "矿鼠之家/有没有收的矿，需要一键收矿.png"),
+    ("MINE_HIRE_DIALOG", "矿鼠之家/ScreenShot_2026-07-29_021217_704.png"),
 )
 
 
