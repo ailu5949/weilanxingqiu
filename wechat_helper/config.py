@@ -98,7 +98,10 @@ class MineSettings:
     #: 素材，没法给那一步做页面签名。先解析先存，界面上置灰注明，是为了避免
     #: 「界面上有、配置里没有」这种半截状态。
     auto_buy_compass: bool
-    daily_buy_times: int
+    #: 一天买几个黄金罗盘。**上限 4 不是游戏规则**——游戏那边写的是「今日可购买 95/99」，
+    #: 4 是经济上限：每买一个下一个就涨价，买到第 5 个就不划算了。
+    daily_buy_quantity: int
+    #: 钻石低于这个数就不买。钻石是硬通货，无上限自动花钱得留个刹车。
     gem_floor: int
 
 
@@ -341,13 +344,18 @@ _MINE_REQUIRED_FIELDS = (
     "检查间隔分钟",
     "每打完几局检查一次",
     "自动兑换黄金罗盘",
-    "每天兑换次数",
+    "每天兑换个数",
     "钻石保留下限",
 )
 
-#: 游戏规定黄金罗盘每天最多买 4 次。这是**游戏硬规则**，任何配置都绕不过，
-#: 因此在校验层就拦下来——配 5 次的人是误会了这一项的含义，让他当场知道，
-#: 好过运行时买到第 5 次悄悄失败。
+#: 黄金罗盘一天最多买几个。**这不是游戏上限**——游戏那边写的是「今日可购买 95/99」。
+#: 4 是**经济上限**：每买一个，下一个的钻石价就往上涨（实测第一个 48 钻、打 6.0 折），
+#: 买到第 5 个就不划算了。使用者的原话：「一次性购买 4 个即可，超过了就不划算，
+#: 这个一定要注意，切勿乱买」。
+#:
+#: 拿它当校验上限而不是只写进说明，是因为这一项**花的是钻石**——配错的代价是真金
+#: 白银，而且花出去收不回来。配置里能填 99 的话，手滑多打一个 0 就是一次没法撤销的
+#: 损失，这类项目值得在校验层拦一道。
 MAX_DAILY_COMPASS_BUYS = 4
 
 
@@ -385,16 +393,17 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
             "（0 表示不按局数触发，只看时间）"
         )
 
-    buys = mine["每天兑换次数"]
+    buys = mine["每天兑换个数"]
     if (
         not isinstance(buys, int)
         or isinstance(buys, bool)
         or not 0 <= buys <= MAX_DAILY_COMPASS_BUYS
     ):
         raise ConfigError(
-            "用户设置的「日常任务 → 矿鼠之家 → 每天兑换次数」必须是 0~"
-            f"{MAX_DAILY_COMPASS_BUYS} 的整数——游戏每天最多只允许购买 "
-            f"{MAX_DAILY_COMPASS_BUYS} 次"
+            "用户设置的「日常任务 → 矿鼠之家 → 每天兑换个数」必须是 0~"
+            f"{MAX_DAILY_COMPASS_BUYS} 的整数。这**不是游戏上限**（游戏写的是"
+            "「今日可购买 95/99」），是经济上限：每买一个下一个就涨价，"
+            f"买到第 {MAX_DAILY_COMPASS_BUYS + 1} 个就不划算了"
         )
 
     floor = mine["钻石保留下限"]
@@ -410,7 +419,7 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
             check_interval_minutes=interval,
             check_every_games=every_games,
             auto_buy_compass=mine["自动兑换黄金罗盘"],
-            daily_buy_times=buys,
+            daily_buy_quantity=buys,
             gem_floor=floor,
         ),
     )

@@ -99,16 +99,22 @@ class MineSettingsValidationTests(unittest.TestCase):
 
         self.assertIn("检查间隔分钟", str(caught.exception))
 
-    def test_每天兑换次数超过游戏上限被拒(self):
-        """游戏每天只允许买 4 次，配 5 次的人是误会了这一项的含义。"""
+    def test_每天兑换个数超过经济上限被拒(self):
+        """上限 4 **不是游戏规则**——游戏那边写的是「今日可购买 95/99」。
+
+        4 是经济上限：每买一个，下一个的钻石价就往上涨，买到第 5 个就不划算。
+        拿它当校验上限而不是只写进说明，是因为这一项**花的是钻石**：配错的代价
+        是真金白银，而且花出去收不回来。能填 99 的话，手滑多打一个 0 就是一次
+        没法撤销的损失。
+        """
         user = _valid_user_payload()
-        _mine(user)["每天兑换次数"] = 5
+        _mine(user)["每天兑换个数"] = 5
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(user)
 
         message = str(caught.exception)
-        self.assertIn("每天兑换次数", message)
+        self.assertIn("每天兑换个数", message)
         self.assertIn("4", message)
 
     def test_钻石保留下限不能为负(self):

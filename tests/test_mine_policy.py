@@ -28,7 +28,7 @@ def _settings(**kwargs) -> MineSettings:
         check_interval_minutes=30,
         check_every_games=5,
         auto_buy_compass=False,
-        daily_buy_times=0,
+        daily_buy_quantity=0,
         gem_floor=500,
     )
     base.update(kwargs)
