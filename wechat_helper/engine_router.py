@@ -157,10 +157,13 @@ class EngineRouter:
         *,
         mine: MineSnapshot | None = None,
         badge: MineBadge = MineBadge.NONE,
+        member_waiting=None,
     ) -> ActionIntent | None:
         if not self._daily_enabled:
             # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
-            return self._team.step(state, confidence, lobby, cards, battle, recruit)
+            return self._team_step(
+                state, confidence, lobby, cards, battle, recruit, member_waiting
+            )
 
         self._sync_games()
 
@@ -169,7 +172,8 @@ class EngineRouter:
 
         if self._detouring:
             return self._step_detour(state, confidence, lobby, cards, battle, recruit,
-                                     mine=mine, badge=badge)
+                                     mine=mine, badge=badge,
+                                     member_waiting=member_waiting)
 
         if state in DETOUR_SEAM_STATES and self._detour_due():
             logger.info(
@@ -182,10 +186,26 @@ class EngineRouter:
             self._daily.reset_round()
             return self._back_arrow(state, confidence)
 
-        return self._team.step(state, confidence, lobby, cards, battle, recruit)
+        return self._team_step(
+            state, confidence, lobby, cards, battle, recruit, member_waiting
+        )
+
+    def _team_step(
+        self, state, confidence, lobby, cards, battle, recruit, member_waiting
+    ) -> ActionIntent | None:
+        """转交合作模式引擎。
+
+        单独抽出来是因为有三处调用，而 `member_waiting` 这类新参数**每加一个就要
+        改三处**——漏掉一处的表现是「彩虹层的准备按钮平时好用，一绕道去矿区回来
+        就不点了」，那种间歇性失效最难查。
+        """
+        return self._team.step(
+            state, confidence, lobby, cards, battle, recruit, member_waiting
+        )
 
     def _step_detour(
-        self, state, confidence, lobby, cards, battle, recruit, *, mine, badge
+        self, state, confidence, lobby, cards, battle, recruit, *, mine, badge,
+        member_waiting=None,
     ) -> ActionIntent | None:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
         if state in _DAILY_STATES:
@@ -197,7 +217,9 @@ class EngineRouter:
             return self._back_arrow(state, confidence)
         # 路上落到别的页面（首页、加载中……）：交回合作模式引擎，它认得首页并会
         # 自愈回主城。认不出的页面它会返回 None，由既有的宽限逻辑接住。
-        return self._team.step(state, confidence, lobby, cards, battle, recruit)
+        return self._team_step(
+            state, confidence, lobby, cards, battle, recruit, member_waiting
+        )
 
     def _step_daily(self, state, confidence, *, mine, badge) -> ActionIntent | None:
         """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""

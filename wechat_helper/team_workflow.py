@@ -94,10 +94,12 @@ from wechat_helper.policy.team_policy import (
     decide_challenge,
 )
 from wechat_helper.policy.member_policy import (
+    MemberWaitingSnapshot,
     RecruitSnapshot,
     difficulty_filter_applies,
     layers_still_to_tick,
     next_layer_to_tick,
+    should_press_ready,
 )
 from wechat_helper.runtime import RuntimeController
 
@@ -175,6 +177,14 @@ ACTION_CLOSE_DIFFICULTY_PICKER = "难度弹框外空白处"
 #:
 #: 坐标由意图自带：列表动态刷新、最新的在最下面，按钮位置每帧都可能不同。
 ACTION_JOIN_TEAM = "加入按钮"
+
+#: 彩虹层的队员等待页上那颗「准备」。**坐标由意图自带**（`CLICK_AT`），与
+#: 「加入按钮」「一键收矿」同一条路：这颗按钮的落点由视觉层现场量，engine 不该
+#: 知道任何像素几何。
+#:
+#: 从彩虹1层起，队员进去不是干等，而是要先点「准备」队长才开得了局。不点的表现
+#: 是双方一直干等，而日志上看不出任何异常——正是本项目一直在防的静默失效。
+ACTION_PRESS_READY = "准备按钮"
 
 #: 队员在这些状态里仍然算「在队里」——从等待页走到它们不是被请离。
 #:
@@ -430,6 +440,7 @@ class TeamWorkflowEngine:
         cards: list[SkillChoice] | None = None,
         battle: BattleSnapshot | None = None,
         recruit: RecruitSnapshot | None = None,
+        member_waiting: MemberWaitingSnapshot | None = None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -442,6 +453,10 @@ class TeamWorkflowEngine:
         `lobby` 是视觉层产出的组队大厅快照（队友卡片/请离按钮/挑战按钮
         可用性/剩余票券），仅在 `TEAM_READY` 状态下需要；缺失时该状态一律
         暂停（无法确认队友与票券，不允许盲点"挑战"）。
+
+        `member_waiting` 是队员等待页底部那颗大按钮的快照，仅在 `MEMBER_WAITING`
+        下需要。缺失或认不出时**什么都不点**——那一页不点只是干等，点错却是
+        准备→取消→准备的死循环。
         """
         if state != self._current_state:
             if self._current_state == "BOSS_CHEST":
@@ -475,7 +490,9 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_low_confidence")
             return None
 
-        return self._decide(state, confidence, lobby, cards, battle, recruit)
+        return self._decide(
+            state, confidence, lobby, cards, battle, recruit, member_waiting
+        )
 
     def _track_member_kick(self, state: str) -> None:
         """队员从等待页掉出来了——多半是被队长请离（战力不够）。
@@ -541,10 +558,13 @@ class TeamWorkflowEngine:
         cards: list[SkillChoice] | None = None,
         battle: BattleSnapshot | None = None,
         recruit: RecruitSnapshot | None = None,
+        member_waiting: MemberWaitingSnapshot | None = None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
         if self._team_mode is TeamMode.MEMBER_JOIN:
-            return self._decide_member_join(state, confidence, cards, battle, recruit)
+            return self._decide_member_join(
+                state, confidence, cards, battle, recruit, member_waiting
+            )
         return self._decide_captain_recruit(state, confidence, lobby, cards, battle)
 
     def _decide_captain_recruit(
@@ -591,6 +611,7 @@ class TeamWorkflowEngine:
         cards: list[SkillChoice] | None,
         battle: BattleSnapshot | None,
         recruit: RecruitSnapshot | None,
+        member_waiting: MemberWaitingSnapshot | None = None,
     ) -> ActionIntent | None:
         """`TeamMode.MEMBER_JOIN`：去招募频道抢别人已经开好的队。
 
@@ -611,8 +632,7 @@ class TeamWorkflowEngine:
         if state == "RECRUIT_DIFFICULTY_PICKER":
             return self._decide_difficulty_picker(state, confidence, recruit)
         if state == "MEMBER_WAITING":
-            self._log_wait_once("已加入队伍，等队长点挑战——这一页不点任何东西")
-            return None
+            return self._decide_member_waiting(state, confidence, member_waiting)
         if state == "TEAM_READY":
             # 队员理论上到不了这里（那是队长视角的页面）。真到了也不能点挑战：
             # 开局是队长的事，队员点那个位置只会点到「等待队长进入挑战」。
@@ -631,6 +651,29 @@ class TeamWorkflowEngine:
         if state == "FAILURE_RESULT":
             return self._decide_failure(state, confidence)
         return None
+
+    def _decide_member_waiting(
+        self, state: str, confidence: float, snapshot: MemberWaitingSnapshot | None
+    ) -> ActionIntent | None:
+        """队员等待页：非彩虹层什么都不点，彩虹层要先点「准备」。
+
+        **跟着底部那颗按钮走，不去推算「现在是不是彩虹层」。** 推算要读出层名，
+        而那一页的层名是艺术字；按钮却必然存在、必然只有三张脸。这与矿区
+        「跟着底部那颗按钮走、不预先编排收矿与雇佣的顺序」是同一条思路。
+
+        除「准备」外一律不点，包括认不出的时候——这一页的两个方向不对称：不点
+        只是干等（与非彩虹层的正常行为一样），点错则是准备→取消→准备的死循环，
+        而且日志上看不出任何异常。
+        """
+        if not should_press_ready(snapshot):
+            self._log_wait_once("已加入队伍，等队长点挑战——这一页不点任何东西")
+            return None
+        self._log_wait_once("彩虹层：点「准备」，之后等队长开局")
+        return replace(
+            self._make_intent(ACTION_PRESS_READY, state, confidence),
+            kind=ActionKind.CLICK_AT,
+            point=snapshot.button_point,
+        )
 
     def _decide_recruit_channel(
         self, state: str, confidence: float, recruit: RecruitSnapshot | None

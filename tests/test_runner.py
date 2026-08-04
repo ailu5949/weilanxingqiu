@@ -2002,3 +2002,72 @@ class SlotIdentityMemoryTests(unittest.TestCase):
         slots = self._slots(runner, None, None)
 
         self.assertEqual(slots[:2], [None, None])
+
+
+class 彩虹层准备按钮的坐标必须换算Tests(unittest.TestCase):
+    """「准备」的落点是**从缩放后的画面上量出来的**，不能直接当客户区坐标点出去。
+
+    识别统一缩放到 `REFERENCE_CLIENT_SIZE`，而点击走实际客户区尺寸——这两条线
+    本来是分开的。招募频道那几个坐标就踩过这个坑：实机上点到聊天面板外面，
+    面板一关就回合作待机页，于是「进频道 → 点空 → 退出 → 再进」原地打转，
+    而单测全绿（测试里客户区正好等于参考尺度，两者恰好相等）。
+
+    这一颗同理，且后果更实在：点偏了会落在「退队」或空白上。
+    """
+
+    class _StubMemberDetector:
+        """恒定返回参考尺度正中央的「准备」。"""
+
+        def detect(self, frame):
+            from wechat_helper.policy.member_policy import (
+                MemberWaitingSnapshot,
+                ReadyButton,
+            )
+
+            return MemberWaitingSnapshot(
+                button=ReadyButton.READY,
+                button_point=(frame.width // 2, frame.height // 2),
+            )
+
+    def _runner(self, controller):
+        from wechat_helper.config import TeamMode
+
+        runner = AutomationRunner.build(
+            controller,
+            runtime_config=_config(dry_run=True, team_mode=TeamMode.MEMBER_JOIN),
+        )
+        runner._tracker = _FakeTracker("MEMBER_WAITING")  # noqa: SLF001
+        runner._member_waiting_detector = self._StubMemberDetector()  # noqa: SLF001
+        return runner
+
+    def test_点击坐标随实际客户区尺寸走(self):
+        from wechat_helper.runner import REFERENCE_CLIENT_SIZE
+
+        controller = _running_controller()
+        runner = self._runner(controller)
+        小 = (REFERENCE_CLIENT_SIZE[0] // 2, REFERENCE_CLIENT_SIZE[1] // 2)
+
+        intent = runner.tick(
+            Image.new("RGB", (481, 899), (10, 10, 10)), timestamp_ms=1000.0
+        ).intent
+
+        self.assertIsNotNone(intent, msg="彩虹层应当产生「准备」意图")
+        self.assertLess(
+            intent.point[0], 小[0], msg=f"客户区比参考尺度小，x 应当跟着变小：{intent.point}"
+        )
+        self.assertAlmostEqual(intent.point[0] / 小[0], 481 / REFERENCE_CLIENT_SIZE[0], delta=0.02)
+        self.assertAlmostEqual(intent.point[1] / 小[1], 899 / REFERENCE_CLIENT_SIZE[1], delta=0.02)
+
+    def test_尺寸正好等于参考尺度时不做换算(self):
+        from wechat_helper.runner import REFERENCE_CLIENT_SIZE
+
+        controller = _running_controller()
+        runner = self._runner(controller)
+
+        intent = runner.tick(
+            Image.new("RGB", REFERENCE_CLIENT_SIZE, (10, 10, 10)), timestamp_ms=1000.0
+        ).intent
+
+        self.assertEqual(
+            intent.point, (REFERENCE_CLIENT_SIZE[0] // 2, REFERENCE_CLIENT_SIZE[1] // 2)
+        )

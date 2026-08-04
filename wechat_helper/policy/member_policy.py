@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 
 
 @dataclass(frozen=True)
@@ -167,3 +168,42 @@ def next_layer_to_tick(
             if row.name == layer:
                 return row
     return None
+
+
+class ReadyButton(Enum):
+    """队员等待页底部那颗大按钮当前是哪张脸。
+
+    同一位置轮流显示三种，与矿区底部那颗是同一类：按钮本身就是这一页的权威，
+    「现在是不是彩虹层」「准备了没有」都不必另外推算。
+    """
+
+    #: 彩虹层未准备。**要点它**——不点双方一直干等，而日志上看不出异常。
+    READY = "准备"
+    #: 彩虹层已准备。**绝不能点**：再点一次是取消准备。
+    CANCEL_READY = "取消准备"
+    #: 非彩虹层。纯提示，点不动。
+    WAITING_CAPTAIN = "等待队长进入挑战"
+
+
+@dataclass(frozen=True)
+class MemberWaitingSnapshot:
+    """队员等待页这一帧的可操作内容，由视觉层产出。
+
+    `button` 为 ``None`` 表示这颗按钮没认出来——**不是错误**，也不产生任何动作。
+    认不出时选「不点」而不是「点」：这一页的两个方向不对称，不点只是干等（与非
+    彩虹层的正常行为一样），点错则是准备→取消→准备的死循环。
+    """
+
+    button: ReadyButton | None = None
+    button_point: tuple[int, int] | None = None
+
+
+def should_press_ready(snapshot: MemberWaitingSnapshot | None) -> bool:
+    """这一帧要不要点「准备」。
+
+    只有一张脸会返回真。写成显式的白名单而不是「不是取消准备就点」，是因为后者
+    会把 ``None``（认不出）也算进去——那正是最该按兵不动的情形。
+    """
+    if snapshot is None or snapshot.button_point is None:
+        return False
+    return snapshot.button is ReadyButton.READY

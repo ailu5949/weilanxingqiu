@@ -214,6 +214,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "加入按钮",  # 招募列表在滚，位置每帧不同
             "难度层勾选",  # 弹框里的行随拖动而变
             "难度列表拖动",  # 拖动手势，起止点由视觉层量出
+            "准备按钮",  # 彩虹层的队员等待页，落点由 MemberWaitingDetector 现场量
         }
     )
 

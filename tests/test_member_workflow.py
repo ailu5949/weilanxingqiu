@@ -665,3 +665,86 @@ class PointlessSummonGuardTests(unittest.TestCase):
         engine.reset_session()
 
         self.assertEqual(self._summon_round(engine, 8).action, ACTION_SUMMON)
+
+
+class 彩虹层要先点准备Tests(unittest.TestCase):
+    """从彩虹1层起，队员进去不是干等，而是**要先点「准备」**队长才开得了局。
+
+    非彩虹层那颗按钮写「等待队长进入挑战」，是纯提示；彩虹层换成「准备」/
+    「取消准备」。三张脸由 `MemberWaitingDetector` 分辨，这里只验分派：
+
+    - 只有「准备」产生点击意图，且用视觉层现场给的坐标（`CLICK_AT`）；
+    - 「取消准备」**绝不能**产生意图——点了就退回未准备，下一帧再点，无限 toggle；
+    - 认不出（`None`）也不点：这一页的两个方向不对称，不点只是干等，点错是死循环。
+    """
+
+    def _snapshot(self, button):
+        from wechat_helper.policy.member_policy import MemberWaitingSnapshot
+
+        return MemberWaitingSnapshot(button=button, button_point=(280, 940))
+
+    def test_未准备时点准备(self):
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        engine = _engine()
+
+        intent = engine.step(
+            "MEMBER_WAITING", 0.95, member_waiting=self._snapshot(ReadyButton.READY)
+        )
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.kind, ActionKind.CLICK_AT)
+        self.assertEqual(intent.point, (280, 940))
+
+    def test_已准备时什么都不点(self):
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        engine = _engine()
+
+        intent = engine.step(
+            "MEMBER_WAITING",
+            0.95,
+            member_waiting=self._snapshot(ReadyButton.CANCEL_READY),
+        )
+
+        self.assertIsNone(intent)
+
+    def test_非彩虹层什么都不点(self):
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        engine = _engine()
+
+        intent = engine.step(
+            "MEMBER_WAITING",
+            0.95,
+            member_waiting=self._snapshot(ReadyButton.WAITING_CAPTAIN),
+        )
+
+        self.assertIsNone(intent)
+
+    def test_认不出按钮时什么都不点(self):
+        from wechat_helper.policy.member_policy import MemberWaitingSnapshot
+
+        engine = _engine()
+
+        for snapshot in (None, MemberWaitingSnapshot()):
+            with self.subTest(快照=snapshot):
+                self.assertIsNone(
+                    engine.step("MEMBER_WAITING", 0.95, member_waiting=snapshot)
+                )
+
+    def test_队长路线不碰这一页(self):
+        """队长在彩虹层看到的仍是「挑战」，这一页不属于他。"""
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        controller = RuntimeController()
+        controller.start()
+        engine = TeamWorkflowEngine(
+            controller=controller, team_mode=TeamMode.CAPTAIN_RECRUIT, min_confidence=0.6
+        )
+
+        intent = engine.step(
+            "MEMBER_WAITING", 0.95, member_waiting=self._snapshot(ReadyButton.READY)
+        )
+
+        self.assertIsNone(intent)

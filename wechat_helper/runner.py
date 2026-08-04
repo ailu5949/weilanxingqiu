@@ -85,6 +85,9 @@ BATTLE_STATE = "BATTLE"
 #: 需要认矿区底部那颗按钮的页面状态。
 MINE_HOME_STATE = "MINE_HOME"
 
+#: 需要认队员等待页底部那颗大按钮的页面状态。彩虹层要在这里先点「准备」。
+MEMBER_WAITING_STATE = "MEMBER_WAITING"
+
 #: 合成日志的去重窗口：最近这么多条结论之内出现过，就不再重复记。
 #:
 #: 取 8 是拿实机日志量出来的——一局 737 条合成决策里其实只有 35 种不同结论，
@@ -188,6 +191,7 @@ class AutomationRunner:
         detector,
         engine: TeamWorkflowEngine,
         recruit_detector=None,
+        member_waiting_detector=None,
         mine_detector=None,
         badge_detector=None,
         executor: ActionExecutor,
@@ -209,6 +213,9 @@ class AutomationRunner:
         self._tracker = tracker
         self._detector = detector
         self._recruit_detector = recruit_detector
+        #: 队员等待页底部那颗大按钮的识别器（准备 / 取消准备 / 等待队长）。
+        #: 缺省为 None——直接构造 runner 的测试大多与队员路线无关。
+        self._member_waiting_detector = member_waiting_detector
         #: 日常任务·矿鼠之家的两个识别器。缺省为 None——直接构造 runner 的测试
         #: 大多与采矿无关，强求它们提供只会让每个测试都多背两行样板。
         self._mine_detector = mine_detector
@@ -305,6 +312,7 @@ class AutomationRunner:
             ACTION_ENTER_MINE,
         )
         from wechat_helper.mine_detector import MainCityBadgeDetector, MineDetector
+        from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.hero_detector import HeroDetector
         from wechat_helper.resource_detector import ResourceDetector
@@ -408,6 +416,7 @@ class AutomationRunner:
                     config.daily_progress_file, limit=config.daily_battle_limit
                 ),
             ),
+            member_waiting_detector=MemberWaitingDetector(),
             mine_detector=MineDetector(),
             badge_detector=MainCityBadgeDetector(),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
@@ -538,6 +547,16 @@ class AutomationRunner:
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
+        # 队员等待页底部那颗大按钮。**坐标要换算回实际客户区**——它是从缩放后的
+        # 画面上量出来的，直接当客户区坐标点出去会落在别处（招募频道那几个坐标
+        # 踩过同一个坑，见 `_to_client_pixels`）。
+        member_waiting = None
+        if state == MEMBER_WAITING_STATE and self._member_waiting_detector is not None:
+            member_waiting = self._scale_snapshot_point(
+                self._member_waiting_detector.detect(frame), "button_point"
+            )
+            logger.debug("队员等待页按钮：%s", member_waiting)
+
         # 日常任务·矿鼠之家。矿区页认底部那颗按钮，主城认矿鼠之家图标上的气泡。
         # **只在对应页面跑**：这两处模板匹配对别的页面毫无意义，每帧都跑纯属浪费。
         mine = (
@@ -554,6 +573,7 @@ class AutomationRunner:
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
+            **self._member_kwargs(member_waiting),
             **self._daily_kwargs(mine, badge),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
@@ -628,6 +648,40 @@ class AutomationRunner:
             logger.warning("战斗结果留档失败（不影响本局）：%s", exc)
         else:
             logger.info("已留档本局战斗结果：%s", path)
+
+    def _member_kwargs(self, member_waiting) -> dict:
+        """没接这个识别器就别给引擎塞它不认识的参数。
+
+        判据与 `_daily_kwargs` 一致：直接构造 runner 的老测试用的是裸
+        `TeamWorkflowEngine`，形参对得上；但有些测试塞的是更早的替身引擎。
+        用「有没有识别器」判断，不去嗅探引擎类型——那种判断读起来永远像在猜。
+        """
+        if self._member_waiting_detector is None:
+            return {}
+        return {"member_waiting": member_waiting}
+
+    def _scale_point(self, point):
+        """把一个坐标从**参考尺度**换算回**实际客户区**。"""
+        if point is None or self._client_size is None:
+            return point
+        if tuple(self._client_size) == REFERENCE_CLIENT_SIZE:
+            return point
+        return (
+            round(point[0] * self._client_size[0] / REFERENCE_CLIENT_SIZE[0]),
+            round(point[1] * self._client_size[1] / REFERENCE_CLIENT_SIZE[1]),
+        )
+
+    def _scale_snapshot_point(self, snapshot, field: str):
+        """换算快照里某一个坐标字段，其余原样保留。"""
+        if snapshot is None:
+            return snapshot
+        point = getattr(snapshot, field, None)
+        scaled = self._scale_point(point)
+        if scaled is point:
+            return snapshot
+        from dataclasses import replace as _replace
+
+        return _replace(snapshot, **{field: scaled})
 
     def _to_client_pixels(self, recruit):
         """把视觉层量出的坐标从**参考尺度**换算回**实际客户区**。

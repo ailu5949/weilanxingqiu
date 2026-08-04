@@ -27,12 +27,17 @@ from wechat_helper.config import (
     ConfigError,
     load_runtime_config,
 )
+from tests._live_config import live_user_payload
 from wechat_helper.policy.battle_policy import MergeRules
 
 
 def _valid_user_payload() -> dict:
-    """真实用户设置的副本，供各用例只改自己关心的那一项。"""
-    return json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
+    """真实用户设置的副本，供各用例只改自己关心的那一项。
+
+    方案名由 `tests._live_config` 钉回「默认方案」——那份文件是使用者天天在改的，
+    不隔离的话他们换个方案就能把本模块十几条用例带红。理由详见该模块。
+    """
+    return live_user_payload()
 
 
 def _valid_preset(role: str) -> dict:
@@ -50,8 +55,7 @@ def _load_user(user: dict, presets: dict[str, dict] | None = None):
 
 def _payloads():
     system = json.loads(DEFAULT_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
-    user = json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
-    return system, user
+    return system, _valid_user_payload()
 
 
 def _load(system: dict, user: dict, presets: dict[str, dict] | None = None):

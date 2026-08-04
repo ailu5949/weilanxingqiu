@@ -609,3 +609,77 @@ class 首页不能被判成主城Tests(unittest.TestCase):
         ):
             with self.subTest(截图=path):
                 self.assertEqual(self._state(path), "MAIN_CITY")
+
+
+class 彩虹层的队员等待页也要认得出Tests(unittest.TestCase):
+    """`MEMBER_WAITING` 的锚点不能取那颗**会变的大按钮**。
+
+    实机会撞上的静默失效：非彩虹层那颗按钮写「等待队长进入挑战」，而从彩虹1层起
+    换成「准备」/「取消准备」。原先三个锚点里的「等待队长文字」取的正是这块地方，
+    彩虹层得分 0.000，三缺一 → `UNKNOWN` → 20 秒后暂停。
+
+    **与「接受战斗邀请」无关**：从招募频道抢到任何彩虹层的队伍，今天就会这样。
+
+    把会变的按钮当锚点是同一个教训的第二次——`UPGRADE_SELECTION` 曾把「刷新按钮」
+    当锚点，本局刷新一用完，同一个面板就认不出来了。
+    """
+
+    #: 队员等待页的四张：非彩虹一张、彩虹两张（未准备/已准备）、接受邀请后一张。
+    _队员四张 = (
+        "用户游戏截图/组队当队员/加入队伍后.png",
+        "用户游戏截图/组队当队员/彩虹2层，队员未准备状态.png",
+        "用户游戏截图/组队当队员/彩虹2层当队员已准备.png",
+        "用户游戏截图/接受组队邀请/03邀请列表点接受则进入队员组队已匹配页面，队员在右侧.png",
+    )
+
+    #: 队长视角的三张。版式极像（同位置的「请离」、同一个「方案」图标），
+    #: 认混的后果是队员去点挑战按钮的位置并按一局计入每日局数。
+    _队长三张 = (
+        "用户游戏截图/Windows图5_匹配成功.png",
+        "用户游戏截图/匹配到队友.png",
+        "用户游戏截图/Windows图3_组队大厅.png",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        signatures = load_page_signatures()
+        cls.signatures = signatures
+        cls.classifier = AnchorPageClassifier(
+            signatures, build_anchor_matcher(signatures)
+        )
+
+    def _state(self, path: str) -> str:
+        with Image.open(path) as image:
+            return self.classifier.classify(image.convert("RGB")).state
+
+    def test_四张队员等待页都判成MEMBER_WAITING(self):
+        for path in self._队员四张:
+            with self.subTest(截图=path):
+                self.assertEqual(self._state(path), "MEMBER_WAITING")
+
+    def test_队长视角的页面不能被判成队员等待页(self):
+        for path in self._队长三张:
+            with self.subTest(截图=path):
+                self.assertNotEqual(self._state(path), "MEMBER_WAITING")
+
+    #: 底部那颗大按钮占的地方（实测整颗按钮的外框）。它的文字随难度层与准备状态
+    #: 而变，取自这块的锚点必然在某一类页面上归零。**不能只按 y 判**——右下角的
+    #: 「方案」图标与它同处一条水平带，却是静态的。
+    _按钮矩形 = (0.26, 0.860, 0.49, 0.086)
+
+    def test_锚点里不许再出现那颗会变的按钮(self):
+        """守住结论本身，而不只是守住当前这几张截图。"""
+        bx, by, bw, bh = self._按钮矩形
+        for anchor in self.signatures["MEMBER_WAITING"].anchors:
+            region = anchor.region
+            相交 = (
+                region.x < bx + bw
+                and bx < region.x + region.width
+                and region.y < by + bh
+                and by < region.y + region.height
+            )
+            with self.subTest(锚点=anchor.name):
+                self.assertFalse(
+                    相交,
+                    msg=f"锚点「{anchor.name}」压在底部大按钮上，那颗按钮的文字会变",
+                )

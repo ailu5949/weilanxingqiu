@@ -25,9 +25,12 @@ from wechat_helper.config import (
     load_runtime_config,
 )
 
+from tests._live_config import live_user_payload
+
 
 def _valid_user_payload() -> dict:
-    return json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
+    """方案名由 `tests._live_config` 钉回「默认方案」，见该模块。"""
+    return live_user_payload()
 
 
 def _load_user(user: dict):

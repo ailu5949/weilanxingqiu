@@ -67,11 +67,10 @@ REQUIRED_REGION_KEYS = [
 
 def _valid_user_payload() -> dict:
     """真实的用户设置副本；与系统配置一样，直接读真文件而不是另抄一份。"""
-    import json
+    from tests._live_config import live_user_payload
 
-    from wechat_helper.config import DEFAULT_USER_CONFIG_PATH
-
-    return json.loads(DEFAULT_USER_CONFIG_PATH.read_text(encoding="utf-8"))
+    # 方案名钉回「默认方案」：那份文件是使用者天天在改的，见 `tests._live_config`。
+    return live_user_payload()
 
 
 def _valid_runtime_payload() -> dict:
