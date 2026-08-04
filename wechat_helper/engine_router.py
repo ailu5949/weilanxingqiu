@@ -1,0 +1,258 @@
+# -*- coding: utf-8 -*-
+"""合作模式与日常任务共用一个窗口、一个主循环，谁来跑由本模块分派。
+
+对 `runner` 而言这里就是「那个引擎」——`step` / `notify_result` / `current_state` /
+`state_version` / `team_mode` 一套接口原样呈现，runner 不需要知道底下有两条流水线。
+
+## 接缝只能是那两页
+
+合作模式的循环**从不经过主城**（`VICTORY_RESULT --点返回--> TEAM_LOBBY_EMPTY`
+直接开下一局），所以「顺手看一眼气泡」不存在，绕道必须是有意的。
+
+只能从「这一局还没投入任何东西」的地方走：
+
+- 队长路线是 `TEAM_LOBBY_EMPTY`——再往下一步就是发布招募；
+- 队员路线是 `COOP_IDLE`——再往下一步就是进聊天窗抢队。
+
+等队友、战斗中、结算页一律不走。**挑战票在开局时就扣掉了**，中途离开等于白赔
+一张——这不是保守，是算过账的：一轮矿换一张票不划算。
+
+## 出去要走路，回来不用
+
+出去那几页各点一次左下返回箭头，一层层退到主城；**退几层不预设**，落到哪一页
+由状态机接着判，认不出的页面交给既有的未知页面宽限逻辑。
+
+回来是白送的：矿区返回落在领地页，而领地页正是合作模式的起点
+（`MAIN_CITY --点合作模式--> COOP_IDLE`）。所以这里没有任何「回去继续打」的代码。
+
+## 一处必须记着的副作用
+
+绕道会经过主城，而 `TeamWorkflowEngine` 进入 `MAIN_CITY` 时会 `reset_session()`。
+在上面那两个接缝上它是**无害的**——那时会话本来就是干净的（还没发招募、还没挑战）。
+但接缝一旦挪到别处（比如挪到 `INVITE_DIALOG`），这条就会变成「绕一趟回来，程序
+忘了自己已经发过招募」，而且日志上看不出异常。挪之前先想清楚这一条。
+"""
+from __future__ import annotations
+
+import logging
+import time
+
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.daily_workflow import ACTION_BACK_ARROW
+from wechat_helper.policy.mine_policy import MineBadge, MineSnapshot, detour_due
+
+logger = logging.getLogger(__name__)
+
+#: 可以从这里绕道出去的页面。两者都是各自路线的「还没投入」点。
+#:
+#: 顺带一提，它们也正是**左下返回箭头存在**的两页——出去要靠点它，接缝在别处
+#: 也没有出口可用。
+DETOUR_SEAM_STATES = frozenset({"TEAM_LOBBY_EMPTY", "COOP_IDLE"})
+
+#: 绕道途中，这些页面归日常任务引擎管。
+_DAILY_STATES = frozenset({"MAIN_CITY", "MINE_HOME", "MINE_HIRE_DIALOG"})
+
+
+class EngineRouter:
+    """在合作模式引擎与日常任务引擎之间分派。"""
+
+    def __init__(
+        self,
+        *,
+        team_engine,
+        daily_engine,
+        settings,
+        coop_enabled: bool,
+        clock=time.monotonic,
+        daily_progress=None,
+    ) -> None:
+        self._team = team_engine
+        self._daily = daily_engine
+        self._settings = settings
+        self._coop_enabled = coop_enabled
+        self._clock = clock
+        #: 「打了几局」直接跟着既有的每日进度走，**不另数一遍**。两处各数各的话，
+        #: 迟早会出现一处漏记而另一处照记的分歧日，而这类分歧没有任何报错。
+        self._daily_progress = daily_progress
+        self._seen_completed = daily_progress.completed if daily_progress else 0
+        self._detouring = False
+        self._last_check_at = clock()
+        self._games_since_check = 0
+
+    # ------------------------------------------------------------------ 状态
+
+    @property
+    def detouring(self) -> bool:
+        """此刻是不是正在绕道（控制权在日常任务引擎手上）。"""
+        return self._detouring or self._daily_only
+
+    @property
+    def _daily_only(self) -> bool:
+        """合作模式关掉、只跑日常任务。"""
+        return self._daily_enabled and not self._coop_enabled
+
+    @property
+    def _daily_enabled(self) -> bool:
+        return self._settings.enabled and self._settings.mine.auto_mine
+
+    @property
+    def _active(self):
+        return self._daily if self.detouring else self._team
+
+    @property
+    def current_state(self) -> str:
+        return self._active.current_state
+
+    @property
+    def state_version(self) -> int:
+        return self._active.state_version
+
+    @property
+    def team_engine(self):
+        """底下那台合作模式引擎。
+
+        给装配层的白盒测试用——它们要核对「配置里的难度层/棋盘坐标真的送到了
+        引擎手上」，而那种接缝正是本项目反复出问题的地方（技能优先级读错文件、
+        动作名没登记），不该因为中间多了一层分派就查不了。
+        """
+        return self._team
+
+    @property
+    def team_mode(self):
+        """转发给合作模式引擎——棋盘镜像判据靠它。
+
+        转丢了的表现是当队员时把英雄拖到**队友的棋盘上**，而日志一切正常。
+        """
+        return self._team.team_mode
+
+    def record_game_finished(self) -> None:
+        """打完一局。按局数触发的那一路靠它计数。
+
+        接了 `daily_progress` 时不必手工调它——`step` 每帧会自己对一次账。
+        """
+        self._games_since_check += 1
+
+    def _sync_games(self) -> None:
+        """把每日进度的增量搬进本轮计数。
+
+        只认**增加**：跨天时 `completed` 会清零，那不是「打了负几局」。
+        """
+        if self._daily_progress is None:
+            return
+        completed = self._daily_progress.completed
+        if completed > self._seen_completed:
+            self._games_since_check += completed - self._seen_completed
+        self._seen_completed = completed
+
+    # ------------------------------------------------------------------ 分派
+
+    def step(
+        self,
+        state: str,
+        confidence: float,
+        lobby=None,
+        cards=None,
+        battle=None,
+        recruit=None,
+        *,
+        mine: MineSnapshot | None = None,
+        badge: MineBadge = MineBadge.NONE,
+    ) -> ActionIntent | None:
+        if not self._daily_enabled:
+            # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
+            return self._team.step(state, confidence, lobby, cards, battle, recruit)
+
+        self._sync_games()
+
+        if self._daily_only:
+            return self._step_daily(state, confidence, mine=mine, badge=badge)
+
+        if self._detouring:
+            return self._step_detour(state, confidence, lobby, cards, battle, recruit,
+                                     mine=mine, badge=badge)
+
+        if state in DETOUR_SEAM_STATES and self._detour_due():
+            logger.info(
+                "该去看一眼矿了（距上次 %.0f 分钟、打了 %s 局），从「%s」绕道去主城",
+                (self._clock() - self._last_check_at) / 60,
+                self._games_since_check,
+                state,
+            )
+            self._detouring = True
+            self._daily.reset_round()
+            return self._back_arrow(state, confidence)
+
+        return self._team.step(state, confidence, lobby, cards, battle, recruit)
+
+    def _step_detour(
+        self, state, confidence, lobby, cards, battle, recruit, *, mine, badge
+    ) -> ActionIntent | None:
+        """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
+        if state in _DAILY_STATES:
+            intent = self._daily.step(state, confidence, mine=mine, badge=badge)
+            if self._daily.finished:
+                self._end_detour()
+            return intent
+        if state in DETOUR_SEAM_STATES:
+            return self._back_arrow(state, confidence)
+        # 路上落到别的页面（首页、加载中……）：交回合作模式引擎，它认得首页并会
+        # 自愈回主城。认不出的页面它会返回 None，由既有的宽限逻辑接住。
+        return self._team.step(state, confidence, lobby, cards, battle, recruit)
+
+    def _step_daily(self, state, confidence, *, mine, badge) -> ActionIntent | None:
+        """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""
+        if self._daily.finished and self._detour_due():
+            self._reset_budget()
+            self._daily.reset_round()
+        return self._daily.step(state, confidence, mine=mine, badge=badge)
+
+    def _detour_due(self) -> bool:
+        return detour_due(
+            elapsed_seconds=self._clock() - self._last_check_at,
+            games_since=self._games_since_check,
+            settings=self._settings.mine,
+        )
+
+    def _end_detour(self) -> None:
+        """一轮做完，把控制权交回合作模式。
+
+        **计时与局数都要清零**，哪怕这一趟什么都没干（没气泡、白跑一趟）。不清的话
+        回到大厅立刻又满足条件，程序会在「进副本」和「去矿区」之间来回横跳，
+        一局也打不成。
+        """
+        self._detouring = False
+        self._reset_budget()
+
+    def _reset_budget(self) -> None:
+        self._last_check_at = self._clock()
+        self._games_since_check = 0
+
+    def _back_arrow(self, state: str, confidence: float) -> ActionIntent:
+        return ActionIntent(
+            action=ACTION_BACK_ARROW,
+            kind=ActionKind.CLICK,
+            state=state,
+            state_version=self._team.state_version,
+            confidence=confidence,
+            reason="绕道去矿鼠之家，先退回主城",
+        )
+
+    # ------------------------------------------------------------------ 回填
+
+    def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
+        """回填执行结果。绕道途中归日常任务引擎，其余归合作模式引擎。
+
+        **左下返回箭头是共用的**：矿区里它是「离开」，合作模式那几页它是「往外退
+        一层」。按当前归属分派即可——绕道途中在合作页点的那几下，日常任务引擎
+        本来也不认识它们。
+        """
+        if not self._daily_enabled:
+            self._team.notify_result(intent, outcome)
+            return
+        if self.detouring and intent.state in _DAILY_STATES:
+            self._daily.notify_result(intent, outcome)
+            if self._daily.finished:
+                self._end_detour()
+            return
+        if not self.detouring:
+            self._team.notify_result(intent, outcome)

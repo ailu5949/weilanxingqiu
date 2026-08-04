@@ -23,7 +23,7 @@ from wechat_helper.daily_workflow import (
     ACTION_COLLECT_ORE,
     ACTION_CONFIRM_HIRE,
     ACTION_ENTER_MINE,
-    ACTION_LEAVE_MINE,
+    ACTION_BACK_ARROW,
     ACTION_OPEN_HIRE,
     MAX_MINE_ACTIONS,
     DailyTaskEngine,
@@ -114,7 +114,7 @@ class MineHomeBranchTests(unittest.TestCase):
 
         intent = _run(engine, "MINE_HOME", mine=_snapshot(None))
 
-        self.assertEqual(intent.action, ACTION_LEAVE_MINE)
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
         self.assertTrue(engine.finished)
 
     def test_读不出快照也走人不暂停(self):
@@ -125,7 +125,7 @@ class MineHomeBranchTests(unittest.TestCase):
 
         intent = engine.step("MINE_HOME", 0.95, mine=None)
 
-        self.assertEqual(intent.action, ACTION_LEAVE_MINE)
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
         self.assertIs(controller.state, RuntimeState.RUNNING)
 
 
@@ -150,7 +150,7 @@ class HireDialogTests(unittest.TestCase):
 
         intent = _run(engine, "MINE_HOME", mine=_snapshot(MineAction.HIRE))
 
-        self.assertEqual(intent.action, ACTION_LEAVE_MINE)
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
         self.assertTrue(engine.finished)
 
 
@@ -178,7 +178,7 @@ class WholeRoundTests(unittest.TestCase):
                 ACTION_COLLECT_ORE,
                 ACTION_OPEN_HIRE,
                 ACTION_CONFIRM_HIRE,
-                ACTION_LEAVE_MINE,
+                ACTION_BACK_ARROW,
             ],
         )
         self.assertTrue(engine.finished)
@@ -205,7 +205,7 @@ class GuardRailTests(unittest.TestCase):
 
         intent = _run(engine, "MINE_HOME", mine=_snapshot(MineAction.HIRE))
 
-        self.assertEqual(intent.action, ACTION_LEAVE_MINE)
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
         self.assertTrue(engine.finished)
 
     def test_被门控拒绝的点击不计入上限(self):

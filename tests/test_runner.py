@@ -342,7 +342,7 @@ class MergeWiringTests(unittest.TestCase):
     def test_build_resolves_slot_coordinates(self):
         runner = AutomationRunner.build(RuntimeController())
 
-        point = runner._engine._slot_point(4)  # noqa: SLF001
+        point = runner._engine.team_engine._slot_point(4)  # noqa: SLF001
 
         self.assertIsNotNone(point, msg="格位坐标换算必须接上，否则合成一律暂停")
         self.assertEqual(len(point), 2)
@@ -1545,7 +1545,7 @@ class RecruitWiringTests(unittest.TestCase):
         runner = AutomationRunner.build(controller=_running_controller())
 
         self.assertEqual(
-            runner._engine._difficulty_layers,  # noqa: SLF001
+            runner._engine.team_engine._difficulty_layers,  # noqa: SLF001
             load_runtime_config().roles["队员"].difficulty_layers,
         )
 
@@ -1633,7 +1633,7 @@ class MirroredBoardWiringTests(unittest.TestCase):
             runner = AutomationRunner.build(
                 _running_controller(), runtime_config=_config(team_mode=mode)
             )
-            slot_point = runner._engine._slot_point  # noqa: SLF001
+            slot_point = runner._engine.team_engine._slot_point  # noqa: SLF001
             points[mode] = [slot_point(index) for index in range(12)]
 
         width = _config().client_size[0]

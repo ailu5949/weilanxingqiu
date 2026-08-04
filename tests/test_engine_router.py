@@ -1,0 +1,344 @@
+# -*- coding: utf-8 -*-
+"""合作模式与日常任务共用一个窗口、一个主循环，谁来跑由这里分派。
+
+## 接缝为什么只能是那两页
+
+合作模式的循环**从不经过主城**（`VICTORY_RESULT → 点返回 → TEAM_LOBBY_EMPTY`
+直接开下一局），所以「顺手看一眼气泡」不存在，必须是一次有意的绕道。
+
+绕道只能从「这一局还没投入任何东西」的地方走：
+
+- 队长路线是 `TEAM_LOBBY_EMPTY`——再往下一步就是发布招募；
+- 队员路线是 `COOP_IDLE`——再往下一步就是进聊天窗抢队。
+
+等队友、战斗中、结算页一律不走：挑战票**在开局时就扣掉了**，中途离开等于白赔
+一张。这条不是保守，是算过账的。
+"""
+from __future__ import annotations
+
+import unittest
+
+from wechat_helper.actions import ActionOutcome
+from wechat_helper.config import DailyTaskSettings, MineSettings, TeamMode
+from wechat_helper.daily_workflow import (
+    ACTION_BACK_ARROW,
+    ACTION_ENTER_MINE,
+    DailyTaskEngine,
+)
+from wechat_helper.engine_router import EngineRouter
+from wechat_helper.policy.mine_policy import MineAction, MineBadge, MineSnapshot
+from wechat_helper.runtime import RuntimeController
+from wechat_helper.team_workflow import (
+    ACTION_ENTER_COOP_MODE,
+    ACTION_OPEN_CHAT,
+    ACTION_OPEN_INVITE_LIST,
+    TeamWorkflowEngine,
+)
+
+
+def _settings(*, enabled=True, **kwargs) -> DailyTaskSettings:
+    mine = dict(
+        auto_mine=True,
+        check_interval_minutes=30,
+        check_every_games=5,
+        auto_buy_compass=False,
+        daily_buy_quantity=0,
+        gem_floor=500,
+    )
+    mine.update(kwargs)
+    return DailyTaskSettings(enabled=enabled, mine=MineSettings(**mine))
+
+
+class _Clock:
+    """手推的时钟。绕道判定看的是「过了多久」，用真实时间没法测。"""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _router(*, coop_enabled=True, team_mode=TeamMode.CAPTAIN_RECRUIT, clock=None, **kwargs):
+    controller = RuntimeController()
+    controller.start()
+    settings = _settings(**kwargs)
+    clock = clock or _Clock()
+    return EngineRouter(
+        team_engine=TeamWorkflowEngine(
+            controller=controller, team_mode=team_mode, min_confidence=0.6
+        ),
+        daily_engine=DailyTaskEngine(controller=controller, settings=settings),
+        settings=settings,
+        coop_enabled=coop_enabled,
+        clock=clock,
+    ), clock
+
+
+def _mine(button: MineAction | None) -> MineSnapshot:
+    return MineSnapshot(button=button, button_point=(280, 890) if button else None)
+
+
+class TransparentWhenDailyIsOffTests(unittest.TestCase):
+    """日常任务没开时，router 必须完全等于原来的合作模式引擎。"""
+
+    def test_整节关掉时是透明的(self):
+        router, clock = _router(enabled=False)
+        clock.now = 99999.0
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+    def test_自动采矿关掉时是透明的(self):
+        router, clock = _router(auto_mine=False)
+        clock.now = 99999.0
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+
+class OnlyDailyTests(unittest.TestCase):
+    """合作模式关掉、只跑采矿。"""
+
+    def test_合作模式关掉时恒走日常任务(self):
+        router, _clock = _router(coop_enabled=False)
+
+        intent = router.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)
+
+        self.assertEqual(intent.action, ACTION_ENTER_MINE)
+
+    def test_一轮做完后到点会再开一轮(self):
+        """只跑采矿时程序常驻主城，靠间隔反复来看。做完就不再开的话它会停死。"""
+        router, clock = _router(coop_enabled=False)
+        router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)  # 没气泡，这一轮结束
+
+        clock.now = 31 * 60
+        intent = router.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)
+
+        self.assertEqual(intent.action, ACTION_ENTER_MINE)
+
+
+class DetourSeamTests(unittest.TestCase):
+    """两个都开着时，只在安全接缝上绕道。"""
+
+    def test_不到点就照常打副本(self):
+        router, clock = _router()
+        clock.now = 60.0
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+    def test_到点了在组队大厅才绕道(self):
+        router, clock = _router()
+        clock.now = 31 * 60
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+
+    def test_队员路线的接缝是合作模式待机页(self):
+        """队员不经过组队大厅——它从待机页直接进聊天窗抢队。"""
+        router, clock = _router(team_mode=TeamMode.MEMBER_JOIN)
+        clock.now = 31 * 60
+
+        intent = router.step("COOP_IDLE", 0.95)
+
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+
+    def test_等队友时绝不绕道(self):
+        """票在开局时就扣掉了，中途离开等于白赔一张。"""
+        router, clock = _router()
+        clock.now = 99999.0
+
+        intent = router.step("TEAM_READY", 0.95, lobby=None)
+
+        self.assertNotEqual(intent.action if intent else "", ACTION_BACK_ARROW)
+
+    def test_战斗中绝不绕道(self):
+        router, clock = _router()
+        clock.now = 99999.0
+
+        router.step("BATTLE", 0.95, battle=None)
+
+        self.assertFalse(router.detouring)
+
+    def test_结算页绝不绕道(self):
+        router, clock = _router()
+        clock.now = 99999.0
+
+        router.step("VICTORY_RESULT", 0.95)
+
+        self.assertFalse(router.detouring)
+
+
+class DetourLifecycleTests(unittest.TestCase):
+    """绕出去，做完，回来。"""
+
+    def test_绕道途中主城交给日常任务(self):
+        router, clock = _router()
+        clock.now = 31 * 60
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        intent = router.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)
+
+        self.assertEqual(intent.action, ACTION_ENTER_MINE)
+
+    def test_做完自动切回合作模式(self):
+        """回程不用写：矿区返回落在主城，而主城正是合作模式的起点。"""
+        router, clock = _router()
+        clock.now = 31 * 60
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+        intent = router.step("MINE_HOME", 0.95, mine=_mine(None))
+        router.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertFalse(router.detouring)
+        self.assertEqual(
+            router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE).action,
+            ACTION_ENTER_COOP_MODE,
+        )
+
+    def test_做完之后计时重新起算(self):
+        """不重置的话，回到大厅立刻又满足条件，会在「进副本」和「去矿区」之间
+        来回横跳，一局也打不成。"""
+        router, clock = _router()
+        clock.now = 31 * 60
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+        intent = router.step("MINE_HOME", 0.95, mine=_mine(None))
+        router.notify_result(intent, ActionOutcome.EXECUTED)
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+    def test_没气泡那一趟也算数(self):
+        """白跑一趟同样要重新计时，否则每一帧都会再想去看一眼。"""
+        router, clock = _router()
+        clock.now = 31 * 60
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+        router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+
+        self.assertFalse(router.detouring)
+        self.assertEqual(
+            router.step("TEAM_LOBBY_EMPTY", 0.95).action, ACTION_OPEN_INVITE_LIST
+        )
+
+
+class GameCountTriggerTests(unittest.TestCase):
+    """按局数触发：局数从既有的每日进度里读，不另数一遍。"""
+
+    def test_打够局数也会绕道(self):
+        router, clock = _router()
+        clock.now = 60.0
+        for _ in range(5):
+            router.record_game_finished()
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+
+    def test_局数在绕道之后清零(self):
+        router, clock = _router()
+        clock.now = 60.0
+        for _ in range(5):
+            router.record_game_finished()
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+        intent = router.step("MINE_HOME", 0.95, mine=_mine(None))
+        router.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(
+            router.step("TEAM_LOBBY_EMPTY", 0.95).action, ACTION_OPEN_INVITE_LIST
+        )
+
+    def test_按局数填零时只看时间(self):
+        router, clock = _router(check_every_games=0)
+        clock.now = 60.0
+        for _ in range(50):
+            router.record_game_finished()
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+
+class ForwardedInterfaceTests(unittest.TestCase):
+    """runner 只认一套引擎接口，router 必须把该转的都转过去。"""
+
+    def test_组队路线转发给合作模式引擎(self):
+        """棋盘镜像判据靠它——转丢了会把英雄拖到队友的棋盘上。"""
+        router, _clock = _router(team_mode=TeamMode.MEMBER_JOIN)
+
+        self.assertIs(router.team_mode, TeamMode.MEMBER_JOIN)
+
+    def test_页面状态与版本跟着当前引擎走(self):
+        """执行器拿它判过期意图。转错了会把好意图当成过期的丢掉。"""
+        router, clock = _router()
+        router.step("COOP_IDLE", 0.95)
+
+        self.assertEqual(router.current_state, "COOP_IDLE")
+
+        clock.now = 31 * 60
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+        router.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)
+
+        self.assertEqual(router.current_state, "MAIN_CITY")
+
+    def test_队员路线绕道时不会误认成被请离(self):
+        """队员路线靠「从等待页掉出来」判断被队长请离。绕道是自己走的，
+        不能算被踢——算了的话会白白重跑一遍难度筛选。"""
+        router, clock = _router(team_mode=TeamMode.MEMBER_JOIN)
+        clock.now = 31 * 60
+
+        intent = router.step("COOP_IDLE", 0.95)
+
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+        self.assertNotEqual(intent.action, ACTION_OPEN_CHAT)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class WiringTests(unittest.TestCase):
+    """装配层真的把两条流水线接上了吗。
+
+    这类「接缝」测试在本项目救过好几次场：技能优先级读错文件、队员路线的动作名
+    没登记进点击点表——两者都是单测全绿、实机才炸的那种。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from wechat_helper.runner import AutomationRunner
+
+        controller = RuntimeController()
+        controller.start()
+        cls.runner = AutomationRunner.build(controller)
+
+    def test_装出来的引擎是分派器(self):
+        from wechat_helper.engine_router import EngineRouter
+
+        self.assertIsInstance(self.runner._engine, EngineRouter)  # noqa: SLF001
+
+    def test_矿区与气泡识别器都装上了(self):
+        """漏一个的表现是那一半永远拿不到快照：矿区认不出按钮就直接走人、
+        主城气泡恒为「无」就永远不进去。两种都不报错。"""
+        self.assertIsNotNone(self.runner._mine_detector)  # noqa: SLF001
+        self.assertIsNotNone(self.runner._badge_detector)  # noqa: SLF001
+
+    def test_三个固定坐标的动作都登记了点击点(self):
+        """漏登记的表现是实机上每帧 `rejected_unregistered_action` 刷屏。"""
+        from wechat_helper.daily_workflow import (
+            ACTION_CONFIRM_HIRE,
+            ACTION_ENTER_MINE,
+        )
+
+        points = self.runner._executor._click_points  # noqa: SLF001
+        for action in (ACTION_ENTER_MINE, ACTION_CONFIRM_HIRE, ACTION_BACK_ARROW):
+            with self.subTest(动作=action):
+                self.assertIn(action, points)
+
+    def test_合作模式引擎仍然拿得到(self):
+        """棋盘坐标、难度层这些接缝的核对要靠它。"""
+        self.assertIsNotNone(self.runner._engine.team_engine)  # noqa: SLF001

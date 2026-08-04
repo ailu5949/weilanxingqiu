@@ -57,8 +57,15 @@ ACTION_COLLECT_ORE = "一键收矿"
 ACTION_OPEN_HIRE = "一键雇佣"
 #: 弹框里那颗大按钮——真正执行雇佣的是它。
 ACTION_CONFIRM_HIRE = "弹框一键雇佣"
-#: 矿区左下角那个返回箭头，点了回领地页（主城）。
-ACTION_LEAVE_MINE = "矿区返回按钮"
+#: 左下角那个返回箭头。
+#:
+#: **合作模式待机页、组队大厅、矿区页三处的它在完全相同的相对位置**（实测三张截图
+#: 裁同一块区域，箭头都在），所以只登记一个动作名、一处坐标。分成「矿区返回」
+#: 「合作页返回」两个动作的话，坐标就有了两处来源——而它们指的是同一个像素。
+#:
+#: 用途因此有两种：矿区里点它回领地页（主城）；绕道出发时在合作模式那几页点它，
+#: 一层层退到主城。退几层不预设，落到哪一页由状态机接着判。
+ACTION_BACK_ARROW = "左下返回箭头"
 
 #: 一轮里最多点多少下就强制收工。
 #:
@@ -170,7 +177,7 @@ class DailyTaskEngine:
 
     def _leave(self, state: str, confidence: float, reason: str) -> ActionIntent:
         return replace(
-            self._make_intent(ACTION_LEAVE_MINE, state, confidence), reason=reason
+            self._make_intent(ACTION_BACK_ARROW, state, confidence), reason=reason
         )
 
     def _make_intent(self, action: str, state: str, confidence: float) -> ActionIntent:
@@ -196,5 +203,5 @@ class DailyTaskEngine:
         self._actions_taken += 1
         if intent.action == ACTION_CONFIRM_HIRE:
             self._hired = True
-        elif intent.action == ACTION_LEAVE_MINE:
+        elif intent.action == ACTION_BACK_ARROW:
             self._finished = True

@@ -47,6 +47,7 @@ from wechat_helper.policy.battle_policy import (
     MergeRules,
     decide_merge,
 )
+from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
@@ -81,6 +82,9 @@ UPGRADE_STATES = frozenset(_UPGRADE_STATES)
 #: 需要识别棋盘格位与银币/费用的页面状态。
 BATTLE_STATE = "BATTLE"
 
+#: 需要认矿区底部那颗按钮的页面状态。
+MINE_HOME_STATE = "MINE_HOME"
+
 #: 合成日志的去重窗口：最近这么多条结论之内出现过，就不再重复记。
 #:
 #: 取 8 是拿实机日志量出来的——一局 737 条合成决策里其实只有 35 种不同结论，
@@ -113,6 +117,50 @@ REFERENCE_CLIENT_SIZE = (598, 1116)
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
 
+def _build_engine(*, controller, config, slot_point, daily_progress):
+    """装出「那个引擎」——底下可能是一条流水线，也可能是两条。
+
+    合作模式与日常任务共用同一个窗口、同一个主循环，由 `EngineRouter` 分派；
+    runner 只认一套引擎接口，感觉不到底下有几条。
+
+    **日常任务没开时 router 是透明的**（`step` 直接转发），所以这里不做分支——
+    分支会长出「两种装配方式」，而那正是最容易漂移的东西。
+    """
+    from wechat_helper.daily_workflow import DailyTaskEngine
+    from wechat_helper.engine_router import EngineRouter
+
+    team = TeamWorkflowEngine(
+        controller=controller,
+        min_confidence=config.min_state_confidence,
+        team_mode=config.team_mode,
+        claim_double_reward=config.claim_double_reward,
+        invite_timeout_seconds=config.invite_timeout_seconds,
+        chest_retry_seconds=config.chest_retry_seconds,
+        # 按**当前路线对应的角色**取技能表。这里原先写死读全局那份
+        # `技能/技能选择优先级.txt`，于是配置里两个角色各自的技能优先级
+        # 从来没生效过——校验照样通过、日志照样安静，实机用的是另一份表
+        # （实测两者顺序完全不同）。技能表搬进用户设置.json 时一并修好。
+        skill_priorities=config.roles[
+            "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
+        ].skill_priorities,
+        difficulty_layers=config.roles["队员"].difficulty_layers,
+        slot_point=slot_point,
+        daily_progress=daily_progress,
+        unknown_grace_seconds=config.unknown_grace_seconds,
+    )
+    return EngineRouter(
+        team_engine=team,
+        daily_engine=DailyTaskEngine(
+            controller=controller,
+            settings=config.daily_tasks,
+            min_confidence=config.min_state_confidence,
+        ),
+        settings=config.daily_tasks,
+        coop_enabled=config.play_as_captain or config.play_as_member,
+        daily_progress=daily_progress,
+    )
+
+
 @dataclass(frozen=True)
 class TickReport:
     """一次 tick 的结果，供调用方记录与测试断言。"""
@@ -137,6 +185,8 @@ class AutomationRunner:
         detector,
         engine: TeamWorkflowEngine,
         recruit_detector=None,
+        mine_detector=None,
+        badge_detector=None,
         executor: ActionExecutor,
         card_detector=None,
         board_detector=None,
@@ -156,6 +206,10 @@ class AutomationRunner:
         self._tracker = tracker
         self._detector = detector
         self._recruit_detector = recruit_detector
+        #: 日常任务·矿鼠之家的两个识别器。缺省为 None——直接构造 runner 的测试
+        #: 大多与采矿无关，强求它们提供只会让每个测试都多背两行样板。
+        self._mine_detector = mine_detector
+        self._badge_detector = badge_detector
         self._card_detector = card_detector
         self._board_detector = board_detector
         self._resource_detector = resource_detector
@@ -242,6 +296,12 @@ class AutomationRunner:
             ACTION_OPEN_DIFFICULTY_PICKER,
             ACTION_CLOSE_DIFFICULTY_PICKER,
         )
+        from wechat_helper.daily_workflow import (
+            ACTION_BACK_ARROW,
+            ACTION_CONFIRM_HIRE,
+            ACTION_ENTER_MINE,
+        )
+        from wechat_helper.mine_detector import MainCityBadgeDetector, MineDetector
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.hero_detector import HeroDetector
         from wechat_helper.resource_detector import ResourceDetector
@@ -276,6 +336,11 @@ class AutomationRunner:
             ACTION_SWITCH_TO_RECRUIT_TAB,
             ACTION_OPEN_DIFFICULTY_PICKER,
             ACTION_CLOSE_DIFFICULTY_PICKER,
+            # 日常任务·矿鼠之家。「一键收矿」「一键雇佣」**不在这里**——它们的
+            # 坐标由视觉层现场给（`CLICK_AT`），与招募频道那个「加入」同一条路。
+            ACTION_ENTER_MINE,
+            ACTION_CONFIRM_HIRE,
+            ACTION_BACK_ARROW,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -332,27 +397,16 @@ class AutomationRunner:
             resource_detector=ResourceDetector.build(regions=regions),
             hero_detector=HeroDetector.build(),
             star_detector=StarDetector.build(),
-            engine=TeamWorkflowEngine(
+            engine=_build_engine(
                 controller=controller,
-                min_confidence=config.min_state_confidence,
-                team_mode=config.team_mode,
-                claim_double_reward=config.claim_double_reward,
-                invite_timeout_seconds=config.invite_timeout_seconds,
-                chest_retry_seconds=config.chest_retry_seconds,
-                # 按**当前路线对应的角色**取技能表。这里原先写死读全局那份
-                # `技能/技能选择优先级.txt`，于是配置里两个角色各自的技能优先级
-                # 从来没生效过——校验照样通过、日志照样安静，实机用的是另一份表
-                # （实测两者顺序完全不同）。技能表搬进用户设置.json 时一并修好。
-                skill_priorities=config.roles[
-                    "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
-                ].skill_priorities,
-                difficulty_layers=config.roles["队员"].difficulty_layers,
+                config=config,
                 slot_point=slot_point,
                 daily_progress=DailyProgress(
                     config.daily_progress_file, limit=config.daily_battle_limit
                 ),
-                unknown_grace_seconds=config.unknown_grace_seconds,
             ),
+            mine_detector=MineDetector(),
+            badge_detector=MainCityBadgeDetector(),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
             executor=ActionExecutor.build(
                 controller,
@@ -481,9 +535,23 @@ class AutomationRunner:
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
+        # 日常任务·矿鼠之家。矿区页认底部那颗按钮，主城认矿鼠之家图标上的气泡。
+        # **只在对应页面跑**：这两处模板匹配对别的页面毫无意义，每帧都跑纯属浪费。
+        mine = (
+            self._mine_detector.detect(frame)
+            if state == MINE_HOME_STATE and self._mine_detector is not None
+            else None
+        )
+        badge = (
+            self._badge_detector.detect(frame)
+            if state == "MAIN_CITY" and self._badge_detector is not None
+            else MineBadge.NONE
+        )
+
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
-            state, detection.confidence, lobby, cards, battle, recruit
+            state, detection.confidence, lobby, cards, battle, recruit,
+            **self._daily_kwargs(mine, badge),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
@@ -511,6 +579,17 @@ class AutomationRunner:
             outcome=outcome,
             lobby=lobby,
         )
+
+    def _daily_kwargs(self, mine, badge) -> dict:
+        """两个识别器都没有 = 这个 runner 没接日常任务，别给引擎塞它不认识的参数。
+
+        直接构造 runner 的测试大多用的是裸 `TeamWorkflowEngine`，它的 `step` 没有
+        `mine`/`badge` 两个形参。装配层（`build`）两样一起给，所以用「有没有识别器」
+        判断即可——不必去嗅探引擎的类型，那种判断读起来永远像在猜。
+        """
+        if self._mine_detector is None and self._badge_detector is None:
+            return {}
+        return {"mine": mine, "badge": badge}
 
     def _record_battle_result(self, frame: Image.Image, state: str) -> None:
         """开启开关时，把结算页存成 ``战斗记录/年-月-日/时分秒_胜利.png``。
