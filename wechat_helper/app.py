@@ -24,9 +24,9 @@ _EXECUTED_OUTCOMES = EXECUTED_OUTCOMES
 def build_asset_summary(hero_root: Path) -> dict[str, int]:
     """素材数量小结。
 
-    技能优先级的条数不在这里——它现在住在 `用户设置.json` 里、而且**每个角色
-    各一份**，不再是一个可以用一个数字概括的全局量。条数与两类缺口由
-    :func:`preflight_check` 逐角色报出。
+    技能优先级的条数不在这里——它住在**各角色的方案文件**
+    （`config/方案/{角色}/{当前方案}.json`）里，每个角色各一份，不再是一个可以用
+    一个数字概括的全局量。条数与两类缺口由 :func:`preflight_check` 逐角色报出。
     """
     catalog = AssetCatalog(hero_root)
     return {
@@ -341,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
         + "，".join(
             f"{role} {count} 条" for role, count in report["技能优先级条数"].items()
         )
-        + "　← 存在 用户设置.json 的各角色小节里"
+        + "　← 存在 config/方案/{角色}/{当前方案}.json 里，不在 用户设置.json"
     )
     for role, missing in report["技能缺卡片模板"].items():
         if missing:
