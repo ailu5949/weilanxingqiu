@@ -69,10 +69,23 @@ def _digit_mask(rgb: np.ndarray) -> np.ndarray:
     return (white | red).astype(np.uint8)
 
 
-def _segment(rgb: np.ndarray) -> list[_Glyph]:
+def dark_digit_mask(rgb: np.ndarray) -> np.ndarray:
+    """**深字浅底**的数字掩码，与 `_digit_mask` 正好相反。
+
+    游戏里有两套数字：战斗页那种深底白字（买不起时变红），和弹框里这种浅底深字
+    （「今日可购买 95/99」）。默认掩码只留白字与红字，套到后者上会把整行滤成空白
+    ——曾经据此得出「这行读不出来」的结论，那是错的：**是掩码不对，不是字体不行**。
+    换成这个掩码后同一行切得干干净净。
+    """
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    value, saturation = hsv[:, :, 2], hsv[:, :, 1]
+    return ((value < 150) & (saturation < 120)).astype(np.uint8)
+
+
+def _segment(rgb: np.ndarray, mask=None) -> list[_Glyph]:
     """切出区域内的字形，按从左到右排列。"""
     count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
-        _digit_mask(rgb), connectivity=8
+        (mask or _digit_mask)(rgb), connectivity=8
     )
     candidates = []
     for index in range(1, count):
@@ -122,9 +135,13 @@ class TextRecognizer:
         *,
         templates: dict[str, list[np.ndarray]],
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        mask=None,
     ) -> None:
         self._templates = templates
         self._threshold = threshold
+        #: 切分用哪套掩码。默认是深底白字那套（战斗页、顶栏钻石数）；
+        #: 浅底深字的地方（购买弹框里的「今日可购买」）要传 `dark_digit_mask`。
+        self._mask = mask
 
     @classmethod
     def build(
@@ -168,7 +185,7 @@ class TextRecognizer:
     def read_int(self, frame: Image.Image, region: Region) -> int | None:
         """读出区域内的整数；读不出或为缩写值（如 1.1K）时返回 ``None``。"""
         rgb = np.asarray(frame.convert("RGB").crop(region.to_pixels(*frame.size)))
-        glyphs = _segment(rgb)
+        glyphs = _segment(rgb, self._mask)
         if not glyphs:
             return None
 

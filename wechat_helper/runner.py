@@ -86,6 +86,9 @@ BATTLE_STATE = "BATTLE"
 #: 需要认矿区底部那颗按钮的页面状态。
 MINE_HOME_STATE = "MINE_HOME"
 
+#: 兑换黄金罗盘那条支线的两页。要读钻石与价格，还要给出三个落点。
+MINE_SHOP_STATES = frozenset({"MINE_EXCHANGE_SHOP", "MINE_ITEM_PURCHASE"})
+
 #: 需要认队员等待页底部那颗大按钮的页面状态。彩虹层要在这里先点「准备」。
 MEMBER_WAITING_STATE = "MEMBER_WAITING"
 
@@ -125,6 +128,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
     from wechat_helper.daily_workflow import DailyTaskEngine
     from wechat_helper.engine_router import EngineRouter
     from wechat_helper.invite_workflow import InviteEngine
+    from wechat_helper.daily_progress import DailyProgress
 
     team = TeamWorkflowEngine(
         controller=controller,
@@ -151,6 +155,13 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
             controller=controller,
             settings=config.daily_tasks,
             min_confidence=config.min_state_confidence,
+            # 当日已兑换的罗盘个数。**必须接上**：不接的话它恒为 0，同一天里
+            # 重启程序会重新买满一轮配额。
+            compass_progress=DailyProgress(
+                config.daily_compass_file,
+                limit=config.daily_tasks.mine.daily_buy_quantity,
+                label="每日罗盘",
+            ),
         ),
         settings=config.daily_tasks,
         # **是「合作模式 → 启用」这一层，不是两个角色开关。** 拿角色开关代替它
@@ -195,6 +206,7 @@ class AutomationRunner:
         member_waiting_detector=None,
         mine_detector=None,
         badge_detector=None,
+        shop_detector=None,
         executor: ActionExecutor,
         card_detector=None,
         board_detector=None,
@@ -223,6 +235,8 @@ class AutomationRunner:
         #: 大多与采矿无关，强求它们提供只会让每个测试都多背两行样板。
         self._mine_detector = mine_detector
         self._badge_detector = badge_detector
+        #: 兑换商店两页的识别器（钻石、价格、落点）。
+        self._shop_detector = shop_detector
         self._card_detector = card_detector
         self._board_detector = board_detector
         self._resource_detector = resource_detector
@@ -314,7 +328,11 @@ class AutomationRunner:
             ACTION_CONFIRM_HIRE,
             ACTION_ENTER_MINE,
         )
-        from wechat_helper.mine_detector import MainCityBadgeDetector, MineDetector
+        from wechat_helper.mine_detector import (
+            MainCityBadgeDetector,
+            MineDetector,
+            MineShopDetector,
+        )
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.board_detector import BoardDetector
@@ -423,6 +441,7 @@ class AutomationRunner:
             invite_detector=InviteDetector(),
             member_waiting_detector=MemberWaitingDetector(),
             mine_detector=MineDetector(),
+            shop_detector=MineShopDetector(),
             badge_detector=MainCityBadgeDetector(),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
             executor=ActionExecutor.build(
@@ -579,6 +598,25 @@ class AutomationRunner:
             if state == MINE_HOME_STATE and self._mine_detector is not None
             else None
         )
+        # 兑换黄金罗盘那两页。**坐标同样要换算回实际客户区**——弹框上点偏一下
+        # 可能落在「−」上，把数量减没。
+        shop = None
+        if state in MINE_SHOP_STATES and self._shop_detector is not None:
+            raw = (
+                self._shop_detector.read_shop(frame)
+                if state == "MINE_EXCHANGE_SHOP"
+                else self._shop_detector.read_purchase(frame)
+            )
+            from dataclasses import replace as _replace
+
+            shop = _replace(
+                raw,
+                compass_card_point=self._scale_point(raw.compass_card_point),
+                buy_point=self._scale_point(raw.buy_point),
+                close_point=self._scale_point(raw.close_point),
+            )
+            logger.debug("兑换商店快照：%s", shop)
+
         badge = (
             self._badge_detector.detect(frame)
             if state == "MAIN_CITY" and self._badge_detector is not None
@@ -590,7 +628,7 @@ class AutomationRunner:
             state, detection.confidence, lobby, cards, battle, recruit,
             **self._member_kwargs(member_waiting),
             **self._invite_kwargs(invite),
-            **self._daily_kwargs(mine, badge),
+            **self._daily_kwargs(mine, badge, shop),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
@@ -619,7 +657,7 @@ class AutomationRunner:
             lobby=lobby,
         )
 
-    def _daily_kwargs(self, mine, badge) -> dict:
+    def _daily_kwargs(self, mine, badge, shop=None) -> dict:
         """两个识别器都没有 = 这个 runner 没接日常任务，别给引擎塞它不认识的参数。
 
         直接构造 runner 的测试大多用的是裸 `TeamWorkflowEngine`，它的 `step` 没有
@@ -628,7 +666,7 @@ class AutomationRunner:
         """
         if self._mine_detector is None and self._badge_detector is None:
             return {}
-        return {"mine": mine, "badge": badge}
+        return {"mine": mine, "badge": badge, "shop": shop}
 
     def _record_battle_result(self, frame: Image.Image, state: str) -> None:
         """开启开关时，把结算页存成 ``战斗记录/年-月-日/时分秒_胜利.png``。

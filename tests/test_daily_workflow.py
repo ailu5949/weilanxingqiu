@@ -20,6 +20,10 @@ import unittest
 from wechat_helper.actions import ActionKind, ActionOutcome
 from wechat_helper.config import DailyTaskSettings, MineSettings
 from wechat_helper.daily_workflow import (
+    ACTION_BUY_GOLD_COMPASS,
+    ACTION_CLOSE_MINE_SHOP,
+    ACTION_OPEN_MINE_SHOP,
+    ACTION_PICK_GOLD_COMPASS,
     ACTION_COLLECT_ORE,
     ACTION_CONFIRM_HIRE,
     ACTION_ENTER_MINE,
@@ -233,3 +237,196 @@ class GuardRailTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _假计数:
+    """当日已兑换个数的替身。"""
+
+    def __init__(self, completed: int = 0) -> None:
+        self.completed = completed
+
+    def record_completed(self) -> None:
+        self.completed += 1
+
+    def describe(self) -> str:
+        return str(self.completed)
+
+
+def _shop_engine(bought: int = 0, **kwargs) -> DailyTaskEngine:
+    kwargs.setdefault("auto_buy_compass", True)
+    kwargs.setdefault("daily_buy_quantity", 4)
+    kwargs.setdefault("gem_floor", 500)
+    controller = RuntimeController()
+    controller.start()
+    return DailyTaskEngine(
+        controller=controller,
+        settings=_settings(**kwargs),
+        compass_progress=_假计数(bought),
+    )
+
+
+def _shop(**kwargs):
+    from wechat_helper.policy.mine_policy import ShopSnapshot
+
+    base = dict(
+        diamonds=1376,
+        unit_price=48,
+        compass_card_point=(204, 568),
+        buy_point=(301, 708),
+        close_point=(553, 370),
+    )
+    base.update(kwargs)
+    return ShopSnapshot(**base)
+
+
+class 兑换黄金罗盘Tests(unittest.TestCase):
+    """矿区 → 商店 → 黄金罗盘卡片 → 购买弹框 → 买 → 退出。
+
+    **先买后雇**：罗盘正是「一键雇佣」要消耗的东西，买完再雇才用得上。
+    """
+
+    def test_进矿区先去商店(self):
+        intent = _shop_engine().step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT))
+
+        self.assertEqual(intent.action, ACTION_OPEN_MINE_SHOP)
+
+    def test_开关关着就不去商店_照常收矿(self):
+        intent = _engine().step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT))
+
+        self.assertEqual(intent.action, ACTION_COLLECT_ORE)
+
+    def test_买满配额就不去商店(self):
+        engine = _shop_engine(bought=4)
+
+        intent = engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT))
+
+        self.assertEqual(intent.action, ACTION_COLLECT_ORE)
+
+    def test_商店里点黄金罗盘那张卡(self):
+        intent = _shop_engine().step("MINE_EXCHANGE_SHOP", 0.95, shop=_shop())
+
+        self.assertEqual(intent.action, ACTION_PICK_GOLD_COMPASS)
+        self.assertEqual(intent.kind, ActionKind.CLICK_AT)
+        self.assertEqual(intent.point, (204, 568))
+
+    def test_购买弹框里点购买(self):
+        intent = _shop_engine().step("MINE_ITEM_PURCHASE", 0.95, shop=_shop())
+
+        self.assertEqual(intent.action, ACTION_BUY_GOLD_COMPASS)
+        self.assertEqual(intent.point, (301, 708))
+
+    def test_买一个记一笔(self):
+        engine = _shop_engine()
+
+        _run(engine, "MINE_ITEM_PURCHASE", shop=_shop())
+
+        self.assertEqual(engine._compass_progress.completed, 1)  # noqa: SLF001
+
+    def test_钻石不够就退出去不买(self):
+        engine = _shop_engine(gem_floor=1400)
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop())
+
+        self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+        self.assertEqual(intent.point, (553, 370))
+
+    def test_钻石读不出来绝不买(self):
+        """那是唯一的刹车。读不出还买 = 无限制花钱。"""
+        engine = _shop_engine()
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(diamonds=None))
+
+        self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+
+    def test_价格读不出来也不买(self):
+        engine = _shop_engine()
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(unit_price=None))
+
+        self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+
+    def test_连红叉都没量出来就什么都不点(self):
+        """在弹框上乱点比不点危险：点空会关掉它，也可能落在别的按钮上。"""
+        engine = _shop_engine(gem_floor=9999)
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(close_point=None))
+
+        self.assertIsNone(intent)
+
+    def test_退出商店之后这一轮不再去(self):
+        engine = _shop_engine(gem_floor=9999)
+
+        _run(engine, "MINE_EXCHANGE_SHOP", shop=_shop())
+        intent = engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT))
+
+        self.assertEqual(intent.action, ACTION_COLLECT_ORE)
+
+    def test_商店的点击不吃收矿的预算(self):
+        """两份预算分开。混在一起的话，买满 4 个就把收矿雇佣的额度吃光了。"""
+        engine = _shop_engine()
+
+        for _ in range(6):
+            _run(engine, "MINE_ITEM_PURCHASE", shop=_shop())
+
+        self.assertEqual(engine._actions_taken, 0)  # noqa: SLF001
+        self.assertGreater(engine._shop_actions, 0)  # noqa: SLF001
+
+    def test_买满之后退出商店(self):
+        engine = _shop_engine(bought=4)
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop())
+
+        self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+
+
+class 游戏自己那行配额是权威Tests(unittest.TestCase):
+    """「今日可购买 N/M」读得出时按它算，读不出才退回本地计数。
+
+    游戏那个数跨重启、也算上手动买的那几次；本地计数文件只知道本程序买过几个。
+    原先设计写的是「这行读不出来」——那是错的，错在掩码：默认掩码只留白字与红字，
+    而这行是浅底深字，整行被滤成空白。
+    """
+
+    def test_游戏说买满了就不买_哪怕本地计数是0(self):
+        engine = _shop_engine(bought=0)
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(bought_today=4))
+
+        self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+
+    def test_游戏说还没买就买_哪怕本地计数已满(self):
+        """同一天重启程序、或本地文件被删，都不该白白少买。"""
+        engine = _shop_engine(bought=4)
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(bought_today=0))
+
+        self.assertEqual(intent.action, ACTION_BUY_GOLD_COMPASS)
+
+    def test_读不出就退回本地计数(self):
+        engine = _shop_engine(bought=4)
+
+        intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(bought_today=None))
+
+        self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+
+
+class 配额行的实机读数Tests(unittest.TestCase):
+    def test_从实机截图读出已买4个(self):
+        from PIL import Image
+
+        from wechat_helper.mine_detector import MineQuotaReader
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        path = (
+            "用户游戏截图/矿鼠之家/"
+            "商店点击道具购买页，如图95-99则表示已经购买4次当日不再购买.png"
+        )
+        with Image.open(path) as source:
+            frame = source.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+
+        reader = MineQuotaReader()
+
+        self.assertEqual(reader.read(frame), (95, 99))
+        self.assertEqual(reader.bought_today(frame), 4)

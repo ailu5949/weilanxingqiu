@@ -62,6 +62,15 @@ _EXPECTED_STATE_FILES = (
     ("BATTLE_INVITE_DIALOG", "接受组队邀请/02点击弹出的合作邀请提示，进入被邀请列表.png"),
     ("MINE_HOME", "矿鼠之家/有没有收的矿，需要一键收矿.png"),
     ("MINE_HIRE_DIALOG", "矿鼠之家/ScreenShot_2026-07-29_021217_704.png"),
+    # 兑换黄金罗盘那条支线的两页，都是盖在矿区页之上的弹框。
+    (
+        "MINE_EXCHANGE_SHOP",
+        "矿鼠之家/右上角商店购买黄金罗盘，每天最多只允许购买4次.png",
+    ),
+    (
+        "MINE_ITEM_PURCHASE",
+        "矿鼠之家/商店点击道具购买页，如图95-99则表示已经购买4次当日不再购买.png",
+    ),
 )
 
 

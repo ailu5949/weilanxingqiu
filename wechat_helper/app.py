@@ -87,6 +87,11 @@ def describe_mine_task(mine: dict) -> str:
         # 填 0 是关掉这一路。照样说「每 0 局」会让人以为它每局都跑。
         parts.append(f"或每打完 {every} 局")
     parts.append("有采完的矿就收、有空坑就雇")
+    if mine.get("自动兑换黄金罗盘"):
+        parts.append(
+            f"顺带兑换黄金罗盘（每天最多 {mine.get('每天兑换个数')} 个，"
+            f"钻石留够 {mine.get('钻石保留下限')} 才买）"
+        )
     return "开：" + "，".join(parts)
 
 
@@ -139,7 +144,17 @@ def preflight_check() -> dict:
         "自动采矿": _mine.auto_mine,
         "检查间隔分钟": _mine.check_interval_minutes,
         "每打完几局检查一次": _mine.check_every_games,
+        "自动兑换黄金罗盘": _mine.auto_buy_compass,
+        "每天兑换个数": _mine.daily_buy_quantity,
+        "钻石保留下限": _mine.gem_floor,
     }
+    from wechat_helper.daily_progress import DailyProgress as _DP
+
+    report["今日已兑换罗盘"] = _DP(
+        config.daily_compass_file,
+        limit=_mine.daily_buy_quantity,
+        label="每日罗盘",
+    ).describe()
     report["难度层数"] = {
         role: settings.difficulty_layers for role, settings in config.roles.items()
     }
@@ -358,6 +373,11 @@ def main(argv: list[str] | None = None) -> int:
         print("日常任务·矿鼠之家：整节关闭")
     else:
         print(f"日常任务·矿鼠之家：{describe_mine_task(_mine_report)}")
+        if _mine_report["自动兑换黄金罗盘"]:
+            print(
+                f"　　今日已兑换罗盘：{report['今日已兑换罗盘']}"
+                "　← 一次只买一个；钻石读不出就一个都不买"
+            )
     for role, missing in report["难度层缺字模"].items():
         if missing:
             print(

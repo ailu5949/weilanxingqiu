@@ -45,7 +45,14 @@ class DailyProgress:
         limit: int,
         today: Callable[[], str] = _today,
         create_parents: bool = True,
+        label: str = "每日局数",
     ) -> None:
+        #: 这个计数器数的是什么，只进日志。
+        #:
+        #: 加它是因为本类被复用来数**当日兑换的黄金罗盘个数**了——同一套「另存
+        #: 文件、跨天清零、坏掉就当新的一天」的语义，但日志里还说「每日局数文件
+        #: 读不出来」的话，排查会被引到完全无关的地方。
+        self._label = label
         self._path = Path(path)
         self._limit = limit
         self._today = today
@@ -64,7 +71,7 @@ class DailyProgress:
         except FileNotFoundError:
             return 0
         except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("每日局数文件读不出来（%s），按今天从 0 开始：%s", exc, self._path)
+            logger.warning("%s文件读不出来（%s），按今天从 0 开始：%s", self._label, exc, self._path)
             return 0
 
         if not isinstance(data, dict) or data.get(_FIELD_DATE) != self._date:

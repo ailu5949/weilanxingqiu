@@ -95,3 +95,90 @@ def detour_due(*, elapsed_seconds: float, games_since: int, settings) -> bool:
         return True
     every = settings.check_every_games
     return every > 0 and games_since >= every
+
+
+@dataclass(frozen=True)
+class CompassPurchase:
+    """兑换黄金罗盘：这一帧买不买，以及**为什么**。
+
+    带理由而不是只给一个 bool：这条支线会真的花钱，「今天怎么一个都没买」必须能
+    从日志里直接读出来，而不是靠人去比对配置和当时的钻石数。
+    """
+
+    should_buy: bool
+    reason: str
+
+
+def compass_purchase(
+    *,
+    settings,
+    already_bought: int,
+    diamonds: int | None,
+    unit_price: int | None,
+) -> CompassPurchase:
+    """要不要再买一个黄金罗盘。
+
+    **一次只买一个。** 每买一个下一个就涨价（第一个 48 钻、打 6.0 折），逐个买才能
+    每次都拿弹框上那个**当前真实价格**去核对钻石下限；一次买 N 个的话，单价与总价
+    对不上，下限就形同虚设。配额 `daily_buy_quantity` 最多 4，循环有界。
+
+    **任何一个决定安全边界的数读不出来就不买**，而不是先买了再说：
+
+    - 钻石数读不出 → 「钻石保留下限」这道刹车整个失效，此时买等于无限制花钱；
+    - 价格读不出 → 没法判断买完会不会跌破下限，同样是刹车失效。
+
+    这与矿区别处「偏向跳过而不是暂停」不冲突：那边跳过的代价是少收一轮矿，这边
+    盲买的代价是花掉硬通货，且不可逆。
+    """
+    if not settings.auto_buy_compass:
+        return CompassPurchase(False, "「自动兑换黄金罗盘」关着")
+    quota = settings.daily_buy_quantity
+    if quota <= 0:
+        return CompassPurchase(False, "「每天兑换个数」是 0，等于不买")
+    if already_bought >= quota:
+        return CompassPurchase(
+            False, f"今天已经买了 {already_bought} 个，达到上限 {quota}"
+        )
+    if diamonds is None:
+        return CompassPurchase(False, "读不出钻石数——读不出就不买，那是唯一的刹车")
+    if unit_price is None:
+        return CompassPurchase(False, "读不出价格，没法判断买完会不会跌破钻石下限")
+    remaining = diamonds - unit_price
+    if remaining < settings.gem_floor:
+        return CompassPurchase(
+            False,
+            f"买完只剩 {remaining} 钻，低于保留下限 {settings.gem_floor}"
+            f"（现有 {diamonds}、单价 {unit_price}）",
+        )
+    return CompassPurchase(
+        True,
+        f"买第 {already_bought + 1} 个（共 {quota} 个）："
+        f"现有 {diamonds} 钻、单价 {unit_price}，买完剩 {remaining}，"
+        f"不低于保留下限 {settings.gem_floor}",
+    )
+
+
+@dataclass(frozen=True)
+class ShopSnapshot:
+    """兑换商店 / 道具购买两页里做决策所需的信息，由视觉层产出。
+
+    两页合用一个快照，因为它们是一根链条的两截，而同一帧只可能在其中一页。
+    读不出的数一律是 ``None``——**绝不用 0 或者猜一个数代替**：0 钻石与「读不出
+    钻石」在决策上是两件完全不同的事，前者是「买不起」，后者是「刹车失效」。
+    """
+
+    #: 顶栏那个钻石数。两页都在同一位置。
+    diamonds: int | None = None
+    #: 「道具购买」弹框里那颗按钮上的价格（当前这一个要花多少钻）。
+    unit_price: int | None = None
+    #: 兑换商店里「黄金罗盘」那张卡的落点。
+    compass_card_point: tuple[int, int] | None = None
+    #: 「道具购买」弹框里那颗购买按钮的落点。
+    buy_point: tuple[int, int] | None = None
+    #: 右上角红叉的落点。两页各有一个，位置略有不同。
+    close_point: tuple[int, int] | None = None
+    #: 「今日可购买 N/M」算出来的**今天已经买了几个**。读不出为 ``None``。
+    #:
+    #: **这是权威**：游戏自己记着它，跨重启、也包含手动买的那几次。本地计数文件
+    #: 只知道本程序买过几个，读不出时才用它兜底。
+    bought_today: int | None = None

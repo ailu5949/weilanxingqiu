@@ -27,8 +27,13 @@ from pathlib import Path
 from PIL import Image
 
 from wechat_helper.cv_matcher import TemplateMatcher
-from wechat_helper.policy.mine_policy import MineAction, MineBadge, MineSnapshot
-from wechat_helper.vision import Region
+from wechat_helper.policy.mine_policy import (
+    MineAction,
+    MineBadge,
+    MineSnapshot,
+    ShopSnapshot,
+)
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +83,11 @@ def _crop(root: Path, name: str, region: Region) -> Image.Image:
         frame = image.convert("RGB")
     left, top, right, bottom = region.to_pixels(frame.width, frame.height)
     return frame.crop((left, top, right, bottom))
+
+
+def _centre(region: Region, frame: Image.Image) -> tuple[int, int]:
+    left, top, right, bottom = region.to_pixels(frame.width, frame.height)
+    return (left + right) // 2, (top + bottom) // 2
 
 
 class MineDetector:
@@ -159,3 +169,135 @@ class MainCityBadgeDetector:
             if score >= best_score:
                 best_badge, best_score = badge, score
         return best_badge
+
+
+#: 兑换商店 / 道具购买两页上的区域。全部量自 561×1040 的实机截图。
+#:
+#: 顶栏钻石数两页同位置；价格只有购买弹框有。实测 `TextRecognizer` 读得出
+#: 1376 / 1045 / 48——**这一点是整条支线成立的前提**：钻石读不出时
+#: 「钻石保留下限」那道刹车就失效了，`compass_purchase` 会拒绝买。
+DIAMOND_REGION = Region(0.115, 0.120, 0.125, 0.028)
+UNIT_PRICE_REGION = Region(0.470, 0.615, 0.120, 0.030)
+#: 兑换商店里「黄金罗盘」那张卡。**位置对不代表东西对**——商店将来可能上架别的
+#: 道具，所以卡片名同时也是 `MINE_EXCHANGE_SHOP` 的锚点之一，认不出就不会进这一页。
+COMPASS_CARD_REGION = Region(0.214, 0.409, 0.258, 0.202)
+BUY_BUTTON_REGION = Region(0.357, 0.606, 0.294, 0.058)
+SHOP_CLOSE_REGION = Region(0.882, 0.308, 0.089, 0.048)
+PURCHASE_CLOSE_REGION = Region(0.873, 0.288, 0.089, 0.043)
+#: 「今日可购买 95/99」里那两个数（不含前面的中文与冒号）。
+QUOTA_REGION = Region(0.552, 0.505, 0.098, 0.026)
+
+#: 配额那一行的字模取材：(截图, 该处显示的内容)。
+#:
+#: **只有 9 / 5 / 斜杠三种字形**——一张截图里就这么多。于是「99/99」（一个没买）
+#: 与「95/99」（买满 4 个）读得出，中间的 98、97、96 读不出，此时退回本地计数。
+#: 补一张剩余是别的数的截图就能把 0~9 配齐。
+_QUOTA_SAMPLES = (
+    ("商店点击道具购买页，如图95-99则表示已经购买4次当日不再购买.png", "95/99"),
+)
+
+
+class MineShopDetector:
+    """读兑换商店与道具购买两页。**只产出数据**，买不买在 `mine_policy`。
+
+    与别的识别器不同的是它一个模板都不注册：这两页要的全是**数字**与**固定落点**，
+    而页面本身已由页面签名认过了。再叠一层模板匹配只会多一个会坏的地方。
+    """
+
+    def __init__(self, recognizer=None, quota_reader=None) -> None:
+        from wechat_helper.text_recognizer import TextRecognizer
+
+        self._recognizer = recognizer or TextRecognizer.build()
+        self._quota = quota_reader or MineQuotaReader()
+
+    def read_shop(self, frame: Image.Image) -> ShopSnapshot:
+        return ShopSnapshot(
+            diamonds=self._recognizer.read_int(frame, DIAMOND_REGION),
+            compass_card_point=_centre(COMPASS_CARD_REGION, frame),
+            close_point=_centre(SHOP_CLOSE_REGION, frame),
+        )
+
+    def read_purchase(self, frame: Image.Image) -> ShopSnapshot:
+        return ShopSnapshot(
+            diamonds=self._recognizer.read_int(frame, DIAMOND_REGION),
+            unit_price=self._recognizer.read_int(frame, UNIT_PRICE_REGION),
+            buy_point=_centre(BUY_BUTTON_REGION, frame),
+            close_point=_centre(PURCHASE_CLOSE_REGION, frame),
+            bought_today=self._quota.bought_today(frame),
+        )
+
+
+def _build_quota_templates(root: Path):
+    """从实机截图裁出配额那一行的字模。缺字形不报错——读不出会退回本地计数。"""
+    import numpy as np
+
+    from wechat_helper.text_recognizer import _normalize, _segment, dark_digit_mask
+
+    templates: dict[str, list] = {}
+    for filename, label in _QUOTA_SAMPLES:
+        with Image.open(root / filename) as source:
+            frame = source.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        rgb = np.asarray(frame.crop(QUOTA_REGION.to_pixels(*frame.size)))
+        glyphs = _segment(rgb, dark_digit_mask)
+        if len(glyphs) != len(label):
+            raise ValueError(
+                f"配额字模切分与标注不符：{filename} 标注「{label}」"
+                f"（{len(label)} 位），实际切出 {len(glyphs)} 个"
+            )
+        for char, glyph in zip(label, glyphs):
+            templates.setdefault(char, []).append(_normalize(glyph.image))
+    return templates
+
+
+class MineQuotaReader:
+    """读「今日可购买 N/M」，算出**今天已经买了几个**。
+
+    **这是权威，本地计数只是兜底。** 游戏自己记着这个数，它跨重启、也包含手动买的
+    那几次；本地计数文件只知道本程序买过几个。原先的设计说这行「读不出来」，那个
+    结论是错的——错在掩码：默认掩码只保留白字与红字，而这行是**浅底深字**，整行
+    被滤成空白。换成 `dark_digit_mask` 之后切得干干净净。
+
+    **字形覆盖目前不全**（只有一张取材，拿到 9 / 5 / 斜杠），所以剩余是 98/97/96
+    时读不出、返回 ``None``，由调用方退回本地计数。读不出**绝不猜**：猜错的方向
+    是多买，而这条支线花的是钻石。
+    """
+
+    def __init__(self, *, shot_root: Path | None = None) -> None:
+        from wechat_helper.text_recognizer import TextRecognizer, dark_digit_mask
+
+        root = shot_root or (DEFAULT_SHOT_ROOT)
+        self._reader = TextRecognizer(
+            templates=_build_quota_templates(root), mask=dark_digit_mask
+        )
+
+    def read(self, frame: Image.Image) -> tuple[int, int] | None:
+        """返回 ``(剩余, 上限)``；任一字形读不出就返回 ``None``。"""
+        import numpy as np
+
+        from wechat_helper.text_recognizer import _segment, dark_digit_mask
+
+        rgb = np.asarray(frame.crop(QUOTA_REGION.to_pixels(*frame.size)))
+        glyphs = _segment(rgb, dark_digit_mask)
+        if not glyphs:
+            return None
+        chars = []
+        for glyph in glyphs:
+            char = self._reader._match(glyph.image)  # noqa: SLF001
+            if char is None:
+                return None
+            chars.append(char)
+        text = "".join(chars)
+        left, _, right = text.partition("/")
+        if not right or not left.isdigit() or not right.isdigit():
+            return None
+        return int(left), int(right)
+
+    def bought_today(self, frame: Image.Image) -> int | None:
+        """今天已经买了几个 = 上限 − 剩余。读不出返回 ``None``。"""
+        quota = self.read(frame)
+        if quota is None:
+            return None
+        remaining, total = quota
+        return max(0, total - remaining)

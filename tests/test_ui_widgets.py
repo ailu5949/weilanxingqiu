@@ -371,8 +371,8 @@ class DailyTaskPageTests(unittest.TestCase):
 
     与别的页一样**不做任何业务判定**，只编辑配置。校验的唯一权威仍是 `config.py`。
 
-    兑换黄金罗盘那一组属于第二期、还没实现，所以整组置灰并注明——不让人配出一个
-    必然无效的值，这与难度层「缺字模」是同一种做法。
+    兑换黄金罗盘那一组**曾经整组置灰**（第二期、还没实现）。已经实现，所以解灰。
+    当初判「素材不够」是错的：兑换商店与道具购买弹框两张截图正好覆盖完整流程。
     """
 
     def setUp(self) -> None:
@@ -416,14 +416,18 @@ class DailyTaskPageTests(unittest.TestCase):
 
         self.assertEqual(self._page.every_games_text(), "不按局数")
 
-    def test_兑换罗盘那一组是灰的(self):
+    def test_兑换罗盘那一组可以编辑了(self):
+        """功能已实现，再置灰就成了「界面上有、程序里也有，却配不了」。"""
         for widget in self._page.compass_widgets():
             with self.subTest(控件=widget.objectName()):
-                self.assertFalse(widget.isEnabled())
+                self.assertTrue(widget.isEnabled())
 
-    def test_兑换罗盘那一组注明了原因(self):
-        """置灰而不说明理由，等于让人以为界面坏了。"""
-        self.assertIn("还没实现", self._page.compass_note())
+    def test_兑换罗盘那一组说清了刹车在哪(self):
+        """这一组会真的花钱，界面必须说明唯一那道刹车是什么。"""
+        note = self._page.compass_note()
+
+        self.assertIn("钻石", note)
+        self.assertIn("一次只买一个", note)
 
     def test_改动会发出未保存信号(self):
         收到 = []

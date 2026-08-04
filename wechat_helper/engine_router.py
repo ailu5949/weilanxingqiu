@@ -62,7 +62,15 @@ _INVITE_ACTIONS = frozenset(
 DETOUR_SEAM_STATES = frozenset({"TEAM_LOBBY_EMPTY", "COOP_IDLE"})
 
 #: 绕道途中，这些页面归日常任务引擎管。
-_DAILY_STATES = frozenset({"MAIN_CITY", "MINE_HOME", "MINE_HIRE_DIALOG"})
+_DAILY_STATES = frozenset(
+    {
+        "MAIN_CITY",
+        "MINE_HOME",
+        "MINE_HIRE_DIALOG",
+        "MINE_EXCHANGE_SHOP",
+        "MINE_ITEM_PURCHASE",
+    }
+)
 
 
 class EngineRouter:
@@ -181,6 +189,7 @@ class EngineRouter:
         *,
         mine: MineSnapshot | None = None,
         badge: MineBadge = MineBadge.NONE,
+        shop=None,
         member_waiting=None,
         invite=None,
     ) -> ActionIntent | None:
@@ -203,11 +212,11 @@ class EngineRouter:
         self._sync_games()
 
         if self._daily_only:
-            return self._step_daily(state, confidence, mine=mine, badge=badge)
+            return self._step_daily(state, confidence, mine=mine, badge=badge, shop=shop)
 
         if self._detouring:
             return self._step_detour(state, confidence, lobby, cards, battle, recruit,
-                                     mine=mine, badge=badge,
+                                     mine=mine, badge=badge, shop=shop,
                                      member_waiting=member_waiting)
 
         if state in DETOUR_SEAM_STATES and self._detour_due():
@@ -252,11 +261,11 @@ class EngineRouter:
 
     def _step_detour(
         self, state, confidence, lobby, cards, battle, recruit, *, mine, badge,
-        member_waiting=None,
+        shop=None, member_waiting=None,
     ) -> ActionIntent | None:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
         if state in _DAILY_STATES:
-            intent = self._daily.step(state, confidence, mine=mine, badge=badge)
+            intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
             if self._daily.finished:
                 self._end_detour()
             return intent
@@ -268,12 +277,12 @@ class EngineRouter:
             state, confidence, lobby, cards, battle, recruit, member_waiting
         )
 
-    def _step_daily(self, state, confidence, *, mine, badge) -> ActionIntent | None:
+    def _step_daily(self, state, confidence, *, mine, badge, shop=None) -> ActionIntent | None:
         """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""
         if self._daily.finished and self._detour_due():
             self._reset_budget()
             self._daily.reset_round()
-        return self._daily.step(state, confidence, mine=mine, badge=badge)
+        return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
 
     def _detour_due(self) -> bool:
         return detour_due(

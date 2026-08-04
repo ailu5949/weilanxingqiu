@@ -238,6 +238,14 @@ class RuntimeConfig:
     battle_result_dir: Path
     #: 当日局数的存放位置，相对项目根目录。跨天自动清零。
     daily_progress_file: Path
+    #: 当日已兑换的黄金罗盘个数存哪儿。跨天自动清零。
+    #:
+    #: **为什么要另存而不是从游戏里读**：设计时写的是「已买数 = 99 − 弹框里那个
+    #: 可购买数，游戏自己写着，不必另存计数文件」。实测推翻了它——「今日可购买
+    #: 95/99」是**浅底深字**，而现有数字字模的掩码只保留白字与红字（买不起时变红），
+    #: 会把它整个滤掉。钻石数倒是读得出（白字），所以真正的刹车「钻石保留下限」
+    #: 仍然成立，这个计数器只管配额。
+    daily_compass_file: Path
     #: 日常任务（目前只有矿鼠之家）。与合作模式并列，可以只开其中一个。
     daily_tasks: DailyTaskSettings
 
@@ -283,6 +291,7 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "normalize_window_size",
     "unknown_grace_seconds",
     "每日局数文件",
+    "每日罗盘文件",
 )
 
 #: 用户设置里必须写全的项，用的是使用者在文件里看到的那些名字——报错时也用
@@ -862,6 +871,9 @@ def load_runtime_config(
     if not _is_number(unknown_grace_seconds) or float(unknown_grace_seconds) < 0:
         raise ConfigError("运行时配置中的 unknown_grace_seconds 必须是非负数（秒）")
 
+    daily_compass_file = data["每日罗盘文件"]
+    if not isinstance(daily_compass_file, str) or not daily_compass_file.strip():
+        raise ConfigError("runtime.json 中的「每日罗盘文件」必须是非空字符串")
     daily_progress_file = data["每日局数文件"]
     if not isinstance(daily_progress_file, str) or not daily_progress_file.strip():
         raise ConfigError("运行时配置中的「每日局数文件」必须是非空路径字符串")
@@ -907,6 +919,7 @@ def load_runtime_config(
         record_battle_results=user["record_battle_results"],
         battle_result_dir=Path(data["battle_result_dir"]),
         daily_progress_file=Path(daily_progress_file),
+        daily_compass_file=Path(daily_compass_file),
         daily_tasks=user["daily_tasks"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],

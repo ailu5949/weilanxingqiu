@@ -15,6 +15,7 @@
   "action_cooldown_seconds": 0.5,
   "normalize_window_size": false,
   "unknown_grace_seconds": 20.0,
+  "每日罗盘文件": "cache/每日罗盘.json",
   "每日局数文件": "cache/每日局数.json",
   "battle_result_dir": "战斗记录"
 }

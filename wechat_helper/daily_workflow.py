@@ -42,6 +42,8 @@ from wechat_helper.policy.mine_policy import (
     MineAction,
     MineBadge,
     MineSnapshot,
+    ShopSnapshot,
+    compass_purchase,
     next_mine_action,
     should_visit_mine,
 )
@@ -67,23 +69,69 @@ ACTION_CONFIRM_HIRE = "弹框一键雇佣"
 #: 一层层退到主城。退几层不预设，落到哪一页由状态机接着判。
 ACTION_BACK_ARROW = "左下返回箭头"
 
+#: 矿区右上角那个「商店」图标，打开兑换商店。
+ACTION_OPEN_MINE_SHOP = "矿区商店入口"
+#: 兑换商店里「黄金罗盘」那张卡，点开「道具购买」弹框。
+ACTION_PICK_GOLD_COMPASS = "黄金罗盘卡片"
+#: 「道具购买」弹框里那颗带价格的购买按钮。**一次只买一个**，见 `compass_purchase`。
+ACTION_BUY_GOLD_COMPASS = "确认购买罗盘"
+#: 关掉兑换商店 / 道具购买弹框（右上角红叉）。两页共用一个动作名，坐标由意图自带。
+ACTION_CLOSE_MINE_SHOP = "商店弹框关闭"
+
 #: 一轮里最多点多少下就强制收工。
 #:
 #: 罗盘用光时「一键雇佣」点了不会有任何反应——页面不变、按钮还在，没有上限就会
 #: 永远点下去。12 下足够走完「收矿 → 雇佣 → 弹框确认 → 离开」还留一倍余量。
 MAX_MINE_ACTIONS = 12
 
+#: 兑换罗盘那条支线一轮里最多点多少下。
+#:
+#: 与 `MAX_MINE_ACTIONS` 分开计：那个数是按「收矿→雇佣→离开」量的，把买罗盘塞
+#: 进同一个预算里，买满 4 个就会把收矿的额度吃光。上限按最坏情况给足——
+#: 每买一个要「点卡片 + 点购买」两下，4 个是 8 下，加上进出各一下。
+MAX_SHOP_ACTIONS = 14
+
+#: 兑换支线的动作。它们走**自己的**点击预算，见 `notify_result`。
+_SHOP_ACTIONS = frozenset(
+    {
+        ACTION_OPEN_MINE_SHOP,
+        ACTION_PICK_GOLD_COMPASS,
+        ACTION_BUY_GOLD_COMPASS,
+        ACTION_CLOSE_MINE_SHOP,
+    }
+)
+
 #: 本引擎认得的页面。其余一律返回 None，交给既有的未知页面宽限逻辑。
-_KNOWN_STATES = frozenset({"MAIN_CITY", "MINE_HOME", "MINE_HIRE_DIALOG"})
+_KNOWN_STATES = frozenset(
+    {
+        "MAIN_CITY",
+        "MINE_HOME",
+        "MINE_HIRE_DIALOG",
+        "MINE_EXCHANGE_SHOP",
+        "MINE_ITEM_PURCHASE",
+    }
+)
 
 
 class DailyTaskEngine:
     """跑一轮矿鼠之家。一轮结束后 `finished` 置位，由调用方决定何时开下一轮。"""
 
-    def __init__(self, *, controller, settings, min_confidence: float = 0.88) -> None:
+    def __init__(
+        self,
+        *,
+        controller,
+        settings,
+        min_confidence: float = 0.88,
+        compass_progress=None,
+    ) -> None:
         self._controller = controller
         self._settings = settings
         self._min_confidence = min_confidence
+        #: 当日已兑换的黄金罗盘个数（鸭子类型，同 `daily_progress.DailyProgress`：
+        #: 只要求 `completed` 与 `record_completed()`）。为 None 时视作一个都没买，
+        #: 于是配额永远不满——**所以装配层必须接上它**，否则每天会买满配额之后
+        #: 第二天…也买满，但同一天内重启程序会重新买一轮。
+        self._compass_progress = compass_progress
         self._state = ""
         self._state_version = 0
         self.reset_round()
@@ -95,6 +143,10 @@ class DailyTaskEngine:
         self._finished = False
         self._hired = False
         self._actions_taken = 0
+        #: 这一轮去过商店没有。**去过就不再去**，哪怕配额还没买满——买不起时
+        #: 每一轮都白跑一趟没有意义，等下一轮（钻石可能涨了）再说。
+        self._shop_visited = False
+        self._shop_actions = 0
 
     @property
     def finished(self) -> bool:
@@ -118,6 +170,7 @@ class DailyTaskEngine:
         *,
         mine: MineSnapshot | None = None,
         badge: MineBadge = MineBadge.NONE,
+        shop: ShopSnapshot | None = None,
     ) -> ActionIntent | None:
         if state != self._state:
             self._state = state
@@ -133,6 +186,10 @@ class DailyTaskEngine:
             return self._decide_main_city(state, confidence, badge)
         if state == "MINE_HIRE_DIALOG":
             return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
+        if state == "MINE_EXCHANGE_SHOP":
+            return self._decide_exchange_shop(state, confidence, shop)
+        if state == "MINE_ITEM_PURCHASE":
+            return self._decide_item_purchase(state, confidence, shop)
         return self._decide_mine_home(state, confidence, mine)
 
     def _decide_main_city(
@@ -151,6 +208,10 @@ class DailyTaskEngine:
     def _decide_mine_home(
         self, state: str, confidence: float, mine: MineSnapshot | None
     ) -> ActionIntent | None:
+        if self._shop_due():
+            # **先买后雇**：罗盘正是「一键雇佣」要消耗的东西，买完再雇才用得上。
+            # 反过来的话这一轮买的罗盘要等下一轮才派上用场。
+            return self._make_intent(ACTION_OPEN_MINE_SHOP, state, confidence)
         if self._hired:
             # 雇完就走。动画期间按钮还停在「一键雇佣」，回头看一眼就会再点一次。
             return self._leave(state, confidence, "雇佣已完成")
@@ -173,6 +234,104 @@ class DailyTaskEngine:
             self._make_intent(name, state, confidence),
             kind=ActionKind.CLICK_AT,
             point=mine.button_point,
+        )
+
+    # -------------------------------------------------- 兑换黄金罗盘（支线）
+
+    def _shop_due(self) -> bool:
+        """这一轮还该不该去买罗盘。
+
+        只看「还没去过」与「点击预算」，**不在这里判断买不买得起**——那要读钻石，
+        而钻石只在商店那两页的顶栏读得到。跑一趟空的代价是四次点击，判错的代价
+        是永远不去买。
+        """
+        if self._shop_visited or self._shop_actions >= MAX_SHOP_ACTIONS:
+            return False
+        settings = self._settings.mine
+        if not settings.auto_buy_compass or settings.daily_buy_quantity <= 0:
+            return False
+        return self._compass_bought() < settings.daily_buy_quantity
+
+    def _compass_bought(self) -> int:
+        if self._compass_progress is None:
+            return 0
+        return self._compass_progress.completed
+
+    def _decide_exchange_shop(
+        self, state: str, confidence: float, shop: ShopSnapshot | None
+    ) -> ActionIntent | None:
+        """兑换商店：要买就点「黄金罗盘」那张卡，不买就退出去。
+
+        这一页读得到钻石数但读不到价格（价格在下一页那颗按钮上），所以这里只做
+        「配额还有没有」这层判断，真正的钻石核对留到购买弹框——那里两个数都有。
+        """
+        decision = compass_purchase(
+            settings=self._settings.mine,
+            already_bought=self._compass_bought(),
+            diamonds=shop.diamonds if shop else None,
+            # 价格这一页读不到。给 0 让它跳过价格那一支：这一页只判配额与开关，
+            # 钻石不够的情况下一页会拦住，不会真的买下去。
+            unit_price=0 if shop and shop.diamonds is not None else None,
+        )
+        if not decision.should_buy or shop is None or shop.compass_card_point is None:
+            return self._close_shop(state, confidence, decision.reason, shop)
+        return replace(
+            self._make_intent(ACTION_PICK_GOLD_COMPASS, state, confidence),
+            kind=ActionKind.CLICK_AT,
+            point=shop.compass_card_point,
+        )
+
+    def _decide_item_purchase(
+        self, state: str, confidence: float, shop: ShopSnapshot | None
+    ) -> ActionIntent | None:
+        """道具购买弹框：钻石与价格都在这一页，真正的判断在这里做。
+
+        「今天已经买了几个」**优先用游戏自己那行「今日可购买 N/M」**——它跨重启、
+        也算上手动买的那几次，而本地计数文件只知道本程序买过几个。读不出时才退回
+        本地计数（字形覆盖还不全，见 `MineQuotaReader`）。
+        """
+        already = shop.bought_today if shop and shop.bought_today is not None else None
+        if already is not None and already != self._compass_bought():
+            logger.info(
+                "今日已兑换罗盘：游戏里记的是 %s 个，本地计数是 %s 个——按游戏的算",
+                already,
+                self._compass_bought(),
+            )
+        decision = compass_purchase(
+            settings=self._settings.mine,
+            already_bought=already if already is not None else self._compass_bought(),
+            diamonds=shop.diamonds if shop else None,
+            unit_price=shop.unit_price if shop else None,
+        )
+        if not decision.should_buy or shop is None or shop.buy_point is None:
+            return self._close_shop(state, confidence, decision.reason, shop)
+        logger.info("兑换黄金罗盘：%s", decision.reason)
+        return replace(
+            self._make_intent(ACTION_BUY_GOLD_COMPASS, state, confidence),
+            kind=ActionKind.CLICK_AT,
+            point=shop.buy_point,
+        )
+
+    def _close_shop(
+        self, state: str, confidence: float, reason: str, shop: ShopSnapshot | None
+    ) -> ActionIntent | None:
+        """退出商店，并把「这一轮不再来」记上。
+
+        理由一定要打出来：**不买是最常见的结果**（配额满了、钻石不够），静默退出
+        会让人以为这个开关根本没生效——那正是本项目一直在防的失效模式。
+        """
+        if not self._shop_visited:
+            logger.info("这一轮不买黄金罗盘：%s", reason)
+        self._shop_visited = True
+        if shop is None or shop.close_point is None:
+            # 连红叉都没量出来：这一帧什么都不点。下一帧还会再来，实在不行由
+            # 未知页面宽限逻辑接住——**在弹框上乱点比不点危险得多**，点空会
+            # 关掉弹框，也可能落在别的按钮上。
+            return None
+        return replace(
+            self._make_intent(ACTION_CLOSE_MINE_SHOP, state, confidence),
+            kind=ActionKind.CLICK_AT,
+            point=shop.close_point,
         )
 
     def _leave(self, state: str, confidence: float, reason: str) -> ActionIntent:
@@ -199,6 +358,20 @@ class DailyTaskEngine:
         窗口失焦几秒就能把 `MAX_MINE_ACTIONS` 耗光，然后什么都没做就走人。
         """
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+            return
+        if intent.action in _SHOP_ACTIONS:
+            # 商店那几下走**自己的**预算：塞进 `_actions_taken` 的话，买满 4 个
+            # 就把收矿雇佣的额度吃光了。
+            self._shop_actions += 1
+            if intent.action == ACTION_BUY_GOLD_COMPASS and self._compass_progress:
+                self._compass_progress.record_completed()
+                logger.info(
+                    "已兑换黄金罗盘：今天第 %s 个（上限 %s）",
+                    self._compass_bought(),
+                    self._settings.mine.daily_buy_quantity,
+                )
+            elif intent.action == ACTION_CLOSE_MINE_SHOP:
+                self._shop_visited = True
             return
         self._actions_taken += 1
         if intent.action == ACTION_CONFIRM_HIRE:

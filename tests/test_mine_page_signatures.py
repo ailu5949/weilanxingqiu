@@ -105,3 +105,50 @@ class MinePageSignatureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 兑换商店两页Tests(unittest.TestCase):
+    """兑换黄金罗盘那条支线的两个页面。
+
+    两页都是**弹框**，盖在矿区页之上。`MINE_HOME` 要求三个锚点全中、其中「井道
+    横梁」正好落在弹框会盖住的位置，所以它们不会被误判成矿区主页面——那一条
+    在弹框刚加进来时就该验一遍，认错的后果是去点被弹框挡住的按钮。
+    """
+
+    _SHOP = "右上角商店购买黄金罗盘，每天最多只允许购买4次.png"
+    _BUY = "商店点击道具购买页，如图95-99则表示已经购买4次当日不再购买.png"
+
+    @classmethod
+    def setUpClass(cls):
+        signatures = load_page_signatures()
+        cls.signatures = signatures
+        cls.classifier = AnchorPageClassifier(
+            signatures, build_anchor_matcher(signatures)
+        )
+
+    def _state(self, name: str) -> str:
+        with Image.open(_SHOTS / name) as image:
+            return self.classifier.classify(image.convert("RGB")).state
+
+    def test_兑换商店认得出(self):
+        self.assertEqual(self._state(self._SHOP), "MINE_EXCHANGE_SHOP")
+
+    def test_道具购买弹框认得出(self):
+        self.assertEqual(self._state(self._BUY), "MINE_ITEM_PURCHASE")
+
+    def test_两页互不误判(self):
+        self.assertNotEqual(self._state(self._SHOP), "MINE_ITEM_PURCHASE")
+        self.assertNotEqual(self._state(self._BUY), "MINE_EXCHANGE_SHOP")
+
+    def test_都不会被判成矿区主页面(self):
+        """认错的后果是去点被弹框挡住的按钮——那一下会落在弹框外面把它关掉。"""
+        for name in (self._SHOP, self._BUY):
+            with self.subTest(截图=name):
+                self.assertNotEqual(self._state(name), "MINE_HOME")
+
+    def test_矿区与雇佣弹框不会被判成商店(self):
+        for name in _MINE_HOME_SHOTS + _HIRE_DIALOG_SHOTS:
+            with self.subTest(截图=name):
+                self.assertNotIn(
+                    self._state(name), {"MINE_EXCHANGE_SHOP", "MINE_ITEM_PURCHASE"}
+                )
