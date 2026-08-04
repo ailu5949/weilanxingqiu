@@ -207,3 +207,53 @@ def should_press_ready(snapshot: MemberWaitingSnapshot | None) -> bool:
     if snapshot is None or snapshot.button_point is None:
         return False
     return snapshot.button is ReadyButton.READY
+
+
+#: 层名 → 先后次序。**从名字算，不维护清单**：游戏加层时自动就对。
+#:
+#: 普通层与彩虹层是两段，彩虹段整体在普通段之后（实机截图证实：第10、11、12层
+#: 紧接着就是彩虹1层）。用 100 而不是 12 作为偏移，是留出余量——将来普通层加到
+#: 第 13、14 层时不必回来改这个数。
+_RAINBOW_OFFSET = 100
+
+
+def layer_sort_key(layer: str | None) -> int | None:
+    """层名在列表里的先后次序；认不出返回 ``None``。
+
+    认不出**绝不猜**：拿一个瞎猜的次序去定拖动方向，会朝反方向一路翻到头。
+    """
+    if not layer:
+        return None
+    for prefix, offset in (("彩虹", _RAINBOW_OFFSET), ("第", 0)):
+        if layer.startswith(prefix):
+            digits = layer[len(prefix) :].removesuffix("层")
+            if digits.isdigit():
+                return offset + int(digits)
+    return None
+
+
+def scroll_direction(
+    *, remaining: tuple[str, ...], visible: tuple[str | None, ...]
+) -> str | None:
+    """还差的层在当前视野的哪一边：``"up"`` / ``"down"`` / ``None``（不用拖或拿不准）。
+
+    这个函数存在的理由是一次实机故障：拖动方向原先**写死成往上翻**（理由是「普通层
+    在彩虹段上方」）。配第10~12层时碰巧对，配彩虹6层及以下就永远找不到——那些层在
+    初始视野下面，程序却一路往上翻到第1层，再把剩下的拖动次数全烧在顶端。使用者
+    看到的就是「滑到第一层，然后还一直往上拖」。
+
+    **上下都有时先往上**：先把一个方向走完再回头，比来回横跳强。
+
+    可见行一个都认不出时返回 ``None``——此时无从判断方向，拖哪边都是赌。
+    """
+    seen = [key for key in map(layer_sort_key, visible) if key is not None]
+    if not seen:
+        return None
+    wanted = [key for key in map(layer_sort_key, remaining) if key is not None]
+    if not wanted:
+        return None
+    if any(key < min(seen) for key in wanted):
+        return "up"
+    if any(key > max(seen) for key in wanted):
+        return "down"
+    return None

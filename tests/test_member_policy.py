@@ -140,3 +140,72 @@ class OptionalDifficultyPickerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 拖动方向要看目标在哪一边Tests(unittest.TestCase):
+    """难度列表**两个方向都得能拖**。
+
+    实机撞上的：拖动方向写死成「往上翻」（普通层在彩虹段上方）。配第10~12层时
+    碰巧是对的，配彩虹6层及以下就永远找不到——它们在初始视野（彩虹1~5层）**下面**，
+    程序却一路往上翻到第1层，然后把剩下的拖动次数全烧在顶端。使用者看到的正是
+    「滑到第一层，然后还一直往上拖」。
+    """
+
+    def test_层名能算出先后(self):
+        from wechat_helper.policy.member_policy import layer_sort_key
+
+        self.assertLess(layer_sort_key("第1层"), layer_sort_key("第12层"))
+        self.assertLess(layer_sort_key("第12层"), layer_sort_key("彩虹1层"))
+        self.assertLess(layer_sort_key("彩虹9层"), layer_sort_key("彩虹13层"))
+
+    def test_认不出的层名给None(self):
+        from wechat_helper.policy.member_policy import layer_sort_key
+
+        self.assertIsNone(layer_sort_key("地狱3层"))
+        self.assertIsNone(layer_sort_key(None))
+
+    def test_目标在上面就往上翻(self):
+        from wechat_helper.policy.member_policy import scroll_direction
+
+        direction = scroll_direction(
+            remaining=("第10层",), visible=("彩虹1层", "彩虹2层", "彩虹3层")
+        )
+
+        self.assertEqual(direction, "up")
+
+    def test_目标在下面就往下翻(self):
+        """这一支原先根本不存在——写死单向的后果就在这里。"""
+        from wechat_helper.policy.member_policy import scroll_direction
+
+        direction = scroll_direction(
+            remaining=("彩虹8层",), visible=("彩虹1层", "彩虹2层", "彩虹3层")
+        )
+
+        self.assertEqual(direction, "down")
+
+    def test_上下都有时先往上(self):
+        """先把一个方向走完再回头，比来回横跳强。"""
+        from wechat_helper.policy.member_policy import scroll_direction
+
+        direction = scroll_direction(
+            remaining=("第10层", "彩虹8层"), visible=("彩虹1层", "彩虹2层")
+        )
+
+        self.assertEqual(direction, "up")
+
+    def test_一行都认不出时不猜方向(self):
+        from wechat_helper.policy.member_policy import scroll_direction
+
+        self.assertIsNone(scroll_direction(remaining=("第10层",), visible=()))
+        self.assertIsNone(
+            scroll_direction(remaining=("第10层",), visible=(None, None))
+        )
+
+    def test_目标就在视野里时不用拖(self):
+        from wechat_helper.policy.member_policy import scroll_direction
+
+        direction = scroll_direction(
+            remaining=("彩虹2层",), visible=("彩虹1层", "彩虹2层", "彩虹3层")
+        )
+
+        self.assertIsNone(direction)

@@ -399,8 +399,33 @@ class ScrollGiveUpTests(unittest.TestCase):
     取舍：进错层比整条路线卡死轻得多。
     """
 
+    #: 每拖一次换一屏，模拟**列表真的在动**。
+    #:
+    #: 原先每次都喂同一屏（彩虹1层、彩虹2层），那是「列表纹丝不动」——现在
+    #: 引擎会据此判定「拖到头了」并提前收手，测不到「拖够次数才放弃」这条。
+    #: 两件事该分开测：这个类测次数预算，`难度列表两个方向都能拖` 测拖不动。
+    _屏 = (
+        ("彩虹1层", "彩虹2层"),
+        ("彩虹3层", "彩虹4层"),
+        ("彩虹5层", "彩虹6层"),
+        ("彩虹7层", "彩虹8层"),
+        ("彩虹9层", "彩虹10层"),
+        ("彩虹11层", "彩虹12层"),
+        ("彩虹13层", "彩虹12层"),
+        ("彩虹10层", "彩虹11层"),
+        ("彩虹8层", "彩虹9层"),
+        ("彩虹6层", "彩虹7层"),
+    )
+
+    def setUp(self) -> None:
+        self._屏号 = 0
+
     def _scroll_once(self, engine):
-        snapshot = _snapshot(visible_layers=_rows(("彩虹1层", False), ("彩虹2层", False)))
+        names = self._屏[self._屏号 % len(self._屏)]
+        self._屏号 += 1
+        snapshot = _snapshot(
+            visible_layers=_rows(*((name, False) for name in names))
+        )
         intent = engine.step("RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=snapshot)
         if intent is not None:
             engine.notify_result(intent, ActionOutcome.EXECUTED)
@@ -748,3 +773,73 @@ class 彩虹层要先点准备Tests(unittest.TestCase):
         )
 
         self.assertIsNone(intent)
+
+
+class 难度列表两个方向都能拖Tests(unittest.TestCase):
+    """修的是使用者实机看到的「滑到第一层，然后还一直往上拖」。"""
+
+    def _snapshot(self, names, **kw):
+        rows = tuple(DifficultyRow(name=n, ticked=False, point=(100, 200)) for n in names)
+        return _snapshot(
+            visible_layers=rows, scroll_from=(296, 679), scroll_to=(296, 915), **kw
+        )
+
+    def _engine_for(self, layers):
+        controller = RuntimeController()
+        controller.start()
+        return TeamWorkflowEngine(
+            controller=controller,
+            team_mode=TeamMode.MEMBER_JOIN,
+            min_confidence=0.6,
+            difficulty_layers=layers,
+        )
+
+    def test_目标在上面时往上翻(self):
+        engine = self._engine_for(("第10层",))
+
+        intent = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95,
+            recruit=self._snapshot(("彩虹1层", "彩虹2层", "彩虹3层")),
+        )
+
+        self.assertEqual(intent.kind, ActionKind.DRAG)
+        self.assertLess(intent.drag_from[1], intent.drag_to[1], msg="内容往下走 = 视野往上")
+
+    def test_目标在下面时往下翻(self):
+        """这一支原先不存在：方向写死，配彩虹高层就一路翻到第1层再也回不来。"""
+        engine = self._engine_for(("彩虹8层",))
+
+        intent = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95,
+            recruit=self._snapshot(("彩虹1层", "彩虹2层", "彩虹3层")),
+        )
+
+        self.assertEqual(intent.kind, ActionKind.DRAG)
+        self.assertGreater(
+            intent.drag_from[1], intent.drag_to[1], msg="内容往上走 = 视野往下"
+        )
+
+    def test_列表拖不动了就不再往同一边拖(self):
+        """到顶/到底之后继续拖是纯浪费——使用者看到的就是这一段。
+
+        判定要求**连续三帧完全一样**，不是两帧：拖动之后画面未必立刻刷新（惯性
+        滚动、点击后等待恰好落在动画中间），一帧相同就收手会把正常滚动误判成
+        卡住、提前放弃筛选。这里照那个容差喂满。
+        """
+        engine = self._engine_for(("第10层",))
+        top = self._snapshot(("第1层", "第2层", "第3层", "第4层", "第5层"))
+
+        intents = []
+        for _ in range(3):
+            intent = engine.step("RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=top)
+            intents.append(intent)
+            if intent is not None:
+                engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(intents[0].kind, ActionKind.DRAG, msg="第一次当然要拖")
+        self.assertNotEqual(
+            getattr(intents[-1], "kind", None),
+            ActionKind.DRAG,
+            msg="同一屏连着三帧一样，说明列表没动，不该再往同一边拖",
+        )
+        self.assertEqual(intents[-1].action, ACTION_CLOSE_DIFFICULTY_PICKER)

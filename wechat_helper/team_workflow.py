@@ -99,6 +99,7 @@ from wechat_helper.policy.member_policy import (
     difficulty_filter_applies,
     layers_still_to_tick,
     next_layer_to_tick,
+    scroll_direction,
     should_press_ready,
 )
 from wechat_helper.runtime import RuntimeController
@@ -185,6 +186,12 @@ ACTION_JOIN_TEAM = "加入按钮"
 #: 从彩虹1层起，队员进去不是干等，而是要先点「准备」队长才开得了局。不点的表现
 #: 是双方一直干等，而日志上看不出任何异常——正是本项目一直在防的静默失效。
 ACTION_PRESS_READY = "准备按钮"
+
+#: 难度列表连续这么多次看到完全一样的一屏，才认定它拖不动了。
+#:
+#: **不是 1**：拖动之后画面未必立刻刷新（惯性滚动、点击后等待恰好落在动画
+#: 中间），一帧相同就判到头会把正常滚动误判成卡住、提前放弃筛选。
+_STUCK_REPEATS = 2
 
 #: 队员在这些状态里仍然算「在队里」——从等待页走到它们不是被请离。
 #:
@@ -375,6 +382,10 @@ class TeamWorkflowEngine:
 
         self._current_state = UNKNOWN_STATE
         self._state_version = 0
+        #: 上一次拖动时「往哪边翻 + 这一屏看见什么」。用来发现列表拖不动了——
+        #: 同一屏同一方向连着出现两次，说明到顶（或到底）了，再拖也没用。
+        self._last_difficulty_view = None
+        self._difficulty_repeats = 0
         self._waiting_since: float | None = None
         self._invite_timed_out = False
         #: 已经重来过多少轮邀请，仅用于日志。
@@ -426,6 +437,8 @@ class TeamWorkflowEngine:
         `MAIN_CITY` 时会自动调用一次，调用方也可以在其他时机（例如流程被
         人工重置）显式调用。
         """
+        self._last_difficulty_view = None
+        self._difficulty_repeats = 0
         self.session.reset()
         self._waiting_since = None
         self._invite_timed_out = False
@@ -765,21 +778,68 @@ class TeamWorkflowEngine:
             # 层名认不出、还是这个账号根本没有那几层。实机上就撞见过——难度层
             # 字模是在 561x1040 上裁的、而画面缩放到 598x1116 才识别，「彩虹5层」
             # 被读成「彩虹7层」，日志里却只有一串「难度列表拖动 executed」。
+            visible_names = tuple(row.name for row in recruit.visible_layers)
+            direction = scroll_direction(remaining=remaining, visible=visible_names)
+            if direction is None:
+                # 一行都认不出，或者要的层其实就在视野里却没勾上（说明勾选那一步
+                # 出了问题）。两种都不该靠拖动解决——拖哪边都是赌。
+                self._log_wait_once(
+                    f"还差 {'、'.join(remaining)}，但看不出它们在哪一边"
+                    f"（这一屏：{self._describe_visible(recruit)}），这一帧不拖"
+                )
+                return None
+            if self._difficulty_stuck(visible_names, direction):
+                # 同一屏、同一方向连着出现两次 = 列表没动，到头了。继续拖是纯浪费，
+                # 而使用者看到的正是这一段：「滑到第一层，然后还一直往上拖」。
+                logger.info(
+                    "难度列表已经拖到%s了，还差 %s——这个账号多半没有这几层，放弃筛选",
+                    "顶" if direction == "up" else "底",
+                    "、".join(remaining),
+                )
+                self.session.difficulty_filtered = True
+                return self._make_intent(
+                    ACTION_CLOSE_DIFFICULTY_PICKER, state, confidence
+                )
             logger.info(
-                "难度筛选第 %s 次拖动：还差 %s；这一屏看见 %s",
+                "难度筛选第 %s 次拖动（往%s翻）：还差 %s；这一屏看见 %s",
                 self.session.difficulty_scrolls + 1,
+                "上" if direction == "up" else "下",
                 "、".join(remaining),
                 self._describe_visible(recruit),
             )
+            # **两个方向都要能拖。** 手势本身是对称的，往下翻就把起止点对调。
+            # 原先方向写死成往上翻（「普通层在彩虹段上方」），配彩虹6层及以下就
+            # 永远找不到——那些层在初始视野下面。
+            start, end = recruit.scroll_from, recruit.scroll_to
+            if direction == "down":
+                start, end = end, start
             return replace(
                 self._make_intent(ACTION_SCROLL_DIFFICULTY_LIST, state, confidence),
                 kind=ActionKind.DRAG,
-                drag_from=recruit.scroll_from,
-                drag_to=recruit.scroll_to,
-                reason=f"还差 {'、'.join(remaining)}，不在视野里，往回拖",
+                drag_from=start,
+                drag_to=end,
+                reason=f"还差 {'、'.join(remaining)}，不在视野里，往{'上' if direction == 'up' else '下'}翻",
             )
 
         return self._make_intent(ACTION_CLOSE_DIFFICULTY_PICKER, state, confidence)
+
+    def _difficulty_stuck(self, visible: tuple, direction: str) -> bool:
+        """列表拖不动了（到顶或到底）吗？
+
+        判据取「这一屏看见什么」而不是「拖了几次」：次数到头只说明**拖够了**，
+        而拖不动说明**再拖也没用**，两者该有不同的结局。
+
+        要求连续 `_STUCK_REPEATS` 次完全相同才算数，**不是一次**：拖动之后画面
+        未必立刻刷新（惯性滚动、点击后等待落在动画中间），一帧相同就判到头会把
+        正常的滚动误判成卡住，然后提前放弃筛选。多等两帧的成本是几百毫秒。
+        """
+        fingerprint = (direction, visible)
+        if fingerprint == self._last_difficulty_view:
+            self._difficulty_repeats += 1
+        else:
+            self._last_difficulty_view = fingerprint
+            self._difficulty_repeats = 0
+        return self._difficulty_repeats >= _STUCK_REPEATS
 
     @staticmethod
     def _describe_visible(recruit: RecruitSnapshot) -> str:
