@@ -223,9 +223,13 @@ class SyntheticTemplateTests(unittest.TestCase):
         synthetic = [t for t in _detector().templates if t.synthetic]
 
         self.assertTrue(synthetic, msg="合成模板必须可辨认，否则无从判断素材成色")
+        # **不写死是哪几个类**：新英雄进来时缺口自然会变（美人鱼现在缺 3 星、
+        # 4 星由合成补上）。这里守的是「合成的都不是真图」这条不变量，
+        # 具体名单交给下面那条 `真实样本优先` 去管。
+        real = {(t.hero, t.star) for t in _detector().templates if not t.synthetic}
         for template in synthetic:
             with self.subTest(hero=template.hero, star=template.star):
-                self.assertEqual((template.hero, template.star), ("河掌柜", 4))
+                self.assertNotIn((template.hero, template.star), real)
 
     def test_classes_with_real_samples_are_not_synthesised(self):
         """真实样本优先——有真图的类别不该混入合成模板。"""

@@ -32,8 +32,13 @@ class PreflightTests(unittest.TestCase):
 
         report = preflight_check()
 
-        self.assertEqual(report["star_class_total"], 16)
-        self.assertGreaterEqual(report["star_class_covered"], 14)
+        # 类别总数 = 英雄数 x 4 星，**跟着素材目录走**。写死 16 的话，加一个英雄
+        # 之后这里会红，而红的原因跟被测的东西无关；更糟的是有人顺手把它改回
+        # 去，覆盖率就永远按旧英雄数报，缺口看不出来。
+        from wechat_helper.game_catalog import heroes
+
+        self.assertEqual(report["star_class_total"], len(heroes()) * 4)
+        self.assertGreaterEqual(report["star_class_covered"], len(heroes()) * 4 - 2)
 
     def test_preflight_surfaces_the_settings_that_decide_safety(self):
         """dry_run 与客户区尺寸是这次实机验证的全部重点，必须打出来。"""

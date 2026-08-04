@@ -36,6 +36,21 @@ from wechat_helper.vision import Region
 #: 技能卡模板目录，按英雄分子目录存放。
 DEFAULT_CARD_ROOT = Path(__file__).resolve().parent.parent / "技能" / "提取卡片"
 
+#: **额外的识别样本**，同一个技能可以有很多张。文件名 `技能名_英雄名_任意后缀.png`。
+#:
+#: 与 `DEFAULT_CARD_ROOT` 分开是因为那个目录同时是**「游戏里有哪些技能」的权威**
+#: （`game_catalog` 靠它列出技能供界面勾选，见 CLAUDE.md「公共库不另建清单文件」）。
+#: 往那里塞同一技能的第二张图，界面上就会多出一个并不存在的技能。
+#:
+#: 为什么需要多张：识别要求最高分**领先次高分 0.10**，用来挡住名字相近的技能
+#: （「冰核变大」曾以 0.764 匹配上「冰核增幅」）。技能一多，这个间隔就塌了——
+#: 实测 78 张实机卡里有 22 张认不出，全都是「正确答案赢了但领先不够」，例如
+#: 冰核变大 0.959 对 冰核爆炸 0.861，只差 0.098。同一技能的多张模板**互不竞争**，
+#: 因此补样本只抬高正确答案那一侧的分数，不会同时抬高对手。
+#:
+#: 留一法实测（每次把待测截图自己的样本全部剔掉）：认不出 22 → 5，**认错仍为 0**。
+DEFAULT_VARIANT_ROOT = Path(__file__).resolve().parent.parent / "技能" / "提取卡片变体"
+
 #: 三张卡片区域的配置名，顺序即 `card_index` 0/1/2（左/中/右）。
 CARD_REGION_NAMES = ("强化卡片_左", "强化卡片_中", "强化卡片_右")
 
@@ -105,6 +120,7 @@ class UpgradeCardDetector:
         cls,
         card_root: str | Path = DEFAULT_CARD_ROOT,
         *,
+        variant_root: str | Path | None = DEFAULT_VARIANT_ROOT,
         regions: dict[str, Region] | None = None,
         threshold: float = DEFAULT_MATCH_THRESHOLD,
         min_margin: float = DEFAULT_MIN_MARGIN,
@@ -121,12 +137,23 @@ class UpgradeCardDetector:
             raise ValueError(f"技能卡模板目录不存在：{root}")
 
         templates: list[_CardTemplate] = []
-        for hero_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        roots = [root]
+        variants = Path(variant_root) if variant_root else None
+        if variants is not None and variants.exists():
+            roots.append(variants)
+        for hero_dir in sorted(
+            p for one in roots for p in one.iterdir() if p.is_dir()
+        ):
             for path in sorted(hero_dir.glob("*.png")):
                 stem = path.stem
                 if "_" not in stem:
                     continue
-                skill_name, hero_name = stem.rsplit("_", 1)
+                # 变体文件名带一段来源后缀（`技能名_英雄名_213231_398`），把它去掉。
+                # 权威目录里的名字只有两段，切不掉也不会出错。
+                parts = stem.split("_")
+                skill_name, hero_name = parts[0], parts[1] if len(parts) > 1 else ""
+                if len(parts) == 2:
+                    skill_name, hero_name = stem.rsplit("_", 1)
                 with Image.open(path) as source:
                     card = np.asarray(source.convert("RGB"))
                 templates.append(

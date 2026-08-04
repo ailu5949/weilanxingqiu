@@ -198,10 +198,16 @@ def preflight_check() -> dict:
     entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
     covered = Counter((e["英雄"], e["星级"]) for e in entries)
     report["star_template_count"] = len(entries)
-    report["star_class_total"] = 16  # 4 英雄 x 4 星；朝向不计入类别
+    from wechat_helper.game_catalog import heroes as _heroes
+
+    report["star_class_total"] = len(_heroes()) * 4  # 英雄数 x 4 星；朝向不计入类别
     report["star_class_missing"] = sorted(
         f"{hero}{star}星"
-        for hero in ("安妮", "暴风", "河掌柜", "雪姬")
+        # **英雄名单取自素材目录**，不在这里另抄一份——抄一份的后果是新加英雄
+        # 时这里悄悄漏掉，而「星级覆盖 N/16」会一直按旧的英雄数报，看不出缺口。
+        for hero in __import__(
+            "wechat_helper.game_catalog", fromlist=["heroes"]
+        ).heroes()
         for star in (1, 2, 3, 4)
         if (hero, star) not in covered
     )

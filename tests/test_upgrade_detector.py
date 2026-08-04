@@ -104,12 +104,22 @@ class PartialRecognitionTests(unittest.TestCase):
         那格永远认不出。模板已经补上了，但**缺模板本身是常态**——游戏会出新
         技能，用户也可能只提取了一部分，所以这条容错路径必须一直有测试守着。
         """
-        source = Path("技能/提取卡片")
         temp_root = Path(tempfile.mkdtemp())
         target = temp_root / "提取卡片"
-        shutil.copytree(source, target)
+        variants = temp_root / "提取卡片变体"
+        shutil.copytree(Path("技能/提取卡片"), target)
+        shutil.copytree(Path("技能/提取卡片变体"), variants)
         (target / skill_file).unlink()
-        detector = UpgradeCardDetector.build(target)
+        # **变体目录里同一技能的样本也要删掉**，否则「库里没有这张卡」根本没成立。
+        #
+        # 一开始图省事写成 `variant_root=None`，那样确实排除了变体，但也把**别的
+        # 技能**的变体一起排除了——检测器退回到「每技能只有一张模板」的状态，而
+        # 那个状态下名字相近的技能会互相挤掉领先幅度（实测 78 张卡认不出 22 张），
+        # 于是这条用例连「大力熊掌」都认不出来，红的原因跟被测的东西完全无关。
+        skill = Path(skill_file).stem.rsplit("_", 1)[0]
+        for path in variants.rglob(f"{skill}_*.png"):
+            path.unlink()
+        detector = UpgradeCardDetector.build(target, variant_root=variants)
         shutil.rmtree(temp_root, ignore_errors=True)
         return detector
 
@@ -168,6 +178,86 @@ class SimilarTitleTests(unittest.TestCase):
             self.assertNotEqual(
                 card.skill_name, "冰核增幅", msg="这张卡是「冰核变大」，不是「冰核增幅」"
             )
+
+
+
+class 实机技能卡全集Tests(unittest.TestCase):
+    """26 张实机强化面板、78 张卡的真值表。
+
+    这套语料是「同一技能补多张模板」那次改动的由来。识别要求最高分**领先次高分
+    0.10**（挡住名字相近的技能），技能一多这个间隔就塌了——补完美人鱼那 7 个
+    「圣泉」系与「冰核爆炸」「熊怒爆发」之后，实测 78 张里有 22 张认不出，全都是
+    「正确答案赢了但领先不够」，例如 冰核变大 0.959 对 冰核爆炸 0.861，只差 0.098。
+
+    修法不是放宽门槛（那会让认错变可能，而认错比认不出危险得多），而是给每个技能
+    多几张样本：**同一技能的多张模板互不竞争**，补样本只抬高正确答案那一侧。
+
+    留一法实测（每次把待测截图自己的样本全部剔掉）：认不出 22 → 5，**认错仍为 0**。
+    这条用例守的是最终状态：78 张全部认出、且一张都不认错。
+    """
+
+    #: 逐张人工核对过的真值：`截图时间戳 → [左, 中, 右]`。
+    真值 = {
+        "213231_398": ["熊熊烈火", "风如刀刃", "身强体壮"],
+        "213236_145": ["风起云涌", "熊熊烈火", "风如刀刃"],
+        "213348_689": ["冰霜核心", "风刃摧城", "终焉风狱"],
+        "213422_291": ["装甲巨熊", "剧毒旋风", "冰雪凤鸣"],
+        "214327_150": ["冰雪凤鸣", "风刃摧城", "分裂河豚"],
+        "214422_078": ["熊熊烈火", "装甲巨熊", "终焉风狱"],
+        "220434_108": ["冰核增幅", "冰箭增加", "装甲巨熊"],
+        "005701_654": ["身强体壮", "呼啸而至", "大力熊掌"],
+        "005749_587": ["冰霜核心", "冰雪凤鸣", "冰核变大"],
+        "005825_079": ["装甲巨熊", "大力熊掌", "熊熊烈火"],
+        "015247_037": ["圣泉制裁", "风刃发", "易伤延长"],
+        "015408_673": ["冰核变大", "冰霜核心", "冰雪凤鸣"],
+        "015538_290": ["冰箭增加", "大哥带带", "风刃啸空"],
+        "015619_891": ["圣泉冷却", "冰核变大", "冰核爆炸"],
+        "015710_941": ["终点冰封", "职业控制", "十字圣泉"],
+        "015732_391": ["大哥带带", "冰箭增加", "大力熊掌"],
+        "020847_619": ["圣泉强化", "冰雪凤鸣", "千刃横飞"],
+        "020946_035": ["呼啸而至", "装甲巨熊", "风刃摧城"],
+        "021103_079": ["装甲巨熊", "易伤延长", "冰核增幅"],
+        "021122_684": ["冰箭增加", "冰雪凤鸣", "冰核爆炸"],
+        "021137_463": ["冰核变大", "冰核增幅", "身强体壮"],
+        "021339_742": ["终焉风狱", "风起云涌", "呼啸而至"],
+        "021427_399": ["熊熊烈火", "熊怒爆发", "冰核爆炸"],
+        "021435_785": ["冰霜核心", "熊怒爆发", "冰核增幅"],
+        "021522_932": ["偏心圣泉", "终焉风狱", "风刃发"],
+        "021544_088": ["终焉风狱", "呼啸而至", "圣泉强化"],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        import glob
+        import re
+
+        cls.detector = UpgradeCardDetector.build()
+        cls.frames = {}
+        for path in glob.glob("用户游戏截图/技能选择截图/*.png"):
+            key = re.search(r"(\d{6}_\d{3})\.png$", path).group(1)
+            cls.frames[key] = _load(path)
+
+    def test_二十六张截图都在(self):
+        """语料缺图时这条先红，而不是让识别率莫名其妙地掉。"""
+        self.assertEqual(sorted(self.frames), sorted(self.真值))
+
+    def test_七十八张卡一张都不认错(self):
+        """认错比认不出危险得多：认错会拿着错误的技能名去查优先级、选错卡。"""
+        for key, expected in self.真值.items():
+            cards = {c.card_index: c.skill_name for c in self.detector.detect(self.frames[key])}
+            for index, skill in enumerate(expected):
+                got = cards.get(index)
+                if got is not None:
+                    with self.subTest(截图=key, 第几张=index):
+                        self.assertEqual(got, skill)
+
+    def test_七十八张卡全部认得出(self):
+        missing = []
+        for key, expected in self.真值.items():
+            cards = {c.card_index for c in self.detector.detect(self.frames[key])}
+            missing += [(key, i, s) for i, s in enumerate(expected) if i not in cards]
+
+        self.assertEqual(missing, [], msg=f"这些卡认不出：{missing}")
 
 
 if __name__ == "__main__":
