@@ -82,6 +82,39 @@ class TeamMode(Enum):
 
 
 @dataclass(frozen=True)
+class MineSettings:
+    """矿鼠之家：隔一阵去把采完的矿收掉、把空坑重新雇上。
+
+    两个触发条件（`check_interval_minutes` 与 `check_every_games`）是**或**的关系：
+    任一到点就去主城看一眼那个气泡。按局数填 0 表示关掉这一路，只看时间。
+    """
+
+    auto_mine: bool
+    #: 距上次检查超过多少分钟就去看一眼。矿的计时器实测 1~5 小时，30 分钟绰绰有余。
+    check_interval_minutes: int
+    #: 打完多少局去看一眼。0 = 不按局数触发。
+    check_every_games: int
+    #: 以下三项属于 P2（兑换黄金罗盘），**目前配了也不会生效**——缺购买确认弹框的
+    #: 素材，没法给那一步做页面签名。先解析先存，界面上置灰注明，是为了避免
+    #: 「界面上有、配置里没有」这种半截状态。
+    auto_buy_compass: bool
+    daily_buy_times: int
+    gem_floor: int
+
+
+@dataclass(frozen=True)
+class DailyTaskSettings:
+    """日常任务。**不分角色**，因此留在用户设置里、不进打法方案。
+
+    方案装的是「这个角色怎么打副本」；矿是账号级的，队长队员共用同一个。混进方案
+    的话，换个方案就会换掉采矿设置，而那两件事之间没有任何关系。
+    """
+
+    enabled: bool
+    mine: MineSettings
+
+
+@dataclass(frozen=True)
 class RuntimeConfig:
     """运行时配置：窗口信息、热键、截图、置信度、组队路线与各项行为开关。
 
@@ -186,6 +219,8 @@ class RuntimeConfig:
     battle_result_dir: Path
     #: 当日局数的存放位置，相对项目根目录。跨天自动清零。
     daily_progress_file: Path
+    #: 日常任务（目前只有矿鼠之家）。与合作模式并列，可以只开其中一个。
+    daily_tasks: DailyTaskSettings
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -242,6 +277,7 @@ _USER_CONFIG_REQUIRED_KEYS = (
     "点击后等待毫秒",
     "启动时切到前台",
     "合作模式",
+    "日常任务",
 )
 
 #: 支持的角色。两者定位不同——队长偏辅助、队员偏输出，因此各带一套设置。
@@ -295,6 +331,89 @@ def _parse_difficulty_layers(value: object, role: str) -> tuple[str, ...]:
             raise ConfigError(f"{where}里的「{item}」重复了")
         seen.append(item)
     return tuple(seen)
+
+
+#: 「矿鼠之家」这一节必须写全的项。缺项/多项都当场报错——半吊子状态（只写一半、
+#: 剩下的悄悄取默认）会让「这项到底怎么设的」需要同时记住默认值才拼得出来，
+#: 与「英雄合成规则」那四项是同一条。
+_MINE_REQUIRED_FIELDS = (
+    "自动采矿",
+    "检查间隔分钟",
+    "每打完几局检查一次",
+    "自动兑换黄金罗盘",
+    "每天兑换次数",
+    "钻石保留下限",
+)
+
+#: 游戏规定黄金罗盘每天最多买 4 次。这是**游戏硬规则**，任何配置都绕不过，
+#: 因此在校验层就拦下来——配 5 次的人是误会了这一项的含义，让他当场知道，
+#: 好过运行时买到第 5 次悄悄失败。
+MAX_DAILY_COMPASS_BUYS = 4
+
+
+def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
+    """解析并校验「日常任务」。报错一律用文件里那个中文名。"""
+    if not isinstance(value, dict):
+        raise ConfigError("用户设置中的「日常任务」必须是对象")
+    if "启用" not in value or not isinstance(value["启用"], bool):
+        raise ConfigError("用户设置的「日常任务 → 启用」必须是 true 或 false")
+
+    mine = value.get("矿鼠之家")
+    if not isinstance(mine, dict):
+        raise ConfigError("用户设置的「日常任务 → 矿鼠之家」必须是对象")
+    for name in _MINE_REQUIRED_FIELDS:
+        if name not in mine:
+            raise ConfigError(f"用户设置的「日常任务 → 矿鼠之家」缺少「{name}」")
+
+    for name in ("自动采矿", "自动兑换黄金罗盘"):
+        if not isinstance(mine[name], bool):
+            raise ConfigError(
+                f"用户设置的「日常任务 → 矿鼠之家 → {name}」必须是 true 或 false"
+            )
+
+    interval = mine["检查间隔分钟"]
+    if not _is_positive_int(interval):
+        # 0 会让程序每一帧都想绕道，把整个挂机变成来回跑路。
+        raise ConfigError(
+            "用户设置的「日常任务 → 矿鼠之家 → 检查间隔分钟」必须是正整数"
+        )
+
+    every_games = mine["每打完几局检查一次"]
+    if not isinstance(every_games, int) or isinstance(every_games, bool) or every_games < 0:
+        raise ConfigError(
+            "用户设置的「日常任务 → 矿鼠之家 → 每打完几局检查一次」必须是非负整数"
+            "（0 表示不按局数触发，只看时间）"
+        )
+
+    buys = mine["每天兑换次数"]
+    if (
+        not isinstance(buys, int)
+        or isinstance(buys, bool)
+        or not 0 <= buys <= MAX_DAILY_COMPASS_BUYS
+    ):
+        raise ConfigError(
+            "用户设置的「日常任务 → 矿鼠之家 → 每天兑换次数」必须是 0~"
+            f"{MAX_DAILY_COMPASS_BUYS} 的整数——游戏每天最多只允许购买 "
+            f"{MAX_DAILY_COMPASS_BUYS} 次"
+        )
+
+    floor = mine["钻石保留下限"]
+    if not isinstance(floor, int) or isinstance(floor, bool) or floor < 0:
+        raise ConfigError(
+            "用户设置的「日常任务 → 矿鼠之家 → 钻石保留下限」必须是非负整数"
+        )
+
+    return DailyTaskSettings(
+        enabled=value["启用"],
+        mine=MineSettings(
+            auto_mine=mine["自动采矿"],
+            check_interval_minutes=interval,
+            check_every_games=every_games,
+            auto_buy_compass=mine["自动兑换黄金罗盘"],
+            daily_buy_times=buys,
+            gem_floor=floor,
+        ),
+    )
 
 
 def _is_number(value: object) -> bool:
@@ -567,18 +686,23 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             raise ConfigError(f"用户设置的「合作模式」缺少「{name}」")
         if not isinstance(coop[name], bool):
             raise ConfigError(f"用户设置的「合作模式 → {name}」必须是 true 或 false")
-    if not coop["启用"]:
-        # 目前只有合作模式这一块。将来别的活动各占一节，届时这里改成
-        # 「所有活动都没启用才报错」。
+    daily_tasks = _parse_daily_tasks(data["日常任务"])
+
+    if not coop["启用"] and not daily_tasks.enabled:
+        # 原先这里是「合作模式关掉就报错」，理由写的是「目前只实现了合作模式
+        # 这一项」。日常任务落地之后那个理由失效了：只跑采矿是个说得通的配置。
+        # 现在拦的是**两个都关掉**——那才是真正的什么都不做。
         raise ConfigError(
-            "用户设置的「合作模式 → 启用」是 false，而目前只实现了合作模式这一项，"
-            "关掉它等于什么都不做"
+            "用户设置的「合作模式 → 启用」与「日常任务 → 启用」都是 false，"
+            "那等于什么都不做。至少打开一个"
         )
 
-    if not coop["当队长"] and not coop["当队员"]:
+    if coop["启用"] and not coop["当队长"] and not coop["当队员"]:
+        # 只在合作模式开着时才要求选角色：这两个开关只对副本有意义，
+        # 关着合作模式还强求选一个是个无谓的门槛。
         raise ConfigError(
             "用户设置的「合作模式 → 当队长」「合作模式 → 当队员」不能都是 false"
-            "——那等于什么都不做。至少打开一个"
+            "——那等于合作模式什么都不做。至少打开一个，或者把「合作模式 → 启用」关掉"
         )
 
     limit = data["每天最多局数"]
@@ -617,6 +741,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "play_as_captain": coop["当队长"],
         "play_as_member": coop["当队员"],
         "roles": _parse_roles(coop, path, preset_root),
+        "daily_tasks": daily_tasks,
     }
 
 
@@ -741,6 +866,7 @@ def load_runtime_config(
         record_battle_results=user["record_battle_results"],
         battle_result_dir=Path(data["battle_result_dir"]),
         daily_progress_file=Path(daily_progress_file),
+        daily_tasks=user["daily_tasks"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,

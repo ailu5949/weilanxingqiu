@@ -386,15 +386,21 @@ class RoleSwitchDrivesTheRouteTests(unittest.TestCase):
         self.assertIs(config.team_mode, TeamMode.CAPTAIN_RECRUIT)
         self.assertTrue(config.play_as_captain and config.play_as_member)
 
-    def test_disabling_the_whole_coop_section_is_refused_for_now(self):
-        """将来会有别的活动各占一节；在那之前关掉合作模式等于什么都不做。"""
+    def test_disabling_coop_is_fine_now_that_daily_tasks_exist(self):
+        """「关掉合作模式等于什么都不做」这条**已经不成立了**。
+
+        原先它确实成立——那时只实现了合作模式这一项。日常任务（矿鼠之家）落地
+        之后，「只跑采矿」是个说得通的配置，再拦就是否掉一个使用者要的用法。
+
+        真正该拦的搬到了 `tests/test_daily_task_config.py`：**两个都关掉**才是
+        什么都不做。
+        """
         payload = _valid_user_payload()
         payload["合作模式"]["启用"] = False
 
-        with self.assertRaises(ConfigError) as caught:
-            _load_user(payload)
+        config = _load_user(payload)
 
-        self.assertIn("合作模式", str(caught.exception))
+        self.assertTrue(config.daily_tasks.enabled)
 
     def test_the_system_file_no_longer_carries_the_route(self):
         """两处都能配，就一定会有说不清以哪边为准的那天。"""
