@@ -131,6 +131,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
     """
     from wechat_helper.daily_workflow import DailyTaskEngine
     from wechat_helper.engine_router import EngineRouter
+    from wechat_helper.invite_workflow import InviteEngine
 
     team = TeamWorkflowEngine(
         controller=controller,
@@ -164,6 +165,12 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
         # 这样：日志一切正常，程序在主城点了「合作模式入口」去打副本。
         coop_enabled=config.coop_enabled,
         daily_progress=daily_progress,
+        # 「有人邀请我打副本」那条支路。引擎恒接上，走不走由下面两个开关决定——
+        # 条件性装配会长出「两种装配方式」，而那正是最容易漂移的东西。
+        invite_engine=InviteEngine(daily_progress=daily_progress),
+        accept_battle_invite=config.accept_battle_invite,
+        # 队长优先：「当队长」开着时完全不看邀请，由使用者拍板。
+        play_as_captain=config.play_as_captain,
     )
 
 
@@ -191,6 +198,7 @@ class AutomationRunner:
         detector,
         engine: TeamWorkflowEngine,
         recruit_detector=None,
+        invite_detector=None,
         member_waiting_detector=None,
         mine_detector=None,
         badge_detector=None,
@@ -213,6 +221,8 @@ class AutomationRunner:
         self._tracker = tracker
         self._detector = detector
         self._recruit_detector = recruit_detector
+        #: 邀请挂件与「战斗邀请」弹框的识别器。缺省为 None = 没接这个功能。
+        self._invite_detector = invite_detector
         #: 队员等待页底部那颗大按钮的识别器（准备 / 取消准备 / 等待队长）。
         #: 缺省为 None——直接构造 runner 的测试大多与队员路线无关。
         self._member_waiting_detector = member_waiting_detector
@@ -313,6 +323,7 @@ class AutomationRunner:
         )
         from wechat_helper.mine_detector import MainCityBadgeDetector, MineDetector
         from wechat_helper.member_detector import MemberWaitingDetector
+        from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.hero_detector import HeroDetector
         from wechat_helper.resource_detector import ResourceDetector
@@ -416,6 +427,7 @@ class AutomationRunner:
                     config.daily_progress_file, limit=config.daily_battle_limit
                 ),
             ),
+            invite_detector=InviteDetector(),
             member_waiting_detector=MemberWaitingDetector(),
             mine_detector=MineDetector(),
             badge_detector=MainCityBadgeDetector(),
@@ -547,6 +559,16 @@ class AutomationRunner:
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
+        # 邀请挂件是**浮层**，盖在任意非战斗页面上，所以与页面状态并列、每帧单独
+        # 检测一次，不挂在任何一个状态下。哪些页面不看由 `invite_policy.BLIND_STATES`
+        # 决定（检测器自己按 state 短路），不在这里重写一份。
+        invite = None
+        if self._invite_detector is not None:
+            invite = self._scale_snapshot_point(
+                self._invite_detector.detect(frame, state=state), "widget_point"
+            )
+            invite = self._scale_invite_rows(invite)
+
         # 队员等待页底部那颗大按钮。**坐标要换算回实际客户区**——它是从缩放后的
         # 画面上量出来的，直接当客户区坐标点出去会落在别处（招募频道那几个坐标
         # 踩过同一个坑，见 `_to_client_pixels`）。
@@ -574,6 +596,7 @@ class AutomationRunner:
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
             **self._member_kwargs(member_waiting),
+            **self._invite_kwargs(invite),
             **self._daily_kwargs(mine, badge),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
@@ -648,6 +671,28 @@ class AutomationRunner:
             logger.warning("战斗结果留档失败（不影响本局）：%s", exc)
         else:
             logger.info("已留档本局战斗结果：%s", path)
+
+    def _invite_kwargs(self, invite) -> dict:
+        """没接邀请识别器就别给引擎塞它不认识的参数。判据同 `_daily_kwargs`。"""
+        if self._invite_detector is None:
+            return {}
+        return {"invite": invite}
+
+    def _scale_invite_rows(self, invite):
+        """弹框里那几条「接受」与红叉的坐标也要换算回实际客户区。
+
+        与挂件分开处理只是因为它们是**一串**坐标；漏掉这一步的表现是弹框里点偏，
+        而点偏一下正好落在「拒绝」上——那是这条支路里唯一真正有害的误点。
+        """
+        if invite is None or not (invite.accept_points or invite.close_point):
+            return invite
+        from dataclasses import replace as _replace
+
+        return _replace(
+            invite,
+            accept_points=tuple(self._scale_point(p) for p in invite.accept_points),
+            close_point=self._scale_point(invite.close_point),
+        )
 
     def _member_kwargs(self, member_waiting) -> dict:
         """没接这个识别器就别给引擎塞它不认识的参数。

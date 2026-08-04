@@ -50,6 +50,26 @@ def describe_difficulty_filter(layers: tuple[str, ...]) -> str:
     return "、".join(layers)
 
 
+def describe_battle_invite(*, accept: bool, play_as_captain: bool) -> str:
+    """`--check` 里那句「接受战斗邀请」说明。
+
+    单独成纯函数的理由与 `describe_difficulty_filter` 一样：三个分支里只有一个
+    对得上当前配置，只断言命令输出的话其余分支永远跑不到、等于没测。
+
+    两件事都必须说出来：**开着它不按难度筛选**（可能进到没勾的层），以及
+    **当队长开着时它整个不生效**（队长优先）。后者不说的话，表现是「开关开着
+    却从来不接邀请」，而日志上看不出任何原因。
+    """
+    if not accept:
+        return "关（别人邀请也不接）"
+    if play_as_captain:
+        return "开，但**本次不生效**——「当队长」也开着，队长优先，完全不看邀请"
+    return (
+        "开：任意非战斗页面上浮出邀请就接，作为队员开打。"
+        "⚠ 本期不按难度筛选、接列表第一条，可能进到没勾的层"
+    )
+
+
 def describe_mine_task(mine: dict) -> str:
     """`--check` 里那句矿鼠之家说明。
 
@@ -92,7 +112,9 @@ def preflight_check() -> dict:
     report["dry_run"] = config.dry_run
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
+    report["accept_battle_invite"] = config.accept_battle_invite
     report["record_battle_results"] = config.record_battle_results
+    report["play_as_captain"] = config.play_as_captain
     if config.play_as_captain and config.play_as_member:
         # 使用者两个开关都开了，既定设计是按票券驱动轮换（有票当队长、票用完
         # 转当队员）。轮换还没实现，**必须在这里说出来**：不说的话表现是票打完
@@ -324,6 +346,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     # 只说队员：队长自己发起、不进招募频道，它那一项恒为空，说了反而像漏配。
     print(f"队员难度筛选：{describe_difficulty_filter(report['难度层数']['队员'])}")
+    print(
+        "接受战斗邀请："
+        + describe_battle_invite(
+            accept=report["accept_battle_invite"],
+            play_as_captain=report.get("play_as_captain", False),
+        )
+    )
     _mine_report = report["矿鼠之家"]
     if not _mine_report["整节启用"]:
         print("日常任务·矿鼠之家：整节关闭")

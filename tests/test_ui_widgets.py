@@ -173,12 +173,42 @@ class RoleSwitchesSitWhereTheConfigPutsThemTests(unittest.TestCase):
     def _section(self, role: str):
         return self._page.role_section(role)
 
-    def test_all_three_switches_are_on_the_page_header(self):
-        """和配置同层的三项，就该在同一处出现。"""
+    def test_all_four_switches_are_on_the_page_header(self):
+        """和配置同层的四项，就该在同一处出现。
+
+        「接受战斗邀请」是**第三条进副本的路**（前两条主动、这一条被动），在
+        `用户设置.json` 里与「当队长」「当队员」并列，所以界面上也并列。
+        """
         self.assertEqual(
             sorted(self._page.header_switches()),
-            sorted(["启用", "当队长", "当队员"]),
+            sorted(["启用", "当队长", "当队员", "接受战斗邀请"]),
         )
+
+    def test_接受战斗邀请开关写回配置(self):
+        self._page.set_accept_invite(True)
+
+        self.assertTrue(self._doc.data["合作模式"]["接受战斗邀请"])
+
+    def test_只开接受邀请不再报错(self):
+        """纯被动挂机是合法配置，与「只跑采矿」同理。"""
+        self._page.set_role_enabled("队长", False)
+        self._page.set_role_enabled("队员", False)
+        self._page.set_accept_invite(True)
+
+        self.assertNotEqual(self._page.role_hint_role(), "error")
+
+    def test_三个全关才报错(self):
+        self._page.set_role_enabled("队长", False)
+        self._page.set_role_enabled("队员", False)
+        self._page.set_accept_invite(False)
+
+        self.assertEqual(self._page.role_hint_role(), "error")
+
+    def test_开着邀请时要说明不按难度筛选(self):
+        """这是个有后果的决定：会被拉进没勾的层。静默是本项目一直在防的失效模式。"""
+        self._page.set_accept_invite(True)
+
+        self.assertIn("难度", self._page.role_hint_text())
 
     def test_role_switch_is_not_inside_the_role_tab(self):
         """它不是队长小节的字段，就不能画在队长页签里。"""

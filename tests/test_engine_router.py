@@ -342,3 +342,100 @@ class WiringTests(unittest.TestCase):
     def test_合作模式引擎仍然拿得到(self):
         """棋盘坐标、难度层这些接缝的核对要靠它。"""
         self.assertIsNotNone(self.runner._engine.team_engine)  # noqa: SLF001
+
+
+class 邀请支路优先级Tests(unittest.TestCase):
+    """接受战斗邀请抢在采矿与队员抢队之前。
+
+    优先级由使用者拍板：**当队长开着时完全不看邀请**；否则 邀请 > 队员抢队 >
+    采矿。理由是邀请限时且当场就有队，而抢队可能空转很久、矿的计时器 1~5 小时。
+    """
+
+    def _snapshot(self):
+        from wechat_helper.policy.invite_policy import InviteSnapshot
+
+        return InviteSnapshot(widget_present=True, widget_point=(460, 660))
+
+    def _router(
+        self, *, coop_enabled=True, accept_battle_invite=True, play_as_captain=False
+    ):
+        from wechat_helper.invite_workflow import InviteEngine
+
+        controller = RuntimeController()
+        controller.start()
+        settings = _settings()
+        return EngineRouter(
+            team_engine=TeamWorkflowEngine(
+                controller=controller,
+                team_mode=TeamMode.MEMBER_JOIN,
+                min_confidence=0.6,
+            ),
+            daily_engine=DailyTaskEngine(controller=controller, settings=settings),
+            settings=settings,
+            coop_enabled=coop_enabled,
+            clock=_Clock(),
+            invite_engine=InviteEngine(clock=lambda: 1000.0),
+            accept_battle_invite=accept_battle_invite,
+            play_as_captain=play_as_captain,
+        )
+
+    def test_有邀请时抢在合作模式之前(self):
+        from wechat_helper.invite_workflow import ACTION_OPEN_BATTLE_INVITE
+
+        router = self._router()
+
+        intent = router.step("MAIN_CITY", 0.95, invite=self._snapshot())
+
+        self.assertEqual(intent.action, ACTION_OPEN_BATTLE_INVITE)
+
+    def test_有邀请时抢在采矿绕道之前(self):
+        from wechat_helper.invite_workflow import ACTION_OPEN_BATTLE_INVITE
+
+        router = self._router()
+        router._last_check_at = -10_000  # noqa: SLF001 - 让采矿立刻到点
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.95, invite=self._snapshot())
+
+        self.assertEqual(intent.action, ACTION_OPEN_BATTLE_INVITE)
+
+    def test_当队长开着时完全不看邀请(self):
+        router = self._router(play_as_captain=True)
+
+        intent = router.step("MAIN_CITY", 0.95, invite=self._snapshot())
+
+        self.assertNotEqual(getattr(intent, "action", None), "邀请挂件")
+
+    def test_开关关着时完全不看邀请(self):
+        router = self._router(accept_battle_invite=False)
+
+        intent = router.step("MAIN_CITY", 0.95, invite=self._snapshot())
+
+        self.assertNotEqual(getattr(intent, "action", None), "邀请挂件")
+
+    def test_合作模式整块关掉时不看邀请(self):
+        """接了就是在打合作副本，那与「关掉合作模式」矛盾。"""
+        router = self._router(coop_enabled=False)
+
+        intent = router.step("MAIN_CITY", 0.95, invite=self._snapshot())
+
+        self.assertNotEqual(getattr(intent, "action", None), "邀请挂件")
+
+    def test_没有邀请时一切照旧(self):
+        from wechat_helper.policy.invite_policy import InviteSnapshot
+
+        router = self._router()
+
+        intent = router.step("MAIN_CITY", 0.95, invite=InviteSnapshot())
+
+        self.assertEqual(intent.action, "主城合作模式入口")
+
+    def test_执行结果回填给邀请引擎(self):
+        """次数只能按执行结果计，否则窗口失焦几秒就把重试次数耗光。"""
+        from wechat_helper.actions import ActionOutcome
+
+        router = self._router()
+        intent = router.step("MAIN_CITY", 0.95, invite=self._snapshot())
+
+        router.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(router.invite_engine.attempts, 1)

@@ -211,6 +211,14 @@ class RuntimeConfig:
     play_as_captain: bool
     #: 是否当队员（去别人的招募里找队伍）。
     play_as_member: bool
+    #: 是否自动接受别人发来的战斗邀请。
+    #:
+    #: 这是**第三条进副本的路**——前两条是主动的（自己开队 / 去招募频道抢队），
+    #: 这一条是被动的，所以三者只要开着一个，合作模式就不算「什么都不做」。
+    #:
+    #: **本期不按难度筛选、接第一条**，因此开着它可能被拉进没勾的层。这一点在
+    #: 运行日志、`--check` 与配置界面三处都要说出来。
+    accept_battle_invite: bool
     #: 逐角色的设置：`{"队长": RoleSettings, "队员": RoleSettings}`。
     #:
     #: 两个开关都打开时按**票券驱动**切换：有挑战票就当队长发起，票用完了转当
@@ -698,7 +706,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
     coop = data["合作模式"]
     if not isinstance(coop, dict):
         raise ConfigError("用户设置中的「合作模式」必须是对象")
-    for name in ("启用", "当队长", "当队员"):
+    for name in ("启用", "当队长", "当队员", "接受战斗邀请"):
         if name not in coop:
             raise ConfigError(f"用户设置的「合作模式」缺少「{name}」")
         if not isinstance(coop[name], bool):
@@ -714,11 +722,21 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             "那等于什么都不做。至少打开一个"
         )
 
-    if coop["启用"] and not coop["当队长"] and not coop["当队员"]:
-        # 只在合作模式开着时才要求选角色：这两个开关只对副本有意义，
+    if (
+        coop["启用"]
+        and not coop["当队长"]
+        and not coop["当队员"]
+        and not coop["接受战斗邀请"]
+    ):
+        # 只在合作模式开着时才要求选一条路：这几个开关只对副本有意义，
         # 关着合作模式还强求选一个是个无谓的门槛。
+        #
+        # 原先只看「当队长」「当队员」两个。加进「接受战斗邀请」是因为它是**第三条
+        # 进副本的路**——前两条主动（自己开队 / 去招募频道抢队），这一条被动。
+        # 不加的话，「不主动找队、有人邀请就打」这个说得通的用法会被拦在门外，
+        # 与「只跑采矿是合理用法」是同一个道理。
         raise ConfigError(
-            "用户设置的「合作模式 → 当队长」「合作模式 → 当队员」不能都是 false"
+            "用户设置的「合作模式」里「当队长」「当队员」「接受战斗邀请」不能都是 false"
             "——那等于合作模式什么都不做。至少打开一个，或者把「合作模式 → 启用」关掉"
         )
 
@@ -758,6 +776,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "coop_enabled": coop["启用"],
         "play_as_captain": coop["当队长"],
         "play_as_member": coop["当队员"],
+        "accept_battle_invite": coop["接受战斗邀请"],
         "roles": _parse_roles(coop, path, preset_root),
         "daily_tasks": daily_tasks,
     }
@@ -882,6 +901,7 @@ def load_runtime_config(
         coop_enabled=user["coop_enabled"],
         play_as_captain=user["play_as_captain"],
         play_as_member=user["play_as_member"],
+        accept_battle_invite=user["accept_battle_invite"],
         roles=user["roles"],
         daily_battle_limit=user["daily_battle_limit"],
         record_battle_results=user["record_battle_results"],

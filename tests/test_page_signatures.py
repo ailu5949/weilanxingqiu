@@ -58,6 +58,8 @@ _EXPECTED_STATE_FILES = (
     # 日常任务·矿鼠之家。MINE_HOME 的三个锚点必须全中，第三个「井道横梁」落在
     # 弹框会盖住的位置——模板匹配对亮度线性变化免疫，压暗骗不过底栏那两个锚点，
     # 只有「被挡住」这件事骗得过它。详见 page_signatures.json 里那一节的说明。
+    # 「战斗邀请」弹框。它盖在任意非战斗页面之上，锚点全部取弹框自身。
+    ("BATTLE_INVITE_DIALOG", "接受组队邀请/02点击弹出的合作邀请提示，进入被邀请列表.png"),
     ("MINE_HOME", "矿鼠之家/有没有收的矿，需要一键收矿.png"),
     ("MINE_HIRE_DIALOG", "矿鼠之家/ScreenShot_2026-07-29_021217_704.png"),
 )
@@ -683,3 +685,55 @@ class 彩虹层的队员等待页也要认得出Tests(unittest.TestCase):
                     相交,
                     msg=f"锚点「{anchor.name}」压在底部大按钮上，那颗按钮的文字会变",
                 )
+
+
+class 战斗邀请弹框Tests(unittest.TestCase):
+    """别人邀请你打副本时弹出的那个框。
+
+    最容易认混的是**队长自己那个「组队邀请」列表**（`INVITE_DIALOG`）——两个弹框
+    版式几乎一样，连右上角那颗红叉都是同一张图（实测 0.989）。所以红叉**只当点击
+    目标、不当锚点**：分最高却最没区分度，是「分高 ≠ 有区分度」的样本。
+    """
+
+    _弹框两张 = (
+        "用户游戏截图/接受组队邀请/02点击弹出的合作邀请提示，进入被邀请列表.png",
+        "用户游戏截图/组队当队员/队友邀请组队彩虹2.png",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        signatures = load_page_signatures()
+        cls.signatures = signatures
+        cls.classifier = AnchorPageClassifier(
+            signatures, build_anchor_matcher(signatures)
+        )
+
+    def _state(self, path: str) -> str:
+        with Image.open(path) as image:
+            return self.classifier.classify(image.convert("RGB")).state
+
+    def test_两张弹框都认得出(self):
+        """一张两条邀请（第10层/第3层），一张只有一条（彩虹2层）。
+
+        条数不同不能影响判定——锚点取的是弹框边框与标题，不是列表内容。
+        """
+        for path in self._弹框两张:
+            with self.subTest(截图=path):
+                self.assertEqual(self._state(path), "BATTLE_INVITE_DIALOG")
+
+    def test_队长的组队邀请列表不会被认成它(self):
+        state = self._state("用户游戏截图/Windows图4_邀请列表.png")
+
+        self.assertEqual(state, "INVITE_DIALOG")
+
+    def test_红叉不许当锚点(self):
+        """两个弹框共用同一颗红叉，拿它当锚点等于把区分度让出去。"""
+        for anchor in self.signatures["BATTLE_INVITE_DIALOG"].anchors:
+            with self.subTest(锚点=anchor.name):
+                self.assertNotIn("红叉", anchor.name)
+
+    def test_三个锚点必须全中(self):
+        """队长的组队邀请列表能拿到其中两个（0.671 / 0.700），只有全中才挡得住。"""
+        signature = self.signatures["BATTLE_INVITE_DIALOG"]
+
+        self.assertEqual(signature.min_anchor_hits, len(signature.anchors))

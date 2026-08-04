@@ -467,3 +467,76 @@ class BattleResultRecordingConfigTests(unittest.TestCase):
             _load_user(payload)
 
         self.assertIn("记录战斗结果", str(caught.exception))
+
+
+class 接受战斗邀请开关Tests(unittest.TestCase):
+    """合作模式的第三个开关：别人邀请你打副本时自动接。
+
+    与「当队长」「当队员」同层，因为它是**第三条进副本的路**——前两条是主动的
+    （自己开队 / 去招募频道抢队），这一条是被动的。
+    """
+
+    def _payload(self, **coop):
+        payload = _valid_user_payload()
+        payload["合作模式"].update(coop)
+        return payload
+
+    def test_开关读得进配置(self):
+        config = _load_user(self._payload(启用=True, 当队员=True, 接受战斗邀请=True))
+
+        self.assertTrue(config.accept_battle_invite)
+
+    def test_缺这个键要报错(self):
+        """「没写」和「写了 false」不能长得一样——缺键是漏填，写 false 是明确表达。"""
+        payload = _valid_user_payload()
+        del payload["合作模式"]["接受战斗邀请"]
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(payload)
+
+        self.assertIn("接受战斗邀请", str(caught.exception))
+
+    def test_不是布尔值要报错(self):
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(self._payload(接受战斗邀请="是"))
+
+        self.assertIn("接受战斗邀请", str(caught.exception))
+
+    def test_只开接受邀请是合法配置(self):
+        """纯被动挂机：不主动找队，有人邀请就打。与「只跑采矿」同理。
+
+        原先的规则是「当队长/当队员不能都关」，那条在这个开关出现之后就太严了
+        ——它会把一个说得通的用法拦在门外。
+        """
+        config = _load_user(
+            self._payload(启用=True, 当队长=False, 当队员=False, 接受战斗邀请=True)
+        )
+
+        self.assertTrue(config.accept_battle_invite)
+        self.assertFalse(config.play_as_captain)
+        self.assertFalse(config.play_as_member)
+
+    def test_三个全关才报错(self):
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(
+                self._payload(启用=True, 当队长=False, 当队员=False, 接受战斗邀请=False)
+            )
+
+        message = str(caught.exception)
+        self.assertIn("当队长", message)
+        self.assertIn("接受战斗邀请", message)
+
+    def test_合作模式关着时不要求开任何一个(self):
+        config = _load_user(
+            self._payload(启用=False, 当队长=False, 当队员=False, 接受战斗邀请=False)
+        )
+
+        self.assertFalse(config.coop_enabled)
+
+
+class 出厂配置要带上新开关Tests(unittest.TestCase):
+    def test_仓库里那份用户设置有这个键(self):
+        """漏在出厂配置里的话，程序装好就起不来，而错误信息指向的是使用者没动过的地方。"""
+        _system, user = _payloads()
+
+        self.assertIn("接受战斗邀请", user["合作模式"])

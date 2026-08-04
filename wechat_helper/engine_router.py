@@ -39,9 +39,21 @@ import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.daily_workflow import ACTION_BACK_ARROW
+from wechat_helper.invite_workflow import (
+    ACTION_ACCEPT_INVITE,
+    ACTION_CLOSE_BATTLE_INVITE,
+    ACTION_OPEN_BATTLE_INVITE,
+)
+from wechat_helper.policy.invite_policy import invites_apply
 from wechat_helper.policy.mine_policy import MineBadge, MineSnapshot, detour_due
 
 logger = logging.getLogger(__name__)
+
+#: 邀请那条支路的三个动作。回填时按动作名认领——它们能在任意非战斗页面上产生，
+#: 落到合作模式或日常任务哪台引擎名下都不对。
+_INVITE_ACTIONS = frozenset(
+    {ACTION_OPEN_BATTLE_INVITE, ACTION_ACCEPT_INVITE, ACTION_CLOSE_BATTLE_INVITE}
+)
 
 #: 可以从这里绕道出去的页面。两者都是各自路线的「还没投入」点。
 #:
@@ -65,11 +77,18 @@ class EngineRouter:
         coop_enabled: bool,
         clock=time.monotonic,
         daily_progress=None,
+        invite_engine=None,
+        accept_battle_invite: bool = False,
+        play_as_captain: bool = False,
     ) -> None:
         self._team = team_engine
         self._daily = daily_engine
         self._settings = settings
         self._coop_enabled = coop_enabled
+        #: 「有人邀请我打副本」那条支路。没接就是没这个功能，`step` 里整段跳过。
+        self._invite = invite_engine
+        self._accept_battle_invite = accept_battle_invite
+        self._play_as_captain = play_as_captain
         self._clock = clock
         #: 「打了几局」直接跟着既有的每日进度走，**不另数一遍**。两处各数各的话，
         #: 迟早会出现一处漏记而另一处照记的分歧日，而这类分歧没有任何报错。
@@ -106,6 +125,11 @@ class EngineRouter:
     @property
     def state_version(self) -> int:
         return self._active.state_version
+
+    @property
+    def invite_engine(self):
+        """底下那台邀请引擎。装配层的白盒测试要核对它真的接上了。"""
+        return self._invite
 
     @property
     def team_engine(self):
@@ -158,7 +182,18 @@ class EngineRouter:
         mine: MineSnapshot | None = None,
         badge: MineBadge = MineBadge.NONE,
         member_waiting=None,
+        invite=None,
     ) -> ActionIntent | None:
+        # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
+        # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
+        # 限时且当场就有队，而抢队可能空转很久、矿的计时器 1~5 小时。
+        #
+        # 放在 `_sync_games` 之前不影响局数对账：那件事只在绕道判定里用得上，
+        # 而有邀请可接的那一帧本来就不该去绕道。
+        intent = self._step_invite(state, confidence, invite)
+        if intent is not None:
+            return intent
+
         if not self._daily_enabled:
             # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
             return self._team_step(
@@ -189,6 +224,18 @@ class EngineRouter:
         return self._team_step(
             state, confidence, lobby, cards, battle, recruit, member_waiting
         )
+
+    def _step_invite(self, state, confidence, invite) -> ActionIntent | None:
+        """有人邀请我打副本吗？没有就返回 None，一切照旧。"""
+        if self._invite is None:
+            return None
+        if not invites_apply(
+            accept_enabled=self._accept_battle_invite,
+            coop_enabled=self._coop_enabled,
+            play_as_captain=self._play_as_captain,
+        ):
+            return None
+        return self._invite.step(state, confidence, snapshot=invite)
 
     def _team_step(
         self, state, confidence, lobby, cards, battle, recruit, member_waiting
@@ -267,7 +314,14 @@ class EngineRouter:
         **左下返回箭头是共用的**：矿区里它是「离开」，合作模式那几页它是「往外退
         一层」。按当前归属分派即可——绕道途中在合作页点的那几下，日常任务引擎
         本来也不认识它们。
+
+        邀请那三个动作**按动作名认领**，不按当前归属：它们能在任意非战斗页面上
+        产生，落到哪台引擎名下都不对。次数只能按执行结果计——门控拒绝时那一下
+        根本没发出去，照它计数的话窗口失焦几秒就把重试次数耗光。
         """
+        if self._invite is not None and intent.action in _INVITE_ACTIONS:
+            self._invite.notify_result(intent, outcome)
+            return
         if not self._daily_enabled:
             self._team.notify_result(intent, outcome)
             return

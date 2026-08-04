@@ -249,3 +249,31 @@ class MineCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 接受战斗邀请要在check里说出来Tests(unittest.TestCase):
+    """开着它可能被拉进没勾的层——有后果的决定必须说出来。
+
+    这一项在三处各说一次：运行日志每次接受时、配置界面的提示、以及这里。
+    控制台入口的使用者看不到配置界面，`--check` 是开跑前唯一说得出的地方。
+    """
+
+    def test_关着时说关着(self):
+        from wechat_helper.app import describe_battle_invite
+
+        self.assertIn("关", describe_battle_invite(accept=False, play_as_captain=False))
+
+    def test_开着时要提醒不按难度筛选(self):
+        from wechat_helper.app import describe_battle_invite
+
+        text = describe_battle_invite(accept=True, play_as_captain=False)
+
+        self.assertIn("难度", text)
+
+    def test_当队长开着时说明它不生效(self):
+        """队长优先。不说的话表现是「开关开着却从来不接邀请」，看不出为什么。"""
+        from wechat_helper.app import describe_battle_invite
+
+        text = describe_battle_invite(accept=True, play_as_captain=True)
+
+        self.assertIn("当队长", text)

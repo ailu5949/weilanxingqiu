@@ -48,6 +48,7 @@ _COOP = "合作模式"
 _ENABLED = "启用"
 _AS_CAPTAIN = "当队长"
 _AS_MEMBER = "当队员"
+_ACCEPT_INVITE = "接受战斗邀请"
 _SKILL_ORDER = "技能优先级"
 _MERGE_RULES = "英雄合成规则"
 _DIFFICULTY = "难度层数"
@@ -155,6 +156,13 @@ class CoopPage(QWidget):
                 _AS_MEMBER, _AS_MEMBER, "去招募频道抢别人开好的队，花的是队长的票"
             )
         )
+        box.addLayout(
+            self._switch_row(
+                _ACCEPT_INVITE,
+                _ACCEPT_INVITE,
+                "别人邀请就接，作为队员开打。当队长开着时不看邀请",
+            )
+        )
         return box
 
     def _switch_row(self, key: str, label_text: str, note_text: str) -> QHBoxLayout:
@@ -198,6 +206,18 @@ class CoopPage(QWidget):
         """等价于人手拨「当队长」／「当队员」那个开关。"""
         self.role_switch(role).setChecked(bool(on))
 
+    def set_accept_invite(self, on: bool) -> None:
+        """等价于人手拨「接受战斗邀请」那个开关。"""
+        self._switches[_ACCEPT_INVITE].setChecked(bool(on))
+
+    def role_hint_text(self) -> str:
+        """页头那句提示的文字。测试用。"""
+        return self._role_hint.text()
+
+    def role_hint_role(self) -> str:
+        """那句提示当前是普通说明（`dim`）还是报错（`error`）。测试用。"""
+        return self._role_hint.property("role")
+
     # ---------- 读写 ----------
 
     def reload_from_document(self) -> None:
@@ -207,6 +227,9 @@ class CoopPage(QWidget):
             self._switches[_ENABLED].setChecked(bool(coop.get(_ENABLED, True)))
             self._switches[_AS_CAPTAIN].setChecked(bool(coop.get(_AS_CAPTAIN, False)))
             self._switches[_AS_MEMBER].setChecked(bool(coop.get(_AS_MEMBER, False)))
+            self._switches[_ACCEPT_INVITE].setChecked(
+                bool(coop.get(_ACCEPT_INVITE, False))
+            )
             for section in self._role_widgets.values():
                 section.reload_from_document()
         finally:
@@ -230,6 +253,7 @@ class CoopPage(QWidget):
         enabled = bool(coop.get(_ENABLED, True))
         as_captain = bool(coop.get(_AS_CAPTAIN, False))
         as_member = bool(coop.get(_AS_MEMBER, False))
+        accept_invite = bool(coop.get(_ACCEPT_INVITE, False))
 
         self._disabled_hint.setVisible(not enabled)
         self._tabs.setEnabled(enabled)
@@ -243,11 +267,25 @@ class CoopPage(QWidget):
             hint = "仅以队长身份运行：自己发起招募，花自己的挑战票。"
         elif as_member:
             hint = "仅以队员身份运行：去招募频道抢别人开好的队，花的是队长的票。"
+        elif accept_invite:
+            # 纯被动挂机：不主动找队，有人邀请就打。与「只跑采矿」同理，是合法配置。
+            hint = "纯被动：自己不找队，只在别人邀请时应邀，作为队员开打。"
         else:
-            hint = "两个角色都关着，等于什么都不做——这份设置存不进去，至少打开一个。"
+            hint = (
+                "「当队长」「当队员」「接受战斗邀请」三个都关着，等于什么都不做"
+                "——这份设置存不进去，至少打开一个。"
+            )
+
+        if accept_invite:
+            # **必须说出来**：本期不按难度筛选，接的是列表第一条。这是个有后果的
+            # 决定（这一轮可能进到没勾的层），静默跳过正是本项目一直在防的失效模式。
+            # 运行日志与 --check 各说一次，这里是界面上唯一说得出的地方。
+            hint += "　⚠ 接受邀请本期不按难度筛选、接第一条，可能进到你没勾的层。"
+
         self._role_hint.setText(hint)
         self._role_hint.setProperty(
-            "role", "error" if not (as_captain or as_member) else "dim"
+            "role",
+            "error" if not (as_captain or as_member or accept_invite) else "dim",
         )
         self._role_hint.style().unpolish(self._role_hint)
         self._role_hint.style().polish(self._role_hint)

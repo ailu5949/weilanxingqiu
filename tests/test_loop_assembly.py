@@ -139,3 +139,41 @@ class PreflightUsesTheSharedAssemblyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 新功能真的接进生产装配了Tests(unittest.TestCase):
+    """接缝白盒测试。
+
+    本项目反复在这类地方出问题：识别器写好了、引擎写好了、各自的单测全绿，但
+    `runner.build` 里忘了接上——实机表现是功能安静地不存在。技能优先级读错文件、
+    四个动作名没登记，都是同一种。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from wechat_helper.runner import AutomationRunner
+        from wechat_helper.runtime import RuntimeController
+
+        cls.runner = AutomationRunner.build(RuntimeController())
+
+    def test_邀请识别器接上了(self):
+        self.assertIsNotNone(self.runner._invite_detector)  # noqa: SLF001
+
+    def test_准备按钮识别器接上了(self):
+        self.assertIsNotNone(self.runner._member_waiting_detector)  # noqa: SLF001
+
+    def test_邀请引擎接上了(self):
+        self.assertIsNotNone(self.runner._engine.invite_engine)  # noqa: SLF001
+
+    def test_两个开关送到了router手上(self):
+        """`accept_battle_invite` 与 `play_as_captain` 决定这条支路走不走。
+
+        漏传的表现是开关拨了没反应，而配置、界面、引擎单测三处都正常。
+        """
+        from wechat_helper.config import load_runtime_config
+
+        config = load_runtime_config()
+        router = self.runner._engine  # noqa: SLF001
+
+        self.assertEqual(router._accept_battle_invite, config.accept_battle_invite)  # noqa: SLF001
+        self.assertEqual(router._play_as_captain, config.play_as_captain)  # noqa: SLF001
