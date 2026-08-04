@@ -30,17 +30,13 @@ from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS, _LAYER_SAMPLES
 #: 加了畸形层名时当场发现，而不是等到启动才被解析器拦下。
 _LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 
-#: 当前确实有字模的 8 个层。写成固定清单而不是从 _LAYER_SAMPLES 推导：增删取材
-#: 时这条会红，逼人有意识地同步，而不是让「能认出哪些层」悄悄漂移。
-_LAYERS_WITH_TEMPLATES = (
-    "彩虹1层",
-    "彩虹2层",
-    "彩虹3层",
-    "彩虹4层",
-    "彩虹5层",
-    "第10层",
-    "第11层",
-    "第12层",
+#: 当前确实有字模的层——**游戏里那 25 层全都有**（第1~12层 + 彩虹1~13层）。
+#:
+#: 写成固定清单而不是从 `_LAYER_SAMPLES` 推导：增删取材时这条会红，逼人有意识地
+#: 同步，而不是让「能认出哪些层」悄悄漂移。这条绊线刚刚发挥过作用——2026-08-04
+#: 补齐取材时它如实变红，提醒把清单从 8 层改到 25 层。
+_LAYERS_WITH_TEMPLATES = tuple(
+    [f"第{i}层" for i in range(1, 13)] + [f"彩虹{i}层" for i in range(1, 14)]
 )
 
 
@@ -52,7 +48,7 @@ class RecognizableLayersTests(unittest.TestCase):
             set(RECOGNIZABLE_LAYERS), {layer for _f, _i, layer in _LAYER_SAMPLES}
         )
 
-    def test_recognizable_layers_is_exactly_the_eight_known_layers(self):
+    def test_recognizable_layers_is_exactly_the_twenty_five_known_layers(self):
         self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(_LAYERS_WITH_TEMPLATES))
 
     def test_every_recognizable_layer_is_listed_in_the_shipped_catalog(self):
@@ -70,9 +66,13 @@ class ShippedCatalogTests(unittest.TestCase):
     def test_shipped_catalog_loads(self):
         self.assertTrue(self.catalog.available)
 
-    def test_shipped_catalog_has_seventeen_layers(self):
-        """第1~12层 + 彩虹1~5层，使用者已确认与游戏一致。"""
-        self.assertEqual(len(self.catalog.layers), 17)
+    def test_shipped_catalog_has_twenty_five_layers(self):
+        """第1~12层 + 彩虹1~13层。
+
+        2026-08-04 实机把弹框整个滚了一遍数出来的。此前写的是 17 层
+        （缺彩虹6~13层）——清单少写的层，界面根本列不出来，使用者不会知道它存在。
+        """
+        self.assertEqual(len(self.catalog.layers), 25)
 
     def test_shipped_catalog_layer_names_all_match_the_config_pattern(self):
         for layer in self.catalog.layers:
@@ -162,9 +162,17 @@ class LoadFallbackTests(unittest.TestCase):
 
 
 class ClassifyLayerTests(unittest.TestCase):
+    """「没有字模」这一档拿 `第13层` 当例子——一个**游戏里还不存在**的层。
+
+    此前用的是第9层，那时它确实没字模。2026-08-04 补齐取材之后，游戏现有的 25 层
+    全都认得出，再拿其中任何一层当「没字模」的例子都是假的。而这一档不能删：
+    游戏日后加层时，清单补了、字模没补，就正是这个状态——配了也永远勾不上、
+    而且不报错，本机制存在的全部理由就是拦住它。
+    """
+
     def setUp(self):
         self.catalog = difficulty_catalog.DifficultyCatalog(
-            layers=("第9层", "第10层"), available=True
+            layers=("第13层", "第10层"), available=True
         )
 
     def test_layer_in_catalog_with_a_template_is_selectable(self):
@@ -174,16 +182,16 @@ class ClassifyLayerTests(unittest.TestCase):
         )
 
     def test_layer_in_catalog_without_a_template_is_marked_no_template(self):
-        """第9层没有字模：配了也勾不上，界面必须置灰而不是让人选。"""
+        """第13层还不存在、自然没有字模：配了也勾不上，界面必须置灰而不是让人选。"""
         self.assertIs(
-            difficulty_catalog.classify_layer("第9层", self.catalog),
+            difficulty_catalog.classify_layer("第13层", self.catalog),
             LayerStatus.NO_TEMPLATE,
         )
 
     def test_layer_outside_the_catalog_is_marked_not_in_catalog(self):
         """游戏加层而清单没跟上时，配置里那个层照样要显示出来，不能报错。"""
         self.assertIs(
-            difficulty_catalog.classify_layer("彩虹9层", self.catalog),
+            difficulty_catalog.classify_layer("彩虹14层", self.catalog),
             LayerStatus.NOT_IN_CATALOG,
         )
 
@@ -193,7 +201,7 @@ class LayersWithoutTemplatesTests(unittest.TestCase):
 
     def test_picks_out_the_layers_that_can_never_be_ticked(self):
         self.assertEqual(
-            difficulty_catalog.layers_without_templates(("第9层", "第10层")), ("第9层",)
+            difficulty_catalog.layers_without_templates(("第13层", "第10层")), ("第13层",)
         )
 
     def test_returns_empty_when_every_configured_layer_has_a_template(self):
@@ -203,8 +211,8 @@ class LayersWithoutTemplatesTests(unittest.TestCase):
 
     def test_keeps_the_configured_order(self):
         self.assertEqual(
-            difficulty_catalog.layers_without_templates(("第9层", "第10层", "第1层")),
-            ("第9层", "第1层"),
+            difficulty_catalog.layers_without_templates(("第13层", "第10层", "彩虹14层")),
+            ("第13层", "彩虹14层"),
         )
 
 

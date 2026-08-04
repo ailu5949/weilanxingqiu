@@ -237,3 +237,72 @@ class ScrollGestureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 全部难度层都认得出Tests(unittest.TestCase):
+    """招募频道的难度弹框：**每一层都要有字模**。
+
+    没有字模的层配了也永远勾不上，而且不报错——程序照跑、日志安静、那一层永远
+    匹配不上。此前只有 8 层有取材（彩虹1~5层、第10~12层），实机滚一遍弹框才发现
+    游戏里其实有 **25 层**：第1~12层 + 彩虹1~13层。
+
+    `彩虹10~13层` 还暴露了一个几何缺陷：数字框只有一位数宽，四个两位数全被裁成
+    「1」，互相分不开、还与彩虹1层撞车。加宽之后单位数裁到「1层」、两位数裁到
+    「10」，才真正区分得开。
+    """
+
+    #: 每张实机截图那一屏的五行分别是哪几层。相邻两张刻意重叠一行——
+    #: 重叠行是**跨截图的独立验证**：字模取自 A 图，却要在 B 图上也认得出。
+    _SHOTS = {
+        "ScreenShot_2026-08-04_181705_464.png": (
+            "第1层", "第2层", "第3层", "第4层", "第5层"),
+        "ScreenShot_2026-08-04_181725_863.png": (
+            "第5层", "第6层", "第7层", "第8层", "第9层"),
+        "ScreenShot_2026-08-04_181739_274.png": (
+            "第9层", "第10层", "第11层", "第12层", "彩虹1层"),
+        "ScreenShot_2026-08-04_181749_444.png": (
+            "彩虹1层", "彩虹2层", "彩虹3层", "彩虹4层", "彩虹5层"),
+        "ScreenShot_2026-08-04_181805_899.png": (
+            "彩虹5层", "彩虹6层", "彩虹7层", "彩虹8层", "彩虹9层"),
+        "ScreenShot_2026-08-04_181818_826.png": (
+            "彩虹9层", "彩虹10层", "彩虹11层", "彩虹12层", "彩虹13层"),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        from wechat_helper.recruit_detector import RecruitDetector
+
+        cls.detector = RecruitDetector.build()
+
+    def _frame(self, name: str):
+        from PIL import Image
+
+        with Image.open("用户游戏截图/难度关卡选择/" + name) as image:
+            return image.convert("RGB")
+
+    def test_二十五层全部有字模(self):
+        from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS
+
+        期望 = tuple(f"第{i}层" for i in range(1, 13)) + tuple(
+            f"彩虹{i}层" for i in range(1, 14)
+        )
+
+        self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(期望))
+
+    def test_每一屏的五行都认得出(self):
+        for name, 期望 in self._SHOTS.items():
+            with self.subTest(截图=name):
+                rows = self.detector.detect(self._frame(name)).visible_layers
+
+                self.assertEqual(tuple(row.name for row in rows), 期望)
+
+    def test_两位数的彩虹层互不混淆(self):
+        """加宽数字框之前这四层全被裁成「1」，会互相认错、还会认成彩虹1层。
+        认错难度层的后果是勾上一个没配置过的层，而日志里一切正常。"""
+        rows = self.detector.detect(
+            self._frame("ScreenShot_2026-08-04_181818_826.png")
+        ).visible_layers
+        名字 = [row.name for row in rows]
+
+        self.assertEqual(len(set(名字)), 5, f"五行认出了重复的层名：{名字}")
+        self.assertNotIn("彩虹1层", 名字)
