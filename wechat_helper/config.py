@@ -199,6 +199,14 @@ class RuntimeConfig:
     #: **这是当前生效角色的那一套**，等于 `roles[当前角色].merge_rules`。
     #: 队员路线尚未接入，因此现在恒为队长那套；调用方要按角色取时用 `roles`。
     merge_rules: MergeRules
+    #: 合作模式**整块**要不要跑（`合作模式 → 启用`）。
+    #:
+    #: 与下面两个角色开关**不是一回事**：关掉整块表示「这次不打副本」，而
+    #: 「两个角色都不跑」在配置文件里是另一种表达、界面上也是另外的开关。
+    #: 这一项此前只被读来做校验、读完就丢了，装配层于是拿
+    #: `play_as_captain or play_as_member` 去代替它——实机第一次跑就栽在这里：
+    #: 使用者关掉整块只留日常任务，程序照样在主城点了「合作模式入口」去打副本。
+    coop_enabled: bool
     #: 是否当队长（自己发起招募）。
     play_as_captain: bool
     #: 是否当队员（去别人的招募里找队伍）。
@@ -747,6 +755,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "post_action_delay_min_ms": delay["最短"],
         "post_action_delay_max_ms": delay["最长"],
         "focus_game_window": data["启动时切到前台"],
+        "coop_enabled": coop["启用"],
         "play_as_captain": coop["当队长"],
         "play_as_member": coop["当队员"],
         "roles": _parse_roles(coop, path, preset_root),
@@ -847,6 +856,8 @@ def load_runtime_config(
 
     # 路线由「当队长/当队员」两个开关决定，而不是系统参数里再配一份：路线属于
     # 「日常要改的」那一类，两处都能配就一定会有说不清以哪边为准的那天。
+    # 整块关掉时这个值不参与任何决策（分派层根本不会去问合作模式引擎），
+    # 但它仍要有个值——`RuntimeConfig` 是冻结数据类，没有「不适用」这一档。
     team_mode = _resolve_team_mode(
         play_as_captain=user["play_as_captain"], play_as_member=user["play_as_member"]
     )
@@ -868,6 +879,7 @@ def load_runtime_config(
         focus_game_window=user["focus_game_window"],
         unknown_grace_seconds=float(unknown_grace_seconds),
         merge_rules=user["roles"]["队长"].merge_rules,
+        coop_enabled=user["coop_enabled"],
         play_as_captain=user["play_as_captain"],
         play_as_member=user["play_as_member"],
         roles=user["roles"],

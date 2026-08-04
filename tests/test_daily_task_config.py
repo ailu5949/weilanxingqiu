@@ -199,7 +199,10 @@ class CoopCanNowBeTurnedOffTests(unittest.TestCase):
         self.assertTrue(config.daily_tasks.enabled)
 
     def test_合作模式开着时仍然要求选角色(self):
+        """「启用」显式写成 True——它是使用者随时会拨的开关，靠仓库里那份的
+        当前值当前提，测试就会随配置改动时红时绿。"""
         user = _valid_user_payload()
+        user["合作模式"]["启用"] = True
         user["合作模式"]["当队长"] = False
         user["合作模式"]["当队员"] = False
 
@@ -208,6 +211,48 @@ class CoopCanNowBeTurnedOffTests(unittest.TestCase):
 
         self.assertIn("当队长", str(caught.exception))
 
+
+
+
+class CoopEnabledReachesTheConfigTests(unittest.TestCase):
+    """「合作模式 → 启用」必须真的装进 RuntimeConfig。
+
+    实机第一次跑就栽在这里：使用者按说明把「合作模式 → 启用」关成 false、只留
+    日常任务，程序却照样在主城点了「合作模式入口」去打副本。
+
+    根因是这一层**只被读来做校验、读完就丢了**，装配层于是拿「当队长 or 当队员」
+    去代替它——而那是**下一层**的两个开关。两者含义不同：关掉整块与「两个角色
+    都不跑」在配置文件里是不同的表达，界面上也是两个不同的开关。
+    """
+
+    def test_关掉的整块启用读得出来(self):
+        user = _valid_user_payload()
+        user["合作模式"]["启用"] = False
+
+        config = _load_user(user)
+
+        self.assertFalse(config.coop_enabled)
+
+    def test_开着的整块启用读得出来(self):
+        """显式构造而不是读仓库里那份——「启用」是使用者随时会拨的开关，
+        照它写死断言等于每次改配置都要顺带改测试。"""
+        user = _valid_user_payload()
+        user["合作模式"]["启用"] = True
+
+        config = _load_user(user)
+
+        self.assertTrue(config.coop_enabled)
+
+    def test_整块关掉时角色开关不再代表要跑副本(self):
+        """当队员还开着，但整块是关的——这时程序绝不能去打副本。"""
+        user = _valid_user_payload()
+        user["合作模式"]["启用"] = False
+        user["合作模式"]["当队员"] = True
+
+        config = _load_user(user)
+
+        self.assertFalse(config.coop_enabled)
+        self.assertTrue(config.play_as_member)
 
 if __name__ == "__main__":
     unittest.main()

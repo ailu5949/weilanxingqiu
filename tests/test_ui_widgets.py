@@ -159,6 +159,9 @@ class RoleSwitchesSitWhereTheConfigPutsThemTests(unittest.TestCase):
 
         _app()
         self._doc = load_document(_temp_user_config())
+        # 「启用」显式打开：这一组测的是**角色开关**，而整块关掉时所有角色都会
+        # 置灰。靠仓库里那份的当前值当前提，测试会随使用者拨开关时红时绿。
+        self._doc.data["合作模式"]["启用"] = True
         self._doc.data["合作模式"]["当队长"] = True
         self._doc.data["合作模式"]["当队员"] = False
         self._page = CoopPage(self._doc, _role_presets())

@@ -68,11 +68,17 @@ def _frame() -> Image.Image:
 
 
 def _config(**overrides):
-    """真实运行配置的副本，只改测试关心的字段。"""
+    """真实运行配置的副本，只改测试关心的字段。
+
+    **「合作模式 → 启用」默认钉成 True**（除非用例自己覆盖）。本模块测的是合作
+    模式那条流水线，而那个开关是使用者随时会拨的——关掉它整条线就交给日常任务
+    了，于是这里的用例会随配置改动时红时绿，而红的原因跟被测的东西毫无关系。
+    """
     import dataclasses
 
     from wechat_helper.config import load_runtime_config
 
+    overrides.setdefault("coop_enabled", True)
     return dataclasses.replace(load_runtime_config(), **overrides)
 
 

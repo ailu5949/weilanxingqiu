@@ -156,7 +156,10 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
             min_confidence=config.min_state_confidence,
         ),
         settings=config.daily_tasks,
-        coop_enabled=config.play_as_captain or config.play_as_member,
+        # **是「合作模式 → 启用」这一层，不是两个角色开关。** 拿角色开关代替它
+        # 的话，「关掉整块只跑采矿」这个配置会静静地不生效——实机第一次跑就是
+        # 这样：日志一切正常，程序在主城点了「合作模式入口」去打副本。
+        coop_enabled=config.coop_enabled,
         daily_progress=daily_progress,
     )
 

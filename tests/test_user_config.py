@@ -200,8 +200,14 @@ class RoleSettingsTests(unittest.TestCase):
         self.assertIsInstance(config.play_as_member, bool)
 
     def test_turning_both_switches_off_is_refused(self):
-        """两个都关等于「什么都不做」，装好却跑不起来比启动即报错更难查。"""
+        """两个都关等于「什么都不做」，装好却跑不起来比启动即报错更难查。
+
+        **前提是整块开着**，所以这里显式写上：整块关掉时这两个开关本就不生效
+        （见 `test_daily_task_config` 里那一组），再要求选一个是无谓的门槛。
+        靠仓库里那份配置的当前值当前提，测试会随使用者拨开关时红时绿。
+        """
         payload = _valid_user_payload()
+        payload["合作模式"]["启用"] = True
         payload["合作模式"]["当队长"] = False
         payload["合作模式"]["当队员"] = False
 
