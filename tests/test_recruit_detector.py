@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 
@@ -270,12 +270,41 @@ class ScrollGestureTests(unittest.TestCase):
         for point in (snapshot.scroll_from, snapshot.scroll_to):
             self.assertLess(point[0] / frame.width, checkbox_x - 0.05)
 
-    def test_no_gesture_when_the_picker_is_closed(self):
+    def test_读不出行也照样给出拖动坐标(self):
+        """**行读不出来，正是最需要拖的那一刻。**
+
+        起止点是纯几何算出来的，从来不依赖读到了什么行；扣下来只是拿「行读得出」
+        当「弹框开着」的信号——而那个信号恰恰会在列表停在半行位置时失效（行距
+        55 像素，行内搜索余量 19，实测偏移 22 像素起五行全部读不出）。于是最需要
+        拖的那一帧反而不给坐标，不拖列表就永远停在那儿，下一帧还是读不出来。
+
+        实机上就这么停住了：日志里一句「还差 …，但没量出拖动坐标，这一帧不拖」，
+        之后 `_log_wait_once` 连这句都不再打，20 秒空白到人按暂停。
+
+        「弹框开着没有」改由页面状态回答（`_decide_difficulty_picker` 只在
+        `RECRUIT_DIFFICULTY_PICKER` 上跑），比这个副作用式的信号可靠。
+        """
+        detector = RecruitDetector.build()
+        frame = ImageChops.offset(_frame("初始进入的难度选择.png"), 0, 25)
+
+        snapshot = detector.detect(frame)
+
+        self.assertEqual(snapshot.visible_layers, (), "前提没成立：这一屏本该读不出行")
+        self.assertIsNotNone(snapshot.scroll_from)
+        self.assertIsNotNone(snapshot.scroll_to)
+
+    def test_招募频道上也给坐标_但那一页没人会去拖(self):
+        """手势是纯几何，哪一页都算得出来。不在这一层拦，是因为拦不准。
+
+        真正管住「别在招募频道上拖」的是状态机：只有 `RECRUIT_DIFFICULTY_PICKER`
+        那一支会产生拖动意图，见
+        `tests/test_member_workflow.py::招募频道上永远不拖列表Tests`。
+        """
         detector = RecruitDetector.build()
 
         snapshot = detector.detect(_frame("聊天窗_招募频道.png"))
 
-        self.assertIsNone(snapshot.scroll_from)
+        self.assertIsNotNone(snapshot.scroll_from)
 
 
 if __name__ == "__main__":

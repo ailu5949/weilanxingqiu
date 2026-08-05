@@ -243,9 +243,17 @@ MAX_POINTLESS_SUMMONS = 3
 #: 日志也没有异常，但这一轮永远进不了队。
 #:
 #: 到点就放弃筛选、关掉弹框去抢队，与「没有难度控件就整段跳过」是同一个取舍：
-#: 进错层比整条路线卡死轻得多。取 8：列表约 17 项、一屏 5 行、一次拖 4 行，
-#: 走完全程约 4 次，留一倍余量。
-MAX_DIFFICULTY_SCROLLS = 8
+#: 进错层比整条路线卡死轻得多。
+#:
+#: **这个数的含义被另一处改动悄悄改掉过。** 原值 8 是按「一次拖 4 行（整屏）、
+#: 走完全程约 4 次」定的；后来为了治惯性滚动把手势改成**一次一行**，8 就只够
+#: 走 8 行了——配一头一尾两层（第1层与彩虹13层相隔 24 行）永远够不着，最后报
+#: 「拖了 8 次仍然找不到」放弃筛选。两处改动各自都对，合起来才错。
+#:
+#: 现在按「够把整张表从头拖到尾」给（25 层 + 余量），并且有测试盯着它不小于
+#: 层数总数，游戏加层时会自己变红。代价只是最坏情况下多拖十几次（约十几秒），
+#: 而且正常路径根本走不到：勾上一层就把计数清零，连着三屏没变化会判定拖不动。
+MAX_DIFFICULTY_SCROLLS = 32
 
 #: 需要三选一选卡的页面状态 → 该面板上**有没有刷新按钮**。
 #:
@@ -310,6 +318,11 @@ class TeamSessionVariables:
     difficulty_ticked: set = field(default_factory=set)
     #: 队员路线：本轮**连续白拖**了多少次（拖了但没勾到任何新的层）。
     difficulty_scrolls: int = 0
+    #: 队员路线：上一次往哪边拖的（"up" / "down"）。
+    #:
+    #: 用途只有一个：那一屏五行**一行都读不出来**时照它接着拖。不记的话这一页
+    #: 就永久卡死——它唯一的出路是拖动，而不拖列表就永远停在读不出来的位置。
+    difficulty_direction: str | None = None
     #: 连续「召唤了但场上英雄数没涨」的次数。
     pointless_summons: int = 0
 
@@ -326,6 +339,7 @@ class TeamSessionVariables:
         self.difficulty_filtered = False
         self.difficulty_ticked = set()
         self.difficulty_scrolls = 0
+        self.difficulty_direction = None
         self.pointless_summons = 0
 
 
@@ -795,9 +809,35 @@ class TeamWorkflowEngine:
             # 被读成「彩虹7层」，日志里却只有一串「难度列表拖动 executed」。
             visible_names = tuple(row.name for row in recruit.visible_layers)
             direction = scroll_direction(remaining=remaining, visible=visible_names)
-            if direction is None:
-                # 一行都认不出，或者要的层其实就在视野里却没勾上（说明勾选那一步
-                # 出了问题）。两种都不该靠拖动解决——拖哪边都是赌。
+            if direction is None and not visible_names:
+                # **一行都读不出来时不能干等。** 这一页唯一的出路就是拖动：不拖
+                # 列表就永远停在读不出来的位置（多半停在半行上——行距 55 像素，
+                # 行内搜索余量 19），下一帧读到的还是同一屏，永久卡死。实机上
+                # 正是这么停住的，日志里只剩一句「没量出拖动坐标」然后一片空白。
+                #
+                # 所以照上一次的方向再拖一行。预算照吃，`MAX_DIFFICULTY_SCROLLS`
+                # 那道闸负责收尾——否则这条兜底自己会变成新的死循环。
+                direction = self.session.difficulty_direction
+                if direction is None:
+                    # 还没拖过就读不出来，连个方向都没有，拖哪边都是赌。按既定
+                    # 取舍办：放弃筛选去抢队，**进错层比整条路线卡死轻**。
+                    logger.info(
+                        "难度弹框一行都没读出来、也还没拖过，放弃筛选直接去抢队"
+                        "——还差 %s",
+                        "、".join(remaining),
+                    )
+                    self.session.difficulty_filtered = True
+                    return self._make_intent(
+                        ACTION_CLOSE_DIFFICULTY_PICKER, state, confidence
+                    )
+                logger.info(
+                    "难度弹框这一屏一行都没读出来，照上一次的方向（往%s）再拖一行"
+                    "——不拖的话这一页永远出不去",
+                    "上" if direction == "up" else "下",
+                )
+            elif direction is None:
+                # 要的层其实就在视野里却没勾上，说明勾选那一步出了问题。这个不该
+                # 靠拖动解决——拖哪边都是赌。
                 self._log_wait_once(
                     f"还差 {'、'.join(remaining)}，但看不出它们在哪一边"
                     f"（这一屏：{self._describe_visible(recruit)}），这一帧不拖"
@@ -828,6 +868,7 @@ class TeamWorkflowEngine:
             start, end = recruit.scroll_from, recruit.scroll_to
             if direction == "down":
                 start, end = end, start
+            self.session.difficulty_direction = direction
             return replace(
                 self._make_intent(ACTION_SCROLL_DIFFICULTY_LIST, state, confidence),
                 kind=ActionKind.DRAG,
@@ -848,6 +889,12 @@ class TeamWorkflowEngine:
         未必立刻刷新（惯性滚动、点击后等待落在动画中间），一帧相同就判到头会把
         正常的滚动误判成卡住，然后提前放弃筛选。多等两帧的成本是几百毫秒。
         """
+        if not visible:
+            # **「一行都读不出来」两次说明不了列表动没动。** 算进去的话日志会写
+            # 「已经拖到顶了」——一个与事实无关的解释，而排查全靠这句话。指纹
+            # 也不更新：读不出来的这几帧不该冲掉上一屏，否则真正的「同一屏两次」
+            # 会被它隔开、永远凑不齐。
+            return False
         fingerprint = (direction, visible)
         if fingerprint == self._last_difficulty_view:
             self._difficulty_repeats += 1

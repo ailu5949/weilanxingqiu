@@ -336,6 +336,130 @@ class ScrollGestureTests(unittest.TestCase):
         self.assertIsNone(intent)
 
 
+class 一行都读不出来时不能干等Tests(unittest.TestCase):
+    """**这一页唯一的出路是拖动，所以「读不出来就不动」等于永久卡死。**
+
+    实机上就这么停住了：拖了一次之后那一屏五行一行都没读出来（多半是列表停在
+    半行位置——行距 55 像素，行内搜索余量 19），于是不产生拖动意图；不拖，列表
+    就永远停在那里，下一帧读到的还是同一屏。日志里只有一句
+    「还差 …，但没量出拖动坐标，这一帧不拖」，`_log_wait_once` 之后连这句都不再
+    出现，20 秒里一片空白，人只能按暂停。
+
+    与「气泡没认出来就多等两帧」不同：那边等一等页面自己会画出来，这边**等不来
+    任何变化**。所以读不出来时要接着拖（按上一次的方向），让 `MAX_DIFFICULTY_SCROLLS`
+    那道预算去收尾，而不是原地不动。
+    """
+
+    def test_按上一次的方向接着拖(self):
+        engine = _engine(layers=("第10层",))
+        first = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER",
+            0.95,
+            recruit=_snapshot(visible_layers=_rows(("彩虹1层", False))),
+        )
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        blind = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=_snapshot(visible_layers=())
+        )
+
+        self.assertEqual(blind.action, ACTION_SCROLL_DIFFICULTY_LIST)
+        self.assertEqual(
+            (blind.drag_from, blind.drag_to), (first.drag_from, first.drag_to)
+        )
+
+    def test_读不出来也不会一直拖下去(self):
+        """预算照吃。否则「读不出来就接着拖」自己变成新的死循环。"""
+        engine = _engine(layers=("第10层",))
+        first = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER",
+            0.95,
+            recruit=_snapshot(visible_layers=_rows(("彩虹1层", False))),
+        )
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        actions = []
+        for _ in range(MAX_DIFFICULTY_SCROLLS + 1):
+            intent = engine.step(
+                "RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=_snapshot(visible_layers=())
+            )
+            actions.append(intent.action)
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(actions[-1], ACTION_CLOSE_DIFFICULTY_PICKER)
+
+    def test_一上来就读不出来_放弃筛选去抢队(self):
+        """还没拖过就读不出来，连「上一次的方向」都没有——拖哪边都是赌。
+
+        这时按既定取舍办：放弃筛选去抢队。**进错层比整条路线卡死轻**，与
+        「没有难度控件就整段跳过」是同一条。
+        """
+        engine = _engine(layers=("第10层",))
+
+        intent = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=_snapshot(visible_layers=())
+        )
+
+        self.assertEqual(intent.action, ACTION_CLOSE_DIFFICULTY_PICKER)
+
+    def test_读不出来的那一屏不算做拖不动(self):
+        """`_difficulty_stuck` 判的是「同一屏出现两次 = 列表没动」，而「读不出来」
+        两次说明不了任何事情。把它算进去的话，日志会写「已经拖到顶了」——一个
+        与事实无关的解释，而排查全靠这句话。
+        """
+        engine = _engine(layers=("第10层",))
+        first = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER",
+            0.95,
+            recruit=_snapshot(visible_layers=_rows(("彩虹1层", False))),
+        )
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        for _ in range(3):
+            intent = engine.step(
+                "RECRUIT_DIFFICULTY_PICKER", 0.95, recruit=_snapshot(visible_layers=())
+            )
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(intent.action, ACTION_SCROLL_DIFFICULTY_LIST)
+
+
+class 拖动预算要够横穿整张表Tests(unittest.TestCase):
+    """一次一行之后，`MAX_DIFFICULTY_SCROLLS` 必须够把整张表从头拖到尾。
+
+    这个数是**按一次拖四行（整屏）定的**：8 次 × 4 行 = 32 行，横穿 25 层绰绰有余。
+    改成一次一行之后它没跟着改，于是同一个 8 只够走 8 行——配一头一尾两层
+    （例如「第1层」和「彩虹13层」，相隔 24 行）就永远够不着，最后报「拖了 8 次
+    仍然找不到」然后放弃筛选。**参数的含义被另一处改动悄悄改掉了**，两处都还
+    「对」，合起来才错。
+
+    判据取「层数总数」而不是一个拍脑袋的数：游戏加层时这条会自己变红。
+    """
+
+    def test_预算不小于层数总数(self):
+        from wechat_helper.difficulty_catalog import RECOGNIZABLE_LAYERS
+
+        self.assertGreaterEqual(MAX_DIFFICULTY_SCROLLS, len(RECOGNIZABLE_LAYERS))
+
+
+class 招募频道上永远不拖列表Tests(unittest.TestCase):
+    """拖动手势现在**每一页都算得出来**（它本来就是纯几何），所以「别在招募频道上
+    拖」这条得由状态机管住，而不再靠识别层不给坐标。
+
+    识别层原先拿「行读得出」当「弹框开着」的信号，而那个信号会在列表停在半行位置
+    时失效——最需要拖的那一刻反而不给坐标。
+    """
+
+    def test_招募频道不产生拖动意图(self):
+        engine = _engine(layers=("第10层",))
+        snapshot = _snapshot(visible_layers=_rows(("彩虹1层", False)))
+
+        intent = engine.step("RECRUIT_CHANNEL", 0.95, recruit=snapshot)
+
+        self.assertIsNot(intent.kind, ActionKind.DRAG)
+        self.assertNotEqual(intent.action, ACTION_SCROLL_DIFFICULTY_LIST)
+
+
 class SessionMemoryTests(unittest.TestCase):
     """勾过的层要记住——弹框一次只露 5 行。"""
 

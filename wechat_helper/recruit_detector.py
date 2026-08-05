@@ -250,7 +250,13 @@ class RecruitDetector:
     def detect(self, frame: Image.Image) -> RecruitSnapshot:
         """读出这一帧招募频道上的可操作内容。"""
         rows = self._read_rows(frame)
-        scroll_from, scroll_to = self._scroll_gesture(frame) if rows else (None, None)
+        # **手势不跟着行走。** 起止点是纯几何算出来的，从来不依赖读到了什么行；
+        # 原先拿「行读得出」当「弹框开着」的信号，而那个信号恰恰在列表停在半行
+        # 位置时失效（行距 55 像素、行内搜索余量 19，实测偏移 22 像素起五行全部
+        # 读不出）——于是最需要拖的那一帧反而不给坐标，不拖列表就永远停在那儿。
+        # 「弹框开着没有」改由页面状态回答：只有 `RECRUIT_DIFFICULTY_PICKER`
+        # 那一支会去拖。
+        scroll_from, scroll_to = self._scroll_gesture(frame)
         return RecruitSnapshot(
             picker_present=self._picker_present(frame),
             join_point=self._join_point(frame),
