@@ -95,6 +95,7 @@ from wechat_helper.board_detector import (
 _ANCHOR_BOUNDS = (0.00, 1.00, 0.75, 1.00)
 
 #: 模板取材清单：每个（英雄, 星级, 朝向）组合记一处「哪张棋盘截图的第几格」。
+#: 可选字段「镜像」：为真表示格位下标按**右侧棋盘**（队员视角）解释。
 #: 标注来自用户对 `英雄/待标注_星级簇代表.png` 的逐簇标注。
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "config" / "星级模板取材.json"
 #: 空台座参考截图，用于裁出对齐锚点（下沿托板）。
@@ -240,17 +241,24 @@ class StarDetector:
         )
 
         templates: list[StarTemplate] = []
-        boards: dict[str, tuple[np.ndarray, tuple[int, int] | None]] = {}
+        boards: dict[tuple[str, bool], tuple[np.ndarray, tuple[int, int] | None]] = {}
         for entry in entries:
             path = entry["取材截图"]
-            if path not in boards:
+            mirrored = bool(entry.get("镜像", False))
+            # 偏移要**按取材那一侧算**：整盘偏移是相对该侧棋盘的标称位置量的，
+            # 拿左侧的偏移去裁右侧格位会整块错位，裁出来的模板连自己都认不出。
+            key = (path, mirrored)
+            if key not in boards:
                 with Image.open(root / path) as source:
                     gray = _to_gray(source)
-                boards[path] = (gray, detector.estimate_offset(gray))
-            gray, offset = boards[path]
+                boards[key] = (gray, detector.estimate_offset(gray, mirrored=mirrored))
+            gray, offset = boards[key]
             if offset is None:
                 continue
-            patch = _patch_at(gray, entry["格位"], offset)
+            # 「镜像」可省，缺省是**左侧棋盘**（队长视角）——绝大多数取材都在那边。
+            # 加这一项是因为有些星级只在队员那半边出现过（美人鱼 3 星就是），
+            # 而写死左侧就等于「有截图也用不上」。
+            patch = _patch_at(gray, entry["格位"], offset, mirrored=mirrored)
             if patch is None:
                 continue
             hero, star, direction = entry["英雄"], int(entry["星级"]), entry["朝向"]
