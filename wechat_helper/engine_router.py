@@ -38,7 +38,7 @@ import logging
 import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
-from wechat_helper.daily_workflow import ACTION_BACK_ARROW
+from wechat_helper.daily_workflow import ACTION_BACK_ARROW, DAILY_STATES
 from wechat_helper.invite_workflow import (
     ACTION_ACCEPT_INVITE,
     ACTION_CLOSE_BATTLE_INVITE,
@@ -62,15 +62,12 @@ _INVITE_ACTIONS = frozenset(
 DETOUR_SEAM_STATES = frozenset({"TEAM_LOBBY_EMPTY", "COOP_IDLE"})
 
 #: 绕道途中，这些页面归日常任务引擎管。
-_DAILY_STATES = frozenset(
-    {
-        "MAIN_CITY",
-        "MINE_HOME",
-        "MINE_HIRE_DIALOG",
-        "MINE_EXCHANGE_SHOP",
-        "MINE_ITEM_PURCHASE",
-    }
-)
+#:
+#: **从引擎自己那份推导，不再手抄。** 抄的那份漏掉「恭喜获得」弹框之后，那一帧
+#: 被交给了合作模式引擎——它不认识这个状态、返回 None，而且一条日志都没有：
+#: 状态是认出来的（不走未知页面宽限），动作压根没产生（没有被拒记录）。人看到的
+#: 就是停在弹框上一动不动。名单只该有一处，而权威显然是「引擎认不认得」。
+_DAILY_STATES = DAILY_STATES
 
 
 class EngineRouter:

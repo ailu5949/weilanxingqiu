@@ -22,6 +22,7 @@ from wechat_helper.actions import ActionOutcome
 from wechat_helper.config import DailyTaskSettings, MineSettings, TeamMode
 from wechat_helper.daily_workflow import (
     ACTION_BACK_ARROW,
+    ACTION_CLOSE_PURCHASE_REWARD,
     ACTION_ENTER_MINE,
     DailyTaskEngine,
 )
@@ -217,6 +218,49 @@ def _router(*, coop_enabled=True, team_mode=TeamMode.CAPTAIN_RECRUIT, clock=None
 
 def _mine(button: MineAction | None) -> MineSnapshot:
     return MineSnapshot(button=button, button_point=(280, 890) if button else None)
+
+
+class 归谁管这份名单只能有一处Tests(unittest.TestCase):
+    """**router 手抄了一份「哪些页面归日常任务引擎管」，抄漏了就是静默卡死。**
+
+    实机上：一键收矿之后弹出「恭喜获得」，页面**认出来了**（`MINE_PURCHASE_REWARD`
+    0.855），日常引擎也认得这个状态、也会产生关闭意图——但 router 的
+    `_DAILY_STATES` 里没有它，于是那一帧被交给了合作模式引擎，而它不认识这个状态，
+    返回 `None`。**没有任何日志**：状态是认出来的（不走未知页面宽限），动作压根没
+    产生（没有被拒记录）。人看到的就是停在弹框上一动不动。
+
+    与 `tests/test_page_signatures.py` 那份 `_EXPECTED_STATE_FILES` 是同一类：
+    加一个页面要在好几处登记，漏一处的表现各不相同、且都不报错。这份改成从引擎
+    自己那份推导，就再也不存在「抄漏」这件事了。
+    """
+
+    def test_router_不再自己维护一份(self):
+        from wechat_helper.daily_workflow import DAILY_STATES
+        from wechat_helper.engine_router import _DAILY_STATES
+
+        self.assertIs(_DAILY_STATES, DAILY_STATES)
+
+    def test_每个矿区页面都归日常任务引擎管(self):
+        """判据是「凡是 `MINE_` 开头的页面」，不是照着名单再抄一遍。
+
+        新加一个矿区页面而忘了让引擎认它，会在这里红。
+        """
+        from wechat_helper.daily_workflow import DAILY_STATES
+        from wechat_helper.page_signatures import load_page_signatures
+
+        矿区页 = {state for state in load_page_signatures() if state.startswith("MINE_")}
+
+        self.assertTrue(矿区页, "一个矿区页面都没有，判据本身失效了")
+        self.assertEqual(矿区页 - DAILY_STATES, set())
+
+    def test_收矿完那个弹框交给日常引擎(self):
+        router, _clock = _router(startup_first=True)
+        router.step("COOP_IDLE", 0.93)
+
+        intent = router.step("MINE_PURCHASE_REWARD", 0.95)
+
+        self.assertIsNotNone(intent, "又被交给合作模式引擎了，那边不认识这个状态")
+        self.assertEqual(intent.action, ACTION_CLOSE_PURCHASE_REWARD)
 
 
 class TransparentWhenDailyIsOffTests(unittest.TestCase):

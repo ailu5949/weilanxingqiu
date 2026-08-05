@@ -77,6 +77,12 @@ ACTION_PICK_GOLD_COMPASS = "黄金罗盘卡片"
 ACTION_BUY_GOLD_COMPASS = "确认购买罗盘"
 #: 关掉兑换商店 / 道具购买弹框（右上角红叉）。两页共用一个动作名，坐标由意图自带。
 ACTION_CLOSE_MINE_SHOP = "商店弹框关闭"
+#: 买成功之后那个「恭喜获得」框——它自己写着「点击空白处关闭」，所以点空白处。
+#:
+#: 落点选在底部空白带（使用者指认的那块）。它在弹框上是纯黑的空处，而**万一
+#: 弹框已经自己消失**，那一下落在矿区页的井道里——同样什么都没有。两边都查过，
+#: 因为「盲点一下」在这条支线上格外贵：底下压着的是刚花钱买完的那个购买弹框。
+ACTION_CLOSE_PURCHASE_REWARD = "购买成功弹框空白处"
 
 #: 一轮里最多点多少下就强制收工。
 #:
@@ -106,6 +112,7 @@ _SHOP_ACTIONS = frozenset(
         ACTION_PICK_GOLD_COMPASS,
         ACTION_BUY_GOLD_COMPASS,
         ACTION_CLOSE_MINE_SHOP,
+        ACTION_CLOSE_PURCHASE_REWARD,
     }
 )
 
@@ -128,13 +135,20 @@ MISSING_BADGE_FRAMES = 3
 MAX_ENTER_ATTEMPTS = 3
 
 #: 本引擎认得的页面。其余一律返回 None，交给既有的未知页面宽限逻辑。
-_KNOWN_STATES = frozenset(
+#:
+#: **这是「哪些页面归日常任务引擎管」的唯一权威。** `engine_router` 曾经手抄了
+#: 一份，抄漏「恭喜获得」弹框之后的表现是：页面认出来了、这里也会产生关闭意图，
+#: 但那一帧被 router 交给了合作模式引擎，而它不认识这个状态、返回 None——
+#: **一条日志都没有**（状态是认出来的，不走未知页面宽限；动作压根没产生，
+#: 也没有被拒记录），人看到的就是停在弹框上一动不动。
+DAILY_STATES = frozenset(
     {
         "MAIN_CITY",
         "MINE_HOME",
         "MINE_HIRE_DIALOG",
         "MINE_EXCHANGE_SHOP",
         "MINE_ITEM_PURCHASE",
+        "MINE_PURCHASE_REWARD",
     }
 )
 
@@ -206,7 +220,7 @@ class DailyTaskEngine:
             self._state = state
             self._state_version += 1
 
-        if state not in _KNOWN_STATES:
+        if state not in DAILY_STATES:
             return None
         if confidence < self._min_confidence:
             # **不暂停**，只是这一帧不动。矿区是可选日常，为它停掉整条挂机不划算。
@@ -220,6 +234,10 @@ class DailyTaskEngine:
             return self._decide_exchange_shop(state, confidence, shop)
         if state == "MINE_ITEM_PURCHASE":
             return self._decide_item_purchase(state, confidence, shop)
+        if state == "MINE_PURCHASE_REWARD":
+            # 弹框自己写着「点击空白处关闭」。**不等它自己消失**：它停留约 2.5~3
+            # 秒，与未知页面的宽限同一量级，靠运气躲超时的东西迟早会输。
+            return self._make_intent(ACTION_CLOSE_PURCHASE_REWARD, state, confidence)
         return self._decide_mine_home(state, confidence, mine)
 
     def _decide_main_city(
@@ -329,7 +347,14 @@ class DailyTaskEngine:
 
         这一页读得到钻石数但读不到价格（价格在下一页那颗按钮上），所以这里只做
         「配额还有没有」这层判断，真正的钻石核对留到购买弹框——那里两个数都有。
+
+        **「这一轮不买」的决定，这一页也得认。** `_shop_visited` 原先只挂在
+        `_shop_due()` 上，管的是「从矿区页进不进商店」；人已经站在商店里的时候
+        它不起作用，于是实机上死循环了：点卡片 → 购买弹框里发现买满了 → 点红叉，
+        而**红叉只关掉购买弹框、人落回商店这一页** → 又点卡片，两行日志来回刷。
         """
+        if self._shop_visited:
+            return self._close_shop(state, confidence, "这一轮已经决定不买了", shop)
         decision = compass_purchase(
             settings=self._settings.mine,
             already_bought=self._compass_bought(),
@@ -362,6 +387,14 @@ class DailyTaskEngine:
                 already,
                 self._compass_bought(),
             )
+            # **顺手把本地计数补齐。** 不补的话每一轮都要白跑一趟：`_shop_due()`
+            # 看的是本地计数，于是每轮都进商店、点卡片、发现买满、再退出来。
+            # 只往上补——游戏那个数跨重启、也算上手动买的那几次，比本地的全。
+            # 用**有界**的 for 而不是 while：那个数是 `M − N` 读出来的，读错一位
+            # 就可能是几十，而每补一次都要写一次文件。
+            if self._compass_progress is not None:
+                for _ in range(max(0, already - self._compass_bought())):
+                    self._compass_progress.record_completed()
         decision = compass_purchase(
             settings=self._settings.mine,
             already_bought=already if already is not None else self._compass_bought(),

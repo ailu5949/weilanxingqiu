@@ -22,6 +22,7 @@ from wechat_helper.config import DailyTaskSettings, MineSettings
 from wechat_helper.daily_workflow import (
     ACTION_BUY_GOLD_COMPASS,
     ACTION_CLOSE_MINE_SHOP,
+    ACTION_CLOSE_PURCHASE_REWARD,
     ACTION_OPEN_MINE_SHOP,
     ACTION_PICK_GOLD_COMPASS,
     ACTION_COLLECT_ORE,
@@ -483,6 +484,76 @@ class 兑换黄金罗盘Tests(unittest.TestCase):
         intent = engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop())
 
         self.assertEqual(intent.action, ACTION_CLOSE_MINE_SHOP)
+
+
+class 商店里的死循环Tests(unittest.TestCase):
+    """**「这一轮不买」这个决定，商店那一页也得认。**
+
+    实机死循环：点「黄金罗盘卡片」→ 购买弹框里发现游戏说今天已经买满 4 个 →
+    点红叉关掉 → 红叉只关掉购买弹框，**人落回兑换商店那一页** → 又点卡片 → 再关
+    → 无穷无尽，日志里两行来回刷。
+
+    `_shop_visited` 这道闸只挂在 `_shop_due()` 上，管的是「从矿区页进不进商店」；
+    而 `_decide_exchange_shop` 压根没看它，于是人已经在商店里的时候那道闸不起作用。
+    """
+
+    def test_已经决定不买就别再点卡片(self):
+        engine = _shop_engine(bought=0)
+        engine.step("MINE_EXCHANGE_SHOP", 0.95, shop=_shop())
+        # 购买弹框里游戏说买满了 → 关掉。红叉只关这一层，落回商店页。
+        closing = engine.step(
+            "MINE_ITEM_PURCHASE", 0.95, shop=_shop(bought_today=4)
+        )
+        engine.notify_result(closing, ActionOutcome.EXECUTED)
+
+        again = engine.step("MINE_EXCHANGE_SHOP", 0.95, shop=_shop())
+
+        self.assertEqual(again.action, ACTION_CLOSE_MINE_SHOP)
+
+    def test_游戏说买满了就把本地计数补齐(self):
+        """本地计数落后（手动买过、或重启丢了）时，不补齐的话**每一轮都要白跑一趟**：
+        `_shop_due()` 看的是本地计数，于是每轮都进商店、点卡片、发现买满、退出来。
+
+        权威是游戏那行「今日可购买 N/M」——既然这一帧已经读到了，就该记下来。
+        """
+        engine = _shop_engine(bought=3)
+
+        engine.step("MINE_ITEM_PURCHASE", 0.95, shop=_shop(bought_today=4))
+
+        self.assertEqual(engine._compass_progress.completed, 4)  # noqa: SLF001
+
+
+class 买成功之后那个弹框Tests(unittest.TestCase):
+    """买完罗盘弹出的「恭喜获得」，底下写着「点击空白处关闭」。
+
+    它此前整个不在签名表里，实机上买完就是 UNKNOWN、宽限一到直接暂停。弹框停留
+    约 2.5~3 秒，与未知页面的宽限同一量级，于是**有时躲得过、有时躲不过**——实测
+    买第 2 个时它刚好在超时前自己消失了，第 3 个就没躲过去。
+    """
+
+    def test_点空白处关掉它(self):
+        engine = _engine(auto_buy_compass=True, daily_buy_quantity=4)
+
+        intent = engine.step("MINE_PURCHASE_REWARD", 0.95)
+
+        self.assertEqual(intent.action, ACTION_CLOSE_PURCHASE_REWARD)
+
+    def test_走商店那份预算(self):
+        """塞进 `_actions_taken` 的话，买满 4 个就把收矿雇佣的额度吃光了。
+
+        判据取「关满 `MAX_MINE_ACTIONS + 1` 次之后还收不收矿」：吃错预算的话
+        这时已经到上限，`_decide_mine_home` 会直接点返回走人。
+        """
+        engine = _engine()
+
+        for _ in range(MAX_MINE_ACTIONS + 1):
+            intent = engine.step("MINE_PURCHASE_REWARD", 0.95)
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(
+            engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT)).action,
+            ACTION_COLLECT_ORE,
+        )
 
 
 class 游戏自己那行配额是权威Tests(unittest.TestCase):

@@ -336,6 +336,7 @@ class AutomationRunner:
         )
         from wechat_helper.daily_workflow import (
             ACTION_BACK_ARROW,
+            ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_CONFIRM_HIRE,
             ACTION_ENTER_MINE,
             ACTION_OPEN_MINE_SHOP,
@@ -387,6 +388,7 @@ class AutomationRunner:
             # 那个「加入」同一条路。只有这四个是固定坐标。
             ACTION_ENTER_MINE,
             ACTION_OPEN_MINE_SHOP,
+            ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_CONFIRM_HIRE,
             ACTION_BACK_ARROW,
         )
