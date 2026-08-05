@@ -75,6 +75,41 @@ class PolicyIntegrationTests(unittest.TestCase):
         self.assertFalse(decision.refresh_used, msg="没刷新就不该把刷新标记置位")
 
 
+class HighConfidenceBypassesTheMarginTests(unittest.TestCase):
+    """接近满分时不再看「领先次高分」。
+
+    领先幅度这道闸挡的是「库里根本没有这张卡，却和某个名字相近的技能有点像」。
+    可库里技能一多，**近亲就成了常态**：金光剑↔紫云剑、闪电强化↔闪电分化、
+    圣泉延伸↔圣泉强化——标题字数相同、共用汉字、卡面美术图还一样。实测这四张
+    自比 1.000 却只领先 0.063~0.095，全被拦下，等于「补了图也用不了」。
+
+    分界线取 0.98 的依据是两组实测数据之间那道干净的间隔：
+
+    - 当初那次真·误配（「冰核变大」没有模板时匹配上「冰核增幅」）只有 **0.764**；
+    - 而真正匹配上的卡，自比 1.000、跨卡位留出也有 **0.994**。
+
+    所以「几乎逐像素吻合」这件事本身就足以排除「这是个库里没有的新技能」——
+    没有模板的卡不可能拿到 0.98。绝对阈值与领先幅度都保留，只是多一条并列出口。
+    """
+
+    def test_近亲技能补了模板就要认得出(self):
+        frame = _load("用户游戏截图/测试/剑仙技能相关图/ScreenShot_2026-08-05_205439_502.png")
+
+        cards = UpgradeCardDetector.build().detect(frame)
+
+        self.assertEqual(
+            [(c.card_index, c.skill_name) for c in cards],
+            [(0, "闪电强化"), (1, "圣泉强化"), (2, "大哥带带")],
+        )
+
+    def test_低分的相近卡仍然认不出(self):
+        """0.764 那种「有点像」必须照旧被拒——放宽的只是接近满分的那一端。"""
+        detector = UpgradeCardDetector.build()
+
+        self.assertLess(0.764, detector._high_confidence)  # noqa: SLF001 - 断言分界线
+        self.assertGreater(detector._high_confidence, detector._threshold)
+
+
 class UnrecognisedCardTests(unittest.TestCase):
     def test_non_upgrade_page_yields_no_cards(self):
         """不是强化选择页时不得硬凑出三张卡——那会让策略对着幻觉做决策。"""

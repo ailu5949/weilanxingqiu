@@ -75,6 +75,21 @@ DEFAULT_MATCH_THRESHOLD = 0.75
 #: 技能名去查优先级，选出一张本不该选的卡。
 DEFAULT_MIN_MARGIN = 0.10
 
+#: 高到这个分就**不再要求领先幅度**。
+#:
+#: 领先幅度挡的是「库里根本没有这张卡，却和某个名字相近的技能有点像」。可库里技能
+#: 一多，**近亲就成了常态**：金光剑↔紫云剑、闪电强化↔闪电分化、圣泉延伸↔圣泉强化
+#: ——标题字数相同、共用汉字、卡面美术图还一样。实测这四张自比 1.000 却只领先
+#: 0.063~0.095，全被拦下，等于「补了图也用不了」，而那正是这道闸本来要防的静默失效。
+#:
+#: 取 0.98 的依据是两组实测数据之间那道干净的间隔：当初那次真·误配（「冰核变大」
+#: 没有模板时匹配上「冰核增幅」）只有 **0.764**；而真正匹配上的卡自比 1.000、跨卡位
+#: 留出也有 **0.994**。「几乎逐像素吻合」本身就足以排除「这是个库里没有的新技能」
+#: ——没有模板的卡拿不到 0.98。
+#:
+#: 绝对阈值与领先幅度都保留，这只是多一条并列出口。
+DEFAULT_HIGH_CONFIDENCE = 0.98
+
 
 @dataclass(frozen=True)
 class _CardTemplate:
@@ -104,6 +119,7 @@ class UpgradeCardDetector:
         regions: dict[str, Region],
         threshold: float = DEFAULT_MATCH_THRESHOLD,
         min_margin: float = DEFAULT_MIN_MARGIN,
+        high_confidence: float = DEFAULT_HIGH_CONFIDENCE,
     ) -> None:
         if not templates:
             raise ValueError("没有可用的技能卡模板")
@@ -114,6 +130,7 @@ class UpgradeCardDetector:
         self._regions = dict(regions)
         self._threshold = threshold
         self._min_margin = min_margin
+        self._high_confidence = high_confidence
 
     @classmethod
     def build(
@@ -227,8 +244,12 @@ class UpgradeCardDetector:
 
         if best is None or best_score < self._threshold:
             return None
-        if best_score - runner_up < self._min_margin:
+        if best_score - runner_up < self._min_margin and best_score < self._high_confidence:
             # 领先幅度不足，说明画面上这张卡与库里两个技能都只是"有点像"，
             # 多半是个还没入库的新技能。宁可认不出，也不要认错。
+            #
+            # **接近满分是例外**：库里技能一多，近亲（金光剑↔紫云剑之类）的领先幅度
+            # 天然就小，实测只有 0.063~0.095，而它们是逐像素吻合的真匹配。没有模板的
+            # 卡拿不到 0.98——那次真·误配只有 0.764。详见 `DEFAULT_HIGH_CONFIDENCE`。
             return None
         return best
