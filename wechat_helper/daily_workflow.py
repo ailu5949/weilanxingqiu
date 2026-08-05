@@ -111,6 +111,14 @@ _SHOP_ACTIONS = frozenset(
 #: 代价不对称，所以宁可多等：多等两帧不过两秒，少等一帧就白跳过一整轮。
 MISSING_BADGE_FRAMES = 3
 
+#: 主城上最多点几次「矿鼠之家入口」就放弃这一轮。
+#:
+#: `MAX_MINE_ACTIONS` 只管矿区页里那几下，主城这一支此前**一个上限都没有**。
+#: 于是「气泡认得出、入口点不中」时程序会在主城上永远点下去：绕道结束不了
+#: （`_end_detour` 等的是 `finished`），副本一局也打不成。三次足够覆盖「第一下
+#: 落在动画里」这种偶发，再多就只是重复同一个点不中的坐标。
+MAX_ENTER_ATTEMPTS = 3
+
 #: 本引擎认得的页面。其余一律返回 None，交给既有的未知页面宽限逻辑。
 _KNOWN_STATES = frozenset(
     {
@@ -155,6 +163,8 @@ class DailyTaskEngine:
         self._actions_taken = 0
         #: 主城上连着几帧没看见气泡。见 `MISSING_BADGE_FRAMES`。
         self._missing_badge_frames = 0
+        #: 这一轮点过几次矿鼠之家入口。见 `MAX_ENTER_ATTEMPTS`。
+        self._enter_attempts = 0
         #: 这一轮去过商店没有。**去过就不再去**，哪怕配额还没买满——买不起时
         #: 每一轮都白跑一趟没有意义，等下一轮（钻石可能涨了）再说。
         self._shop_visited = False
@@ -222,17 +232,34 @@ class DailyTaskEngine:
             self._missing_badge_frames += 1
             if self._missing_badge_frames < MISSING_BADGE_FRAMES:
                 return None
-            # 说出来。不说的话，「真没矿可收」与「气泡没认出来」在日志上一模一样，
-            # 而这两种情况要采取的行动完全相反。
-            logger.info(
-                "主城连着 %s 帧没看见矿鼠之家的气泡，这一轮不进矿区"
-                "（矿里确实有东西的话，多半是气泡没认出来）",
-                self._missing_badge_frames,
-            )
             self._finished = True
+            # 说出来，而且要说对是哪一种。这两种情况要采取的行动完全相反：
+            # 一个要补气泡模板，另一个要改点击坐标。
+            if self._enter_attempts:
+                logger.warning(
+                    "点了 %s 次矿鼠之家入口，人还站在主城——多半是那个坐标点不中"
+                    "（气泡上一帧还认得出来，所以不是没矿可做）",
+                    self._enter_attempts,
+                )
+            else:
+                logger.info(
+                    "主城连着 %s 帧没看见矿鼠之家的气泡，这一轮不进矿区"
+                    "（矿里确实有东西的话，多半是气泡没认出来）",
+                    self._missing_badge_frames,
+                )
             return None
 
         self._missing_badge_frames = 0
+        if self._enter_attempts >= MAX_ENTER_ATTEMPTS:
+            # 气泡还在、入口却进不去。**必须收手**：主城这一支没有别的上限，
+            # 不收手的话绕道永远结束不了，副本一局也打不成。
+            logger.warning(
+                "矿鼠之家入口点了 %s 次仍没进去，这一轮放弃——气泡认得出来，"
+                "所以矿里多半确实有东西，是那个坐标点不中",
+                self._enter_attempts,
+            )
+            self._finished = True
+            return None
         return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
     def _decide_mine_home(
@@ -404,6 +431,8 @@ class DailyTaskEngine:
                 self._shop_visited = True
             return
         self._actions_taken += 1
+        if intent.action == ACTION_ENTER_MINE:
+            self._enter_attempts += 1
         if intent.action == ACTION_CONFIRM_HIRE:
             self._hired = True
         elif intent.action == ACTION_BACK_ARROW:

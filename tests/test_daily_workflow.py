@@ -30,6 +30,7 @@ from wechat_helper.daily_workflow import (
     MISSING_BADGE_FRAMES,
     ACTION_BACK_ARROW,
     ACTION_OPEN_HIRE,
+    MAX_ENTER_ATTEMPTS,
     MAX_MINE_ACTIONS,
     DailyTaskEngine,
 )
@@ -122,6 +123,47 @@ class MainCityBranchTests(unittest.TestCase):
                 engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
 
         self.assertIn("气泡", "\n".join(logs.output))
+
+    def test_点了入口还停在主城_不会一直点下去(self):
+        """**这是一条防死循环的闸，此前根本不存在。**
+
+        `MAX_MINE_ACTIONS` 只管矿区页那几下（`_decide_mine_home`），主城这一支
+        一个上限都没有。于是「气泡认得出、入口点不中」时，程序会在主城上永远点
+        下去——绕道永远不结束（`_end_detour` 要等 `finished`），副本一局也打不成。
+        实机上正是这个坐标点不中（点在「矿鼠之家」那块牌子上，建筑在它下面）。
+        """
+        engine = _engine()
+
+        attempts = 0
+        for _ in range(MAX_ENTER_ATTEMPTS * 3):
+            intent = _run(engine, "MAIN_CITY", badge=MineBadge.ORE)
+            if intent is None:
+                break
+            self.assertEqual(intent.action, ACTION_ENTER_MINE)
+            attempts += 1
+
+        self.assertEqual(attempts, MAX_ENTER_ATTEMPTS)
+        self.assertTrue(engine.finished, "点满上限还不收工，绕道就永远结束不了")
+
+    def test_点了入口却还在主城_不能说成没看见气泡(self):
+        """**「气泡没认出来」与「点了入口没进去」要采取的行动完全相反。**
+
+        一个要补气泡模板，另一个要改点击坐标。实机日志里出现过后者却印着前者：
+        气泡明明在上一帧认出来了、入口也点了，收工时却说「连着 3 帧没看见气泡」，
+        把排查整个引向错误方向。
+        """
+        engine = _engine()
+        self.assertEqual(
+            _run(engine, "MAIN_CITY", badge=MineBadge.ORE).action, ACTION_ENTER_MINE
+        )
+
+        with self.assertLogs("wechat_helper.daily_workflow", level="INFO") as logs:
+            for _ in range(MISSING_BADGE_FRAMES):
+                engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+
+        message = "\n".join(logs.output)
+        self.assertIn("入口", message)
+        self.assertNotIn("没看见矿鼠之家的气泡", message)
 
     def test_自动采矿关掉时主城什么都不做(self):
         """这一条是**配置**决定的，不是看不看得见气泡，所以一帧就够、不必连帧确认。"""
