@@ -105,6 +105,8 @@ class EngineRouter:
         self._detouring = False
         self._last_check_at = clock()
         self._games_since_check = 0
+        #: 本帧「换引擎交接」时用的状态标识，见 `current_state` 的说明。每帧开头清掉。
+        self._handoff: tuple[str, int] | None = None
         #: 「启动时先做一遍」还没做。做完（`_end_detour`）就永久落下。
         #:
         #: 需要这个标记而不是「把 `_last_check_at` 往前拨一个间隔」，是因为那样只是
@@ -134,11 +136,31 @@ class EngineRouter:
 
     @property
     def current_state(self) -> str:
-        return self._active.current_state
+        """本帧对外报的已确认状态。
+
+        **交接帧要报交接用的那一个**，不能报 `_active` 的。runner 的顺序是写死的：
+
+            intent = engine.step(...)
+            executor.confirm_state(engine.current_state, engine.state_version)
+            executor.execute(intent)
+
+        而 `ActionExecutor` 会把「意图标签 ≠ 刚确认的状态」判成 `rejected_stale_intent`
+        扔掉。router 一旦在 `step` 里**换了引擎**再交意图，两者必然对不上：意图是合作
+        模式引擎打的标签（`COOP_IDLE@1`），`_active` 却已经换成了从没看过这一帧的日常
+        任务引擎（`@0`）。那一下于是永远发不出去，而且**每帧重来一次**——拒绝不改变
+        任何状态，下一帧照样绕道、照样被拒。实机上就是一整屏
+        `动作「左下返回箭头」被拒绝：rejected_stale_intent`，程序卡死在待机页。
+
+        代价说清楚：交接帧上，这道闸对这一下**失去了拦截作用**（报的就是意图自己的
+        标签，必然相等）。可以接受——它拦的是「拿旧页面的判断去点新页面」，而这一下
+        的页面是本帧刚认出来的、置信度另有闸把关；相比之下，让整条流水线永远卡死是
+        确定的损失。
+        """
+        return self._handoff[0] if self._handoff else self._active.current_state
 
     @property
     def state_version(self) -> int:
-        return self._active.state_version
+        return self._handoff[1] if self._handoff else self._active.state_version
 
     @property
     def invite_engine(self):
@@ -205,6 +227,9 @@ class EngineRouter:
         #
         # 放在 `_sync_games` 之前不影响局数对账：那件事只在绕道判定里用得上，
         # 而有邀请可接的那一帧本来就不该去绕道。
+        # 每帧从头算：交接标识只对产生它的那一帧有效，留到下一帧就成了旧标签。
+        self._handoff = None
+
         intent = self._step_invite(state, confidence, invite)
         if intent is not None:
             return intent
@@ -319,6 +344,8 @@ class EngineRouter:
         self._games_since_check = 0
 
     def _back_arrow(self, state: str, confidence: float) -> ActionIntent:
+        # 记下这一下用的标识，让 `current_state`/`state_version` 本帧报同一个。
+        self._handoff = (state, self._team.state_version)
         return ActionIntent(
             action=ACTION_BACK_ARROW,
             kind=ActionKind.CLICK,

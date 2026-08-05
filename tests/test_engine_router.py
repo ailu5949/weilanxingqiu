@@ -106,6 +106,61 @@ class StartupRoundTests(unittest.TestCase):
         self.assertFalse(router.detouring)
 
 
+class IntentMatchesReportedStateTests(unittest.TestCase):
+    """router 交出的意图，必须与它**同一帧**对外报的状态版本对得上。
+
+    这是 runner 的固定动作，顺序写死在 `runner.py` 里：
+
+        intent = engine.step(...)
+        executor.confirm_state(engine.current_state, engine.state_version)
+        executor.execute(intent)
+
+    `ActionExecutor` 会把两者不一致的意图判成 `rejected_stale_intent` 扔掉。于是
+    router 一旦在 `step` 里**换了引擎**再交意图，就会出现：意图是合作模式引擎打的
+    标签（`COOP_IDLE@1`），而 `current_state`/`state_version` 已经改报日常任务引擎
+    的（`@0`）——永远对不上，那一下永远发不出去。
+
+    实机症状是死循环刷屏，而且**每一帧都重来一次**：拒绝不改变任何状态，下一帧
+    照样绕道、照样被拒。日志里就是一整屏
+    `动作「左下返回箭头」被拒绝：rejected_stale_intent`。
+
+    这条不针对某一个动作，而是对 router 交出的**任何**意图都成立——所以在这里
+    一次性守住，别等下一个换引擎的地方再踩一遍。
+    """
+
+    def _assert_consistent(self, router, intent):
+        self.assertIsNotNone(intent)
+        self.assertEqual(
+            (intent.state, intent.state_version),
+            (router.current_state, router.state_version),
+        )
+
+    def test_启动先做一遍那一下(self):
+        router, _clock = _router(startup_first=True)
+
+        self._assert_consistent(router, router.step("COOP_IDLE", 0.93))
+
+    def test_到点绕道那一下(self):
+        router, clock = _router()
+        clock.now = 31 * 60
+
+        self._assert_consistent(router, router.step("TEAM_LOBBY_EMPTY", 0.95))
+
+    def test_绕道途中路过接缝页那一下(self):
+        """已经在绕道、又回到接缝页（比如返回箭头点了一下还没退出去）。"""
+        router, clock = _router()
+        clock.now = 31 * 60
+        router.step("TEAM_LOBBY_EMPTY", 0.95)
+
+        self._assert_consistent(router, router.step("TEAM_LOBBY_EMPTY", 0.95))
+
+    def test_平时打副本那一下(self):
+        """没有换引擎的路径本来就是对的，一起守住，免得改坏。"""
+        router, _clock = _router()
+
+        self._assert_consistent(router, router.step("TEAM_LOBBY_EMPTY", 0.95))
+
+
 def _router(*, coop_enabled=True, team_mode=TeamMode.CAPTAIN_RECRUIT, clock=None, **kwargs):
     controller = RuntimeController()
     controller.start()

@@ -436,13 +436,26 @@ class DailyTaskPageTests(unittest.TestCase):
 
         self.assertIs(self._doc.data["日常任务"]["启用"], False)
 
+    def _pin_startup_first(self, value: bool) -> None:
+        """把这一项钉到已知值。
+
+        Qt 的 `setChecked` 遇到**相同值不发信号**，而仓库里那份配置是使用者天天在改
+        的——他把这个开关打开，下面两条就一条断言不到写回、一条数不到信号而红，
+        红的原因还与它们想测的东西无关。这一课这一页已经上过两回了。
+        """
+        self._doc.data["日常任务"]["启动时先做一遍"] = value
+        self._page.reload_from_document()
+
     def test_启动时先做一遍写回配置(self):
         """它在「日常任务」这一层，不在「矿鼠之家」里——管的是整块日常，不只是矿。"""
+        self._pin_startup_first(False)
+
         self._page.set_startup_first(True)
 
         self.assertIs(self._doc.data["日常任务"]["启动时先做一遍"], True)
 
     def test_启动时先做一遍改了要算未保存(self):
+        self._pin_startup_first(False)
         seen = []
         self._page.changed.connect(lambda: seen.append(1))
 
