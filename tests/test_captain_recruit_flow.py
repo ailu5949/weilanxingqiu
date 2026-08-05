@@ -215,6 +215,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "难度层勾选",  # 弹框里的行随拖动而变
             "难度列表拖动",  # 拖动手势，起止点由视觉层量出
             "准备按钮",  # 彩虹层的队员等待页，落点由 MemberWaitingDetector 现场量
+            "坐骑技能",  # 战斗页右侧那个图标，落点由 MountSkillDetector 现场量
         }
     )
 

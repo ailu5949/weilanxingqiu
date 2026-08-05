@@ -145,6 +145,11 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
             "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
         ].skill_priorities,
         difficulty_layers=config.roles["队员"].difficulty_layers,
+        # 坐骑技能的波次表同样**按当前路线对应的角色**取——与技能优先级同一条。
+        # 取错角色的表不会报错，只会在「第几波放」上悄悄用错另一套打法。
+        mount_plan=config.roles[
+            "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
+        ].mount_plan,
         slot_point=slot_point,
         daily_progress=daily_progress,
         unknown_grace_seconds=config.unknown_grace_seconds,
@@ -213,6 +218,8 @@ class AutomationRunner:
         resource_detector=None,
         hero_detector=None,
         star_detector=None,
+        mount_detector=None,
+        wave_reader=None,
         point_source=None,
         unknown_capture_dir=None,
         max_unknown_captures: int = 20,
@@ -242,6 +249,10 @@ class AutomationRunner:
         self._resource_detector = resource_detector
         self._hero_detector = hero_detector
         self._star_detector = star_detector
+        #: 坐骑技能图标与波次。两者要成对提供——只有图标没有波次的话
+        #: 永远放不出去（读不出波次一律不放），那是个安静的半残状态。
+        self._mount_detector = mount_detector
+        self._wave_reader = wave_reader
         #: 合成的全部配置规则，直接来自 `RuntimeConfig.merge_rules`。
         #: 与「当前局面」（在场几个、开了几格）分开：前者来自配置，后者来自
         #: 识别层，混在一起传只会让参数表越堆越长、也分不清该由谁提供。
@@ -338,6 +349,7 @@ class AutomationRunner:
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.hero_detector import HeroDetector
         from wechat_helper.resource_detector import ResourceDetector
+        from wechat_helper.mount_detector import MountSkillDetector, WaveReader
         from wechat_helper.star_detector import StarDetector
         from wechat_helper.window import drag_client_point
 
@@ -430,6 +442,8 @@ class AutomationRunner:
             resource_detector=ResourceDetector.build(regions=regions),
             hero_detector=HeroDetector.build(),
             star_detector=StarDetector.build(),
+            mount_detector=MountSkillDetector.build(),
+            wave_reader=WaveReader.build(),
             engine=_build_engine(
                 controller=controller,
                 config=config,
@@ -844,7 +858,32 @@ class AutomationRunner:
             # **与合成读的是同一个数**。写死在 policy 里的话，把配置改成 6 只有
             # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
+            **self._mount_fields(frame),
         )
+
+    def _mount_fields(self, frame: Image.Image) -> dict:
+        """右侧坐骑技能图标 + 顶部波次，两者一起才构成一条判据。
+
+        **点击坐标要换算回实际客户区**：图标是从缩放到参考尺度的画面上量出来的，
+        直接当客户区坐标点出去会落在别处（招募频道那几个坐标踩过同一个坑）。
+
+        没接检测器时全部返回空——引擎据此一律不放技能，战斗其余部分照常。
+        这一段任何环节出问题都只是「不放技能」，绝不影响这一局能不能打完。
+        """
+        if self._mount_detector is None:
+            return {}
+        icon = self._mount_detector.detect(frame)
+        wave = self._wave_reader.read(frame) if self._wave_reader is not None else None
+        if icon is not None:
+            logger.debug(
+                "坐骑技能：%s（%.3f，领先 %.3f）；波次 %s",
+                icon.skill, icon.score, icon.lead, wave,
+            )
+        return {
+            "mount_skill": None if icon is None else icon.skill,
+            "mount_point": None if icon is None else self._scale_point(icon.point),
+            "wave": wave,
+        }
 
     def _find_merge_pair(self, frame: Image.Image, board) -> tuple[int, int] | None:
         """逐格求出「英雄 + 星级」，再交给纯逻辑找可合成的一对。

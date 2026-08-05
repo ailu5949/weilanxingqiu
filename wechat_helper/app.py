@@ -95,6 +95,19 @@ def describe_mine_task(mine: dict) -> str:
     return "开：" + "，".join(parts)
 
 
+def mount_plan_gaps(plan, skills) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """坐骑技能的两个缺口：`(配了但没图标, 有图标但没配波次)`。
+
+    分开报是因为两者的处理方式完全不同：前者要补一张图标模板（在那之前那一条
+    永远放不出去、且不报错），后者只要在界面上填个波次。与技能卡片那两类是
+    同一套约定。
+    """
+    known = set(skills)
+    missing = tuple(sorted(name for name in plan if name not in known))
+    unused = tuple(name for name in skills if name not in plan)
+    return missing, unused
+
+
 def preflight_check() -> dict:
     """起飞前检查：把**生产装配**真的跑一遍，并报出决定安全性的两个设置。
 
@@ -186,6 +199,22 @@ def preflight_check() -> dict:
         role: templates_not_configured(entries)
         for role, entries in _priorities.items()
     }
+    # 坐骑技能：与技能卡片那两类完全对应的两个缺口。**认不出的技能名不是配置
+    # 错误**（游戏加坐骑时「配置先写、模板后补」是正常的中间状态，报错会让程序
+    # 起不来），代价就是它必须在这里被点名。
+    from wechat_helper.mount_detector import mount_skills
+
+    _mounts = mount_skills()
+    report["坐骑技能清单"] = _mounts
+    report["坐骑技能波次"] = {
+        role: dict(settings.mount_plan) for role, settings in config.roles.items()
+    }
+    report["坐骑技能缺图标"] = {}
+    report["坐骑技能未配波次"] = {}
+    for role, settings in config.roles.items():
+        missing, unused = mount_plan_gaps(settings.mount_plan, _mounts)
+        report["坐骑技能缺图标"][role] = missing
+        report["坐骑技能未配波次"][role] = unused
     report["post_action_delay_range_ms"] = (
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
@@ -417,6 +446,27 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 "    这一类不需要任何新素材，在配置界面的「技能优先级」页把它们"
                 "从左栏加进右栏即可（要不要加由你决定）"
+            )
+    for role, plan in report["坐骑技能波次"].items():
+        if plan:
+            print(
+                f"坐骑技能：{role} "
+                + "，".join(f"{skill} 第{wave}波" for skill, wave in plan.items())
+            )
+        else:
+            print(f"· {role} 一条坐骑技能波次都没配 = 整局不放技能")
+    for role, missing in report["坐骑技能缺图标"].items():
+        if missing:
+            print(
+                f"⚠ {role} 配的坐骑技能里有 {len(missing)} 个没有图标模板、"
+                f"永远放不出去：{'、'.join(missing)}"
+            )
+            print("    要用它们得先往 坐骑技能/ 里补 技能名.png（从战斗页右侧那个六边形裁）")
+    for role, unused in report["坐骑技能未配波次"].items():
+        if unused:
+            print(
+                f"· {role} 有 {len(unused)} 个坐骑技能认得出、但没配波次，"
+                f"因而不会被放：{'、'.join(unused)}"
             )
     print(
         f"客户区尺寸（配置值）：{report['client_size'][0]}x{report['client_size'][1]}"

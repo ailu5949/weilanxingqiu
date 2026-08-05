@@ -481,6 +481,16 @@ class BattleSnapshot:
     #: 默认仍是 5 而不是 `DEFAULT_MIN_HEROES_ON_BOARD`（那是 0）：那个 0 的含义是
     #: 「合成不设门槛」，照搬过来会让没接装配的调用方**完全失去**铺场阶段。
     min_heroes_on_board: int = 5
+    #: 屏幕右侧那个坐骑技能图标这一帧显示的是哪个技能，以及它的点击坐标
+    #: （**已换算回实际客户区**）。没有图标或认不出时为 ``None``。
+    #:
+    #: 放在战斗快照里而不是另开一路参数，是因为它就是这一帧战斗画面的一部分，
+    #: 与棋盘、资源同来源；另开一路会让 `step` 的签名再长一截，而每一个新参数
+    #: 都要在 `engine_router` 里再转发一次。
+    mount_skill: str | None = None
+    mount_point: tuple[int, int] | None = None
+    #: 当前第几波（顶部「波次: N」）。读不出为 ``None``——上层据此一律不放技能。
+    wave: int | None = None
 
     @property
     def merge_available(self) -> bool:

@@ -61,6 +61,17 @@ def hero_skills(**kwargs) -> dict[str, tuple[str, ...]]:
     return skills_by_hero(**kwargs)
 
 
+def mount_skills(**kwargs) -> tuple[str, ...]:
+    """有哪几个坐骑技能——权威同样是素材本身（`坐骑技能/` 下的图标模板）。
+
+    这是**公共库**而不是打法：四个坐骑属于账号，队长队员共用，顺序还由游戏的
+    「国王皮肤设置」定死。进方案的是「第几波放」，那是选择。
+    """
+    from wechat_helper.mount_detector import mount_skills as _icons
+
+    return _icons(**kwargs)
+
+
 def difficulty_layers(**kwargs) -> DifficultyCatalog:
     """全部难度层。`available` 为假表示清单读不到，界面应退化为手工输入。"""
     return load_difficulty_catalog(**kwargs)

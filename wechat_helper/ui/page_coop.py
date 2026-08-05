@@ -37,6 +37,7 @@ from wechat_helper.difficulty_catalog import (
     classify_layer,
     load_difficulty_catalog,
 )
+from wechat_helper.game_catalog import mount_skills
 from wechat_helper.policy.battle_policy import BOARD_SLOT_COUNT
 from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
@@ -54,6 +55,7 @@ _MERGE_RULES = "英雄合成规则"
 _DIFFICULTY = "难度层数"
 _MIN_ON_BOARD = "场上英雄数下限"
 _DEADLOCK_ORDER = "僵局合成顺序"
+_MOUNT_PLAN = "坐骑技能波次"
 
 _ROLE_CAPTAIN = "队长"
 _ROLE_MEMBER = "队员"
@@ -379,6 +381,7 @@ class RoleSection(QWidget):
         self._sub_tabs.addTab(self._build_skill_tab(), "技能优先级")
         self._merge_tab = self._build_merge_tab()
         self._sub_tabs.addTab(self._merge_tab, "英雄合成规则")
+        self._sub_tabs.addTab(self._build_mount_tab(), "坐骑技能")
         body.addWidget(self._sub_tabs, stretch=1)
         outer.addWidget(self._body, stretch=1)
 
@@ -470,6 +473,108 @@ class RoleSection(QWidget):
         hint.setWordWrap(True)
         box.addWidget(hint)
         return page
+
+    def _build_mount_tab(self) -> QWidget:
+        """坐骑技能：每个技能一行，填「从第几波起放」，0 表示不放。
+
+        **两个角色都有这一页。** 四个坐骑属于账号（顺序还在游戏的「国王皮肤设置」
+        里定死），但「第几波放」是打法——冲榜与蹭车想放的时机不一样，所以它进方案，
+        与技能优先级同一类。
+
+        名单来自公共库 `game_catalog.mount_skills`，本控件不扫素材目录：另扫一遍
+        会长出「程序认得出、界面列不出」的对不上状态。名单为空（还没裁图标）时
+        这一页只剩说明文字——那正是此刻的实情，比画几个空行诚实。
+        """
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(10, 10, 10, 10)
+        box.setSpacing(8)
+
+        how = QLabel(
+            "战斗页右侧那个六边形图标就是当前能放的坐骑技能。顺序在游戏的"
+            "「国王皮肤设置」里定死、战斗中改不了，而且用掉前一个后一个才出现，"
+            "所以这里只需要说「轮到它时第几波放」。"
+        )
+        how.setProperty("role", "dim")
+        how.setWordWrap(True)
+        box.addWidget(how)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+        self._mount_spins = {}
+        for row, skill in enumerate(mount_skills()):
+            name = QLabel(skill)
+            name.setFixedWidth(110)
+            grid.addWidget(name, row, 0)
+            spin = Spin()
+            # 0 是个**有含义**的值（这个技能不放），显示成 0 会被当成没填。
+            spin.setRange(0, 99)
+            spin.setSpecialValueText("不放")
+            spin.setPrefix("第 ")
+            spin.setSuffix(" 波")
+            spin.setFixedWidth(140)
+            spin.valueChanged.connect(
+                lambda wave, s=skill: self._set_mount_wave(s, wave)
+            )
+            self._mount_spins[skill] = spin
+            grid.addWidget(spin, row, 1)
+        box.addLayout(grid)
+
+        self._mount_note = QLabel("")
+        self._mount_note.setProperty("role", "dim")
+        self._mount_note.setWordWrap(True)
+        box.addWidget(self._mount_note)
+        box.addStretch(1)
+        return page
+
+    def _set_mount_wave(self, skill: str, wave: int) -> None:
+        """写回方案。**0 是删掉这一条，不是存一个 0**。
+
+        存 0 的话配置里会留下「第 0 波放」，而那个波次不存在、`config.py` 会当场
+        报错——使用者只是在界面上把它调回了不放，却换来一个起不来的配置。
+        """
+        if self._loading:
+            return
+        plan = self._preset.setdefault(_MOUNT_PLAN, {})
+        if wave <= 0:
+            plan.pop(skill, None)
+        else:
+            plan[skill] = wave
+        self._refresh_mount_note()
+        self.changed.emit()
+
+    def _refresh_mount_note(self) -> None:
+        """把「这一局到底会不会放技能」说出来。
+
+        一条都没配与配了三条在界面上长得几乎一样（都是几个数字框），不说的话
+        「我明明配了坐骑」和「我没配」分不开——与「未勾任何层 = 不限难度」
+        同一条：有后果的状态必须在界面上出声。
+        """
+        self._mount_note.setText(self.mount_summary())
+
+    def mount_summary(self) -> str:
+        plan = self._preset.get(_MOUNT_PLAN) or {}
+        planned = {
+            skill: plan[skill] for skill in self._mount_spins if skill in plan
+        }
+        if not planned:
+            return "一条都没配 = 这一局不放任何坐骑技能。"
+        return "会放：" + "，".join(
+            f"{skill} 第{wave}波" for skill, wave in planned.items()
+        ) + "。没列出的技能不放；波次到了或已经过了都会放。"
+
+    def mount_spins(self) -> dict:
+        """技能名 → 那个数字框。供测试与主窗口取用。"""
+        return dict(self._mount_spins)
+
+    def _reload_mount(self) -> None:
+        plan = self._preset.get(_MOUNT_PLAN) or {}
+        for skill, spin in self._mount_spins.items():
+            value = plan.get(skill)
+            spin.setValue(int(value) if isinstance(value, int) and value > 0 else 0)
+        self._refresh_mount_note()
 
     def _build_merge_tab(self) -> QWidget:
         page = QWidget()
@@ -687,6 +792,7 @@ class RoleSection(QWidget):
             self._reload_order()
             if self._is_member:
                 self._reload_layers()
+            self._reload_mount()
             self._hero_table.reload()
         finally:
             self._loading = False

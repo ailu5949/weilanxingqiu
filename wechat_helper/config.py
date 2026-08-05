@@ -17,7 +17,7 @@
 校验失败时抛出携带中文说明的 :class:`ConfigError` 异常，便于在
 Windows 环境下直接定位问题。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping
 from enum import Enum
 from pathlib import Path
@@ -330,6 +330,43 @@ DEFAULT_PRESET_ROOT = _project_root() / "config" / "方案"
 _DIFFICULTY_LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 
 
+#: 方案里那一节的键名。
+_MOUNT_PLAN_KEY = "坐骑技能波次"
+
+
+def _parse_mount_plan(value: object, source: str) -> dict[str, int]:
+    """解析「坐骑技能波次」：技能名 → 从第几波起可以放。
+
+    **整节可以缺**（返回空字典 = 一条都不放）。这是有意的向后兼容：使用者手上
+    已有若干份方案文件，设成必填的话程序升级后直接起不来。与「英雄合成规则里
+    列了某个英雄就必须写全四项」不矛盾——那条管的是同一节内部不许半吊子，
+    而整节缺席的含义是明确的：这个功能不用。
+
+    **技能名认不出不报错**，与「没有卡片模板的技能」同一条：游戏加坐骑时
+    「配置先写、模板后补」是正常的中间状态，报错会让程序起不来。代价是静默
+    失效，所以 `--check` 与配置界面必须点名说出来。
+
+    波次必须是 **≥1 的整数**：波次从 1 起算，0 和负数没有对应的游戏状态。
+    `bool` 要单独挡——它是 `int` 的子类，`True` 会被当成第 1 波悄悄放行。
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{source} 的「{_MOUNT_PLAN_KEY}」必须是 JSON 对象（技能名: 波次）")
+
+    plan: dict[str, int] = {}
+    for skill, wave in value.items():
+        if not isinstance(skill, str) or not skill.strip():
+            raise ConfigError(f"{source} 的「{_MOUNT_PLAN_KEY}」里有空的技能名")
+        if isinstance(wave, bool) or not isinstance(wave, int) or wave < 1:
+            raise ConfigError(
+                f"{source} 的「{_MOUNT_PLAN_KEY}」里「{skill}」的波次必须是不小于 1 的"
+                f"整数，实际是 {wave!r}"
+            )
+        plan[skill.strip()] = wave
+    return plan
+
+
 def _parse_difficulty_layers(value: object, role: str) -> tuple[str, ...]:
     """解析并校验「难度层数」。写错了要当场报错——否则只会表现为「一直找不到
     队伍」，那是最难查的一类症状。
@@ -589,6 +626,9 @@ class RoleSettings:
     merge_rules: MergeRules
     #: 队员要在招募频道里勾选的难度层，按配置顺序。队长恒为空元组。
     difficulty_layers: tuple[str, ...] = ()
+    #: 坐骑技能 → 从第几波起可以放。**没列出的技能一律不放**。
+    #: 空字典（含整节缺席）等于这个功能不启用。
+    mount_plan: dict[str, int] = field(default_factory=dict)
 
 
 #: 已废弃的键。留一条专门的报错，是因为它的症状会很难认：新解析器只会说
@@ -642,6 +682,7 @@ def parse_role_preset(
             if "难度层数" in _PRESET_REQUIRED_FIELDS[role]
             else ()
         ),
+        mount_plan=_parse_mount_plan(data.get(_MOUNT_PLAN_KEY), source),
     )
 
 

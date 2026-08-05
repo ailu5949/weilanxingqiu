@@ -79,7 +79,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Callable
+from typing import Callable, Mapping
 import logging
 import time
 
@@ -87,6 +87,7 @@ from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
+from wechat_helper.policy.mount_policy import MountSnapshot, should_release
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority, choose_skill
 from wechat_helper.policy.team_policy import (
     ChallengeDecision,
@@ -186,6 +187,13 @@ ACTION_JOIN_TEAM = "加入按钮"
 #: 从彩虹1层起，队员进去不是干等，而是要先点「准备」队长才开得了局。不点的表现
 #: 是双方一直干等，而日志上看不出任何异常——正是本项目一直在防的静默失效。
 ACTION_PRESS_READY = "准备按钮"
+
+#: 战斗页右侧那个坐骑技能图标。**坐标由意图自带**（`CLICK_AT`），理由同上：
+#: 图标位置实测有 ±2 像素抖动，按登记坐标点会越点越偏。
+#:
+#: 四个技能的顺序在「国王皮肤设置」里定死、战斗中改不了，而且用掉前一个后一个
+#: 才出现，所以这里既不排序也不计数——屏幕上露出来的那个就是下一个能放的。
+ACTION_RELEASE_MOUNT = "坐骑技能"
 
 #: 难度列表连续这么多次看到完全一样的一屏，才认定它拖不动了。
 #:
@@ -356,6 +364,7 @@ class TeamWorkflowEngine:
         daily_progress=None,
         unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
         difficulty_layers: tuple[str, ...] = (),
+        mount_plan: Mapping[str, int] | None = None,
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -403,6 +412,12 @@ class TeamWorkflowEngine:
         self._member_in_team = False
         #: 上一帧读到的场上英雄数，用来判断召唤到底有没有落地。
         self._last_occupied_slots: int | None = None
+        #: 坐骑技能 → 从第几波起可以放。空字典 = 这个功能不启用。
+        #: **不记「已经放了几个」**：那个数在中途接管时从 0 起算，会把第 3 个
+        #: 技能当成第 1 个立刻放掉。屏幕上那个图标从来不会骗人。
+        self._mount_plan = dict(mount_plan or {})
+        #: 上一次记过日志的「这一波放了哪个技能」，避免同一帧反复刷屏。
+        self._last_mount_logged: tuple[str, int] | None = None
 
     @property
     def team_mode(self) -> TeamMode:
@@ -1053,6 +1068,10 @@ class TeamWorkflowEngine:
             self._last_occupied_slots = battle.occupied_slots
             self.session.pointless_summons = 0
 
+        mount = self._decide_mount(state, confidence, battle)
+        if mount is not None:
+            return mount
+
         action = choose_battle_action(battle)
         if action == "merge":
             return self._make_merge_intent(state, confidence, battle.merge_pair)
@@ -1069,6 +1088,49 @@ class TeamWorkflowEngine:
             return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
         # "wait"：银币不足，继续攒钱，不产生任何动作。
         return None
+
+    def _decide_mount(
+        self, state: str, confidence: float, battle: BattleSnapshot
+    ) -> ActionIntent | None:
+        """要不要放坐骑技能。**排在合成/召唤/强化之前**。
+
+        理由是坐骑技能与波次绑定而那三样不绑定：合成晚一帧毫无损失（下一帧
+        棋盘还是那样），而波次会走——配的是第 3 波、拖到第 5 波才放就不是使用者
+        要的东西了。抢在前面的代价只是某一帧不合成。
+
+        **认出了技能却没有坐标就不放**：那是接线 bug，而盲点一下比不放危险得多
+        ——落点可能在任何地方，战斗页上到处都是能点的东西。这里不暂停，与本段
+        其余部分一致：放不放技能都不影响这一局能不能打完。
+        """
+        if not should_release(
+            MountSnapshot(skill=battle.mount_skill, wave=battle.wave), self._mount_plan
+        ):
+            return None
+        if battle.mount_point is None:
+            logger.warning(
+                "认出坐骑技能「%s」却没有点击坐标，这一帧不放（装配层没接上）",
+                battle.mount_skill,
+            )
+            return None
+
+        marker = (battle.mount_skill, battle.wave)
+        if marker != self._last_mount_logged:
+            self._last_mount_logged = marker
+            logger.info(
+                "第 %s 波，放坐骑技能「%s」（配置第 %s 波起）",
+                battle.wave,
+                battle.mount_skill,
+                self._mount_plan[battle.mount_skill],
+            )
+        return ActionIntent(
+            action=ACTION_RELEASE_MOUNT,
+            kind=ActionKind.CLICK_AT,
+            state=state,
+            state_version=self._state_version,
+            confidence=confidence,
+            point=battle.mount_point,
+            reason=f"第{battle.wave}波放「{battle.mount_skill}」",
+        )
 
     def _make_merge_intent(
         self, state: str, confidence: float, pair: tuple[int, int] | None
