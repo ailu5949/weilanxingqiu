@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""打法方案：每个角色一套，另存、加载、删除，以及默认方案的保护。
+"""打法方案：每个角色一套，另存、加载、删除，以及「至少留一份」那条兜底。
 
 纯逻辑，不拉 Qt。界面只负责把按钮接到这些函数上。
 """
@@ -14,8 +14,8 @@ from wechat_helper.config import ConfigError, DEFAULT_PRESET_ROOT, load_runtime_
 from wechat_helper.config_presets import (
     DEFAULT_PRESET_NAME,
     MAX_NAME_LENGTH,
+    can_delete,
     delete_preset,
-    is_protected,
     list_presets,
     load_preset,
     preset_path,
@@ -118,6 +118,9 @@ class RolesAreIndependentTests(unittest.TestCase):
     def test_deleting_one_role_leaves_the_other(self):
         save_preset("队长", _shipped("队长"), "冲榜", root=self.root)
         save_preset("队员", _shipped("队员"), "冲榜", root=self.root)
+        # 「最后一份不许删」是按角色算的，所以队长得先有第二份才删得动第一份。
+        # 队员那边仍然只有一份——这正好验证了那条规则不会跨角色误伤。
+        save_preset("队长", _shipped("队长"), "备用", root=self.root)
 
         delete_preset("队长", "冲榜", root=self.root)
 
@@ -221,8 +224,18 @@ class ListingTests(unittest.TestCase):
         )
 
 
-class DefaultPresetIsProtectedTests(unittest.TestCase):
-    """默认方案是「改坏了一定回得去」的那一份，因此不可删、不可覆盖。"""
+class DefaultPresetIsJustAnotherPresetTests(unittest.TestCase):
+    """`默认方案` **可以覆盖**（使用者拍板）。
+
+    原先它不可覆盖也不可删除，理由是「改坏之后唯一一定回得去的那一份」。实际用下来
+    这条挡的是正常操作：出厂时两个角色都停在它上面，于是「改了技能顺序想存回去」这件
+    最平常的事直接做不到，而当时的表现极其难懂——保存是**整体**中止的，队长卡在默认
+    方案上会连带队员的方案和全部用户设置一起存不进去，弹框标题还写着另一个角色的名字。
+
+    兜底改由**「不许删掉最后一份」**来守（见 `LastPresetCannotBeDeletedTests`）。这比
+    按名字特判更贴题：真正要防的是「一个角色一份方案都不剩」，而不是「那份恰好叫默认
+    方案的不能动」。想留一份干净的出厂配置，另存一个名字即可——那本来就是方案的用法。
+    """
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp()) / "方案"
@@ -233,34 +246,89 @@ class DefaultPresetIsProtectedTests(unittest.TestCase):
                 json.dumps(_shipped(role), ensure_ascii=False), encoding="utf-8"
             )
 
-    def test_is_protected_only_for_the_default(self):
-        self.assertTrue(is_protected(DEFAULT_PRESET_NAME))
-        self.assertFalse(is_protected("随便一个"))
+    def test_不再有名字上的特权(self):
+        """能不能删只看还剩几份。两份都在时，出厂名那份和别的一样删得动。"""
+        save_preset("队长", _shipped("队长"), "备用", root=self.root)
 
-    def test_cannot_be_deleted(self):
-        for role in ("队长", "队员"):
-            with self.subTest(role=role):
-                with self.assertRaises(ConfigError):
-                    delete_preset(role, DEFAULT_PRESET_NAME, root=self.root)
-                self.assertTrue(
-                    preset_path(role, DEFAULT_PRESET_NAME, root=self.root).is_file()
-                )
+        self.assertTrue(can_delete("队长", DEFAULT_PRESET_NAME, root=self.root))
+        self.assertTrue(can_delete("队长", "备用", root=self.root))
 
-    def test_cannot_be_overwritten(self):
-        """能被自己覆盖掉的兜底等于没有兜底。"""
-        before = load_preset("队长", DEFAULT_PRESET_NAME, root=self.root)
-        changed = json.loads(json.dumps(before))
+    def test_可以覆盖(self):
+        changed = json.loads(
+            json.dumps(load_preset("队长", DEFAULT_PRESET_NAME, root=self.root))
+        )
         changed["英雄合成规则"]["场上英雄数下限"] = 11
 
-        with self.assertRaises(ConfigError):
-            save_preset("队长", changed, DEFAULT_PRESET_NAME, root=self.root)
+        save_preset("队长", changed, DEFAULT_PRESET_NAME, root=self.root)
 
         self.assertEqual(
-            load_preset("队长", DEFAULT_PRESET_NAME, root=self.root), before
+            load_preset("队长", DEFAULT_PRESET_NAME, root=self.root)["英雄合成规则"][
+                "场上英雄数下限"
+            ],
+            11,
         )
 
+    def test_覆盖同样要先过校验(self):
+        """放开保护不等于放开校验：存一份自己都载不回来的方案毫无意义。"""
+        broken = json.loads(
+            json.dumps(load_preset("队长", DEFAULT_PRESET_NAME, root=self.root))
+        )
+        broken["英雄合成规则"]["场上英雄数下限"] = "很多"
+
+        with self.assertRaises(ConfigError):
+            save_preset("队长", broken, DEFAULT_PRESET_NAME, root=self.root)
+
+        self.assertEqual(
+            load_preset("队长", DEFAULT_PRESET_NAME, root=self.root)["英雄合成规则"][
+                "场上英雄数下限"
+            ],
+            _shipped("队长")["英雄合成规则"]["场上英雄数下限"],
+        )
+
+    def test_还剩别的方案时删得掉(self):
+        save_preset("队长", _shipped("队长"), "备用", root=self.root)
+
+        delete_preset("队长", DEFAULT_PRESET_NAME, root=self.root)
+
+        self.assertFalse(preset_path("队长", DEFAULT_PRESET_NAME, root=self.root).is_file())
+
+
+class LastPresetCannotBeDeletedTests(unittest.TestCase):
+    """一个角色至少得留一份方案。
+
+    这是替代「默认方案不可删」的那条兜底。删到一份不剩时，配置里那个「当前方案」名
+    指向一个不存在的文件，界面只能退化成一份空方案——空方案连校验都过不了，等于把
+    使用者推进一个自己爬不出来的坑。
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()) / "方案"
+        save_preset("队长", _shipped("队长"), DEFAULT_PRESET_NAME, root=self.root)
+
+    def test_最后一份删不掉(self):
+        with self.assertRaises(ConfigError):
+            delete_preset("队长", DEFAULT_PRESET_NAME, root=self.root)
+
+        self.assertTrue(preset_path("队长", DEFAULT_PRESET_NAME, root=self.root).is_file())
+
+    def test_名字叫什么都一样(self):
+        """守的是「剩几份」，不是「叫什么」——出厂名早就可能被改掉了。"""
+        save_preset("队长", _shipped("队长"), "我的打法", root=self.root)
+        delete_preset("队长", DEFAULT_PRESET_NAME, root=self.root)
+
+        with self.assertRaises(ConfigError):
+            delete_preset("队长", "我的打法", root=self.root)
+
+
+class DefaultPresetStillWorksAsAStartingPointTests(unittest.TestCase):
+    """放开保护改的是「能不能改它」，没改「它还是不是那份起点」。"""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()) / "方案"
+        for role in ("队长", "队员"):
+            save_preset(role, _shipped(role), DEFAULT_PRESET_NAME, root=self.root)
+
     def test_can_still_be_loaded(self):
-        """保护的是「不许改」，不是「不许用」——重置就靠加载它。"""
         self.assertIn(
             "英雄合成规则", load_preset("队员", DEFAULT_PRESET_NAME, root=self.root)
         )

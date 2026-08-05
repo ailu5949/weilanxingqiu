@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
 )
 
 from wechat_helper.config_io import UserDocument
-from wechat_helper.config_presets import is_protected
 from wechat_helper.difficulty_catalog import (
     LayerStatus,
     classify_layer,
@@ -74,6 +73,8 @@ class CoopPage(QWidget):
     #: `(角色)`：想把某个角色当前这份打法另存为新方案 / 删掉选中的方案。
     saveAsRequested = Signal(str)
     deleteRequested = Signal(str)
+    #: `(角色)`：只把这个角色的打法写回它自己的方案文件。
+    presetSaveRequested = Signal(str)
 
     def __init__(self, doc: UserDocument, presets: dict[str, dict], parent=None) -> None:
         super().__init__(parent)
@@ -121,6 +122,9 @@ class CoopPage(QWidget):
             )
             section.saveAsRequested.connect(lambda r=role: self.saveAsRequested.emit(r))
             section.deleteRequested.connect(lambda r=role: self.deleteRequested.emit(r))
+            section.presetSaveRequested.connect(
+                lambda r=role: self.presetSaveRequested.emit(r)
+            )
             self._role_widgets[role] = section
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -314,6 +318,8 @@ class RoleSection(QWidget):
     #: 点了「另存为」／「删除」。同样只发信号：落盘与确认框归主窗口管。
     saveAsRequested = Signal()
     deleteRequested = Signal()
+    #: 点了「保存方案」：只把这个角色的打法写回它自己的方案文件。
+    presetSaveRequested = Signal()
 
     def __init__(self, doc: UserDocument, role: str, preset: dict, parent=None) -> None:
         super().__init__(parent)
@@ -408,13 +414,24 @@ class RoleSection(QWidget):
         self._preset_box.activated.connect(self._on_preset_picked)
         row.addWidget(self._preset_box)
 
+        # 「保存方案」排在「另存为」前面：改完想存回原处是常态，另存为是偶尔为之。
+        # 顶上那个「保存设置」其实一直也在写方案，但方案行上不摆一个，没人看得出来
+        # ——于是「改了打法只能另存为」成了很自然的误解，代价是方案越存越多。
+        self._save_preset_button = QPushButton("保存方案")
+        self._save_preset_button.setToolTip(
+            f"把当前这份打法写回{self._role}的这个方案文件（不动其它设置）"
+        )
+        self._save_preset_button.setEnabled(False)
+        self._save_preset_button.clicked.connect(self.presetSaveRequested)
+        row.addWidget(self._save_preset_button)
+
         self._save_as_button = QPushButton("另存为")
         self._save_as_button.setToolTip("把当前这份打法存成一个新方案")
         self._save_as_button.clicked.connect(self.saveAsRequested)
         row.addWidget(self._save_as_button)
 
         self._delete_button = QPushButton("删除")
-        self._delete_button.setToolTip("删掉选中的方案。默认方案删不掉")
+        self._delete_button.setToolTip("删掉选中的方案。每个角色至少要留一份")
         self._delete_button.clicked.connect(self.deleteRequested)
         row.addWidget(self._delete_button)
 
@@ -445,10 +462,26 @@ class RoleSection(QWidget):
                 self._preset_box.setCurrentText(current)
         finally:
             self._loading = False
-        self._delete_button.setEnabled(bool(current) and not is_protected(current))
+        # 能不能删只看**还剩几份**，不看叫什么：删到一份不剩时「当前方案」就指向一个
+        # 不存在的文件。名字不再是判据——出厂那个名早就可能被改掉了。
+        self._delete_button.setEnabled(bool(current) and len(items) > 1)
 
     def current_preset_name(self) -> str:
         return self._preset_box.currentText()
+
+    # ---------- 「保存方案」的启用状态 ----------
+    #
+    # 由主窗口驱动：脏没脏要拿内存里的方案与**已落盘的那份**比，而那两份都在主窗口
+    # 手里。本控件不自己算——它连「已保存的样子」都看不到。
+
+    def set_save_preset_enabled(self, enabled: bool) -> None:
+        self._save_preset_button.setEnabled(bool(enabled))
+
+    def save_preset_enabled(self) -> bool:
+        return self._save_preset_button.isEnabled()
+
+    def delete_enabled(self) -> bool:
+        return self._delete_button.isEnabled()
 
     def _build_difficulty_tab(self) -> QWidget:
         page = QWidget()

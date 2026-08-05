@@ -481,6 +481,139 @@ class DailyTaskNavTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_QT, "没装 PySide6")
+class SavePresetButtonTests(unittest.TestCase):
+    """方案那一行的「保存方案」。
+
+    顶上那个「保存设置」其实**一直**在写方案（改了技能顺序点它，方案文件确实被更新）。
+    加这个按钮不是因为存不了，而是因为**看不出它会被存**：方案行上只有「另存为／删除」，
+    没有任何东西提示顶上那个按钮同时管着这份方案。于是「改了打法只能另存为」成了很自然
+    的误解——而误解的代价是方案越存越多，每一份只差一点点。
+
+    它只写这一个角色的方案文件，不碰用户设置：两件事的作用域不同，合在一起会让「我只想
+    存一下打法」变成一次波及全部设置的写入。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.main_window import MainWindow
+
+        _app()
+        self._root = Path(tempfile.mkdtemp())
+        shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", self._root / "用户设置.json")
+        shutil.copytree(_PROJECT_ROOT / "config" / "方案", self._root / "方案")
+        self._window = MainWindow(
+            user_path=self._root / "用户设置.json", preset_root=self._root / "方案"
+        )
+        self._section = self._window.coop_page().role_section("队员")
+
+    def tearDown(self) -> None:
+        self._window.deleteLater()
+        shutil.rmtree(self._root, ignore_errors=True)
+
+    def _preset_on_disk(self) -> dict:
+        name = self._window._preset_names["队员"]
+        return json.loads(
+            (self._root / "方案" / "队员" / f"{name}.json").read_text(encoding="utf-8")
+        )
+
+    def test_没改动时置灰(self):
+        """置灰而不是点了没反应——「这份方案脏没脏」本身就是有用的信息。"""
+        self.assertFalse(self._section.save_preset_enabled())
+
+    def test_改了之后可以点(self):
+        self._window._presets["队员"]["技能优先级"] = list(
+            self._window._presets["队员"]["技能优先级"]
+        )[::-1]
+        self._window._refresh_dirty()
+
+        self.assertTrue(self._section.save_preset_enabled())
+
+    def test_点了就把这份方案写进磁盘(self):
+        reversed_order = list(self._window._presets["队员"]["技能优先级"])[::-1]
+        self._window._presets["队员"]["技能优先级"] = reversed_order
+
+        self._window.save_role_preset("队员")
+
+        self.assertEqual(self._preset_on_disk()["技能优先级"], reversed_order)
+
+    def test_不碰用户设置(self):
+        """作用域就是这一份方案。顺手把用户设置也存了的话，「只想存下打法」会变成
+        一次波及全部设置的写入，而使用者刚在别的页面上改了一半。"""
+        self._window._doc.data["每天最多局数"] = 77
+        self._window._presets["队员"]["技能优先级"] = list(
+            self._window._presets["队员"]["技能优先级"]
+        )[::-1]
+
+        self._window.save_role_preset("队员")
+
+        on_disk = json.loads(
+            (self._root / "用户设置.json").read_text(encoding="utf-8")
+        )
+        self.assertNotEqual(on_disk.get("每天最多局数"), 77)
+
+    def test_存完就不再是未保存状态(self):
+        self._window._presets["队员"]["技能优先级"] = list(
+            self._window._presets["队员"]["技能优先级"]
+        )[::-1]
+
+        self._window.save_role_preset("队员")
+
+        self.assertFalse(self._section.save_preset_enabled())
+
+    def test_默认方案照样存得进去(self):
+        """队长出厂就停在默认方案上，这条路不通的话「改了打法存回去」根本做不到。"""
+        section = self._window.coop_page().role_section("队长")
+        self.assertEqual(self._window._preset_names["队长"], "默认方案")
+        self._window._presets["队长"]["技能优先级"] = list(
+            self._window._presets["队长"]["技能优先级"]
+        )[::-1]
+
+        self.assertTrue(self._window.save_role_preset("队长"))
+        self.assertFalse(section.save_preset_enabled())
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class DeleteLastPresetTests(unittest.TestCase):
+    """删除按钮跟着「还剩几份」置灰，不再跟着名字。"""
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.main_window import MainWindow
+
+        _app()
+        self._root = Path(tempfile.mkdtemp())
+        shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", self._root / "用户设置.json")
+        shutil.copytree(_PROJECT_ROOT / "config" / "方案", self._root / "方案")
+        self._window = MainWindow(
+            user_path=self._root / "用户设置.json", preset_root=self._root / "方案"
+        )
+
+    def tearDown(self) -> None:
+        self._window.deleteLater()
+        shutil.rmtree(self._root, ignore_errors=True)
+
+    def test_只剩一份时删除置灰(self):
+        """队长出厂只有默认方案一份。"""
+        self.assertFalse(
+            self._window.coop_page().role_section("队长").delete_enabled()
+        )
+
+    def test_有多份时默认方案也删得掉(self):
+        """名字不再是判据——队员那边默认方案之外还有别的，它就该是可删的。"""
+        from wechat_helper.config_presets import save_preset
+
+        save_preset(
+            "队长",
+            self._window._presets["队长"],
+            "备用",
+            root=self._root / "方案",
+        )
+        self._window._refresh_preset_boxes()
+
+        self.assertTrue(
+            self._window.coop_page().role_section("队长").delete_enabled()
+        )
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
 class SkillOrderPromoteTests(unittest.TestCase):
     """技能优先级的「置顶」。
 

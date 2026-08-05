@@ -33,10 +33,15 @@ from wechat_helper.config import (
     parse_role_preset,
 )
 
-#: 出厂方案的名字。**不可删除、不可覆盖**，用来重置或当作新方案的起点。
+#: 出厂方案的名字：新装时两个角色都指向它，也是「当前方案」读不出来时的退路。
 #:
-#: 保护它是因为它是唯一一份「一定回得去」的方案。方案的用途本来就包含「改坏了退回
-#: 去」，而一个能被自己覆盖掉的兜底等于没有兜底。想改它就另存一个新名字。
+#: **它没有任何特权**——可以覆盖，也可以删除（只要不是最后一份）。曾经不可覆盖不可
+#: 删除，理由是「改坏之后唯一一定回得去的那份」，但那条挡的是正常操作：出厂时两个
+#: 角色都停在它上面，于是「改了技能顺序想存回去」这件最平常的事直接做不到。
+#:
+#: 兜底改由 `delete_preset` 的「不许删掉最后一份」来守。真正要防的是**一个角色一份
+#: 方案都不剩**，而不是「那份恰好叫默认方案的不能动」——后者既拦不住重要的事（别的
+#: 方案照样能被改坏），又拦住了不该拦的。想留一份干净的出厂配置，另存一个名字即可。
 DEFAULT_PRESET_NAME = "默认方案"
 
 #: Windows 文件名不允许的字符，外加路径分隔符。
@@ -114,9 +119,13 @@ def list_presets(role: str, *, root: str | Path = DEFAULT_PRESET_ROOT) -> tuple[
     return tuple(names)
 
 
-def is_protected(name: str) -> bool:
-    """这份方案能不能删/能不能覆盖。"""
-    return isinstance(name, str) and name.strip() == DEFAULT_PRESET_NAME
+def can_delete(role: str, name: str, *, root: str | Path = DEFAULT_PRESET_ROOT) -> bool:
+    """这份方案能不能删——删完之后这个角色至少还得剩一份。
+
+    界面用它把删除按钮**置灰**，而不是点了再报错：不可删是个静态事实，让人点一下
+    才知道等于把说明藏进了失败路径里。
+    """
+    return len([item for item in list_presets(role, root=root) if item != name]) >= 1
 
 
 def save_preset(
@@ -135,11 +144,6 @@ def save_preset(
     才发作，那时人早已想不起是哪一步存坏的。
     """
     validate_role(role)
-    if is_protected(name):
-        raise ConfigError(
-            f"「{DEFAULT_PRESET_NAME}」不能被覆盖——它是改坏之后唯一一定回得去的那份。"
-            "想保存当前设置请换个名字"
-        )
     target = preset_path(role, name, root=root)
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -174,12 +178,18 @@ def load_preset(
 def delete_preset(
     role: str, name: str, *, root: str | Path = DEFAULT_PRESET_ROOT
 ) -> None:
-    """删掉某个角色的一份方案。默认方案不许删。"""
-    if is_protected(name):
-        raise ConfigError(
-            f"「{DEFAULT_PRESET_NAME}」不能删除——它是改坏之后唯一一定回得去的那份"
-        )
+    """删掉某个角色的一份方案。**最后一份不许删**，名字叫什么都一样。
+
+    守的是「剩几份」而不是「叫什么」：删到一份不剩时，配置里那个「当前方案」名就指向
+    一个不存在的文件，界面只能退化成一份空方案，而空方案连校验都过不了——等于把使用者
+    推进一个自己爬不出来的坑。出厂名（`默认方案`）没有特权，它也可能早被改掉了。
+    """
     path = preset_path(role, name, root=root)
     if not path.is_file():
         raise ConfigError(f"{role} 没有名为「{name}」的方案：{path}")
+    if not can_delete(role, name, root=root):
+        raise ConfigError(
+            f"「{name}」是 {role} 仅剩的一份方案，删不得——每个角色至少要留一份。"
+            "想换掉它，先另存一份新的"
+        )
     path.unlink()

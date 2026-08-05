@@ -52,7 +52,6 @@ from wechat_helper.config_io import (
 )
 from wechat_helper.config_presets import (
     DEFAULT_PRESET_NAME,
-    is_protected,
     list_presets,
 )
 from wechat_helper.config_presets import delete_preset as remove_preset
@@ -161,7 +160,8 @@ class MainWindow(QMainWindow):
 
         读不出来（文件被删、JSON 坏了）时**退回默认方案并记一条 WARNING**，不抛异常：
         界面必须打得开，否则配置坏掉的那一刻恰恰把唯一的修复工具锁在了门后。默认方案
-        受保护、不可删不可覆盖，正是为了让这条退路一定存在。
+        本身也可能被改或被删（它没有特权），所以这里还有第二层退路：连它都读不出来时
+        退成空方案。守住「至少剩一份」的是 `config_presets.delete_preset`。
         """
         coop = self._doc.data.setdefault("合作模式", {})
         for role in ROLE_NAMES:
@@ -222,6 +222,33 @@ class MainWindow(QMainWindow):
         self._refresh_preset_boxes()
         self._refresh_dirty()
         logger.info("%s 切换到方案「%s」（还需点「保存设置」才生效）", role, name)
+        return True
+
+    def save_role_preset(self, role: str) -> bool:
+        """只把某个角色的打法写回它自己的方案文件，**不碰用户设置**。
+
+        与顶上那个「保存设置」的区别只在作用域。顶上那个一直也在写方案，但方案行上
+        不摆一个按钮，没人看得出来——于是「改了打法只能另存为」成了很自然的误解。
+
+        作用域小还有个实际好处：使用者常常是在别的页面改到一半时想先把打法存下来，
+        顺手把用户设置一起写了就成了一次意料之外的落盘。
+        """
+        if self._doc is None or role not in self._presets:
+            return False
+        try:
+            write_preset(
+                role, self._presets[role], self._preset_names[role], root=self._preset_root
+            )
+        except ConfigError as exc:
+            QMessageBox.warning(self, f"{role}的方案存不进去", str(exc))
+            return False
+        except OSError as exc:
+            QMessageBox.warning(self, "写不进磁盘", str(exc))
+            return False
+
+        self._preset_saved[role] = copy.deepcopy(self._presets[role])
+        self._refresh_dirty()
+        logger.info("已保存%s方案「%s」", role, self._preset_names[role])
         return True
 
     def save_preset_as(self, role: str) -> bool:
@@ -490,6 +517,7 @@ class MainWindow(QMainWindow):
         self._coop_page.presetRequested.connect(self.switch_preset)
         self._coop_page.saveAsRequested.connect(self.save_preset_as)
         self._coop_page.deleteRequested.connect(self.delete_preset)
+        self._coop_page.presetSaveRequested.connect(self.save_role_preset)
         layout.addWidget(self._coop_page, stretch=1)
         self._refresh_preset_boxes()
         return page
@@ -523,6 +551,9 @@ class MainWindow(QMainWindow):
 
     def daily_page(self) -> "DailyPage":
         return self._daily_page
+
+    def coop_page(self) -> "CoopPage":
+        return self._coop_page
 
     def dirty_count(self) -> int:
         """未保存的修改处数。供测试与外部查询，内部仍走 `_dirty_count`。"""
@@ -785,6 +816,15 @@ class MainWindow(QMainWindow):
             bar["dirty"].setText(text)
             bar["save"].setEnabled(bool(count))
             bar["undo"].setEnabled(bool(count))
+
+        # 每个角色的「保存方案」跟着**自己那份**脏不脏，与总计数无关：只改了基本页
+        # 的时候两个「保存方案」都该是灰的，否则点下去写回一份没变过的内容，看起来
+        # 像是做了什么、其实什么也没做。
+        page = getattr(self, "_coop_page", None)
+        if page is not None:
+            dirty = set(self._dirty_roles())
+            for role in ROLE_NAMES:
+                page.role_section(role).set_save_preset_enabled(role in dirty)
 
     def _dirty_count(self) -> int:
         """未保存的修改处数，**含两个角色的方案**。"""
