@@ -106,6 +106,18 @@ _SLOT_EDGES = ((0.00, 1.00, 0.00, 1.00),)
 #: 上半部子区域（格内比例）：英雄所在位置。
 _BODY_Y0, _BODY_Y1 = 0.05, 0.70
 
+#: 整格平均饱和度到这个数就判「还没解锁」（0~255，HSV 的 S 通道）。
+#:
+#: 合作模式里未解锁的格子**什么都不画**，露出背后的水面与蓝色机关塔；个人模式则
+#: 盖一块深色板。两者都比棋盘本身鲜艳得多，而**台座是灰的**——这就是分界线。
+#:
+#: 72 个有标注的格子实测：已解锁的（空的或站着人）30.5~79.0，未解锁的 96.6~110.9，
+#: 中间空着 17.6 且完全不重叠，取中点附近的 88。
+#:
+#: 为什么非要多这一步：下一步的「纹理够高就是有英雄」对布景无能为力——蓝色机关塔
+#: 纹理 0.143~0.145，真英雄 0.129~0.168，**区间重叠，不是调阈值能解决的**。
+DEFAULT_SCENERY_SATURATION = 88.0
+
 #: 空台座模板的取材截图与格位（该格在此截图中确定为空）。
 DEFAULT_TEMPLATE_IMAGE = Path(__file__).resolve().parent.parent / "状态" / "召唤前_未召唤英雄.png"
 _TEMPLATE_SLOT_INDEX = 6  # 第 4 行中列，在参考截图中确定为空台座
@@ -198,10 +210,12 @@ class BoardDetector:
         edge_templates: tuple[np.ndarray, ...],
         unlock_threshold: float = DEFAULT_UNLOCK_THRESHOLD,
         occupied_threshold: float = DEFAULT_OCCUPIED_THRESHOLD,
+        scenery_saturation: float = DEFAULT_SCENERY_SATURATION,
     ) -> None:
         self._edge_templates = edge_templates
         self._unlock_threshold = unlock_threshold
         self._occupied_threshold = occupied_threshold
+        self._scenery_saturation = scenery_saturation
 
     @classmethod
     def build(
@@ -238,22 +252,37 @@ class BoardDetector:
     def detect(self, frame: Image.Image, *, mirrored: bool = False) -> BoardSnapshot:
         """判定 12 个候选格位的状态。`mirrored=True` 读右侧（队员自己的棋盘）。
 
-        **右侧的格 0 与格 1 目前判不准**，见
-        `tests/test_board_detector.py::MirroredBoardTests`：格 0 在镜像位置上
-        正好压着蓝色机关塔，纹理 0.143~0.145，而真正站人的格子是 0.129~0.168，
-        **区间重叠**；格 1 的台座分 0.269~0.305，真空格是 0.282~0.762，同样重叠。
-        两者都不是调阈值能解决的。手上三张队员战斗截图里这两格全都锁着，右侧
-        它们解锁之后长什么样，目前一个样本都没有——因此调用方在拿到镜像读数时
-        **不能把「已解锁格数」当准数用**（尤其不能据此判棋盘僵局）。
+        右侧的格 0 与格 1 曾经长期判不准：格 0 在镜像位置上压着蓝色机关塔，纹理
+        0.143~0.145 与真英雄的 0.129~0.168 **区间重叠**，当时的结论是「不是调阈值
+        能解决的」。实机后果是 `hero_count` 每帧偏大 1——配了「场上英雄数下限 5」
+        却只召唤到 4 个就转去强化。
+
+        现在靠**饱和度**分开了（见 `DEFAULT_SCENERY_SATURATION`）：未解锁的格子
+        露出的是水面与机关塔，鲜艳；台座是灰的。五张队员实机截图 60 格全对，
+        格 0、格 1 也在内。
         """
-        gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        rgb = np.array(frame.convert("RGB"))
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        saturation = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[:, :, 1]
         states = tuple(
-            self._classify(gray, self.slot_region(index, mirrored=mirrored))
+            self._classify(gray, saturation, self.slot_region(index, mirrored=mirrored))
             for index in range(len(CANDIDATE_SLOTS))
         )
         return BoardSnapshot(slots=states)
 
-    def _classify(self, gray, region: Region) -> SlotState:
+    def _classify(self, gray, saturation, region: Region) -> SlotState:
+        # **先看饱和度**：合作模式里还没解锁的格子什么都不画，直接露出背后的水面
+        # 与蓝色机关塔，而分类器下一步的「纹理够高就是有英雄」分不开它们——塔楼
+        # 纹理 0.143~0.145，真英雄 0.129~0.168，区间重叠，调阈值无解（模块说明里
+        # 早有这句）。实机后果是 hero_count 每帧偏大 1：配了「下限 5」却只召唤到
+        # 4 个就转去强化。
+        #
+        # 饱和度能分开是因为**台座是灰的**：72 个有标注的格子上，已解锁的（空的
+        # 或站着人）最高 79.0，未解锁的最低 96.6，中间空着 17.6，没有重叠。
+        sat = float(_sub_patch(saturation, region, 0.0, 1.0, 0.0, 1.0, None).mean())
+        if sat >= self._scenery_saturation:
+            return SlotState.LOCKED
+
         body = _sub_patch(gray, region, 0.0, 1.0, _BODY_Y0, _BODY_Y1, None)
         texture = float((body.astype(np.float32) / 255.0).std())
         if texture >= self._occupied_threshold:

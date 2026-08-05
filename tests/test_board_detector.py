@@ -308,8 +308,6 @@ class MirroredBoardTests(unittest.TestCase):
         ),
     }
 
-    #: 右侧目前判不准的格位，见 `test_the_two_known_bad_cells_are_still_bad`。
-    _UNCALIBRATED = (0, 1)
 
     @staticmethod
     def _frame(name):
@@ -331,7 +329,14 @@ class MirroredBoardTests(unittest.TestCase):
                 self.assertEqual((right.y, right.width, right.height),
                                  (left.y, left.width, left.height))
 
-    def test_reads_the_member_board_apart_from_the_uncalibrated_cells(self):
+    def test_reads_every_cell_of_the_member_board(self):
+        """五张实机截图 60 格全对，**格 0、格 1 也在内**。
+
+        这两格曾经长期判不准（见 `MirroredSceneryIsNotAHeroTests`）：格 0 在镜像
+        位置上压着蓝色机关塔，纹理与真英雄的区间重叠，当时的结论是「不是调阈值
+        能解决的」，于是它们被排除在断言之外。加了饱和度这一步之后不必再排除——
+        **不排除本身就是这条修复的验收标准**。
+        """
         detector = BoardDetector.build()
 
         for name in self._TRUTH:
@@ -340,36 +345,8 @@ class MirroredBoardTests(unittest.TestCase):
                 want = self._expected(name)
 
                 for index in range(12):
-                    if index in self._UNCALIBRATED:
-                        continue
                     with self.subTest(格位=index):
                         self.assertIs(got[index], want[index])
-
-    def test_the_two_known_bad_cells_are_still_bad(self):
-        """把已知的坑钉住，免得哪天"顺手修好了"却没人发现可以放开限制。
-
-        五张实机截图 60 格上，判错的只有这两格，而且**只在它们锁着的时候**：
-
-        - 格 0 在镜像位置上正好压着蓝色机关塔，纹理 0.143~0.145，而真正站人的
-          格子是 0.129~0.201——**区间重叠**，没有哪个阈值分得开；
-        - 格 1 锁着时台座分 0.269~0.305，而真空格最低 0.282，同样重叠。
-
-        `队员战斗图2/3` 补上了格 0、1、2 解锁之后的样子，两张全对（12/12），
-        说明**解锁之后判得准**，判不准的是"锁着"这一档。
-        """
-        detector = BoardDetector.build()
-        wrong = set()
-
-        for name in self._TRUTH:
-            got = detector.detect(self._frame(name), mirrored=True).slots
-            want = self._expected(name)
-            wrong |= {i for i in range(12) if got[i] is not want[i]}
-
-        self.assertEqual(
-            wrong,
-            set(self._UNCALIBRATED),
-            msg="右侧判错的格位变了——要么修好了可以缩小 _UNCALIBRATED，要么退化了",
-        )
 
     def test_the_only_mistake_is_calling_a_locked_cell_unlocked(self):
         """错的方向只有一个，而这个方向恰好是安全的那个。
@@ -405,3 +382,68 @@ class MirroredBoardTests(unittest.TestCase):
             list(detector.detect(frame).slots),
             list(detector.detect(frame, mirrored=True).slots),
         )
+
+
+class MirroredSceneryIsNotAHeroTests(unittest.TestCase):
+    """队员那半边：**还没解锁的格子直接露出布景，不能算成有英雄**。
+
+    合作模式与个人模式在这里不一样：个人模式的未解锁格盖着一块深色板，而合作
+    模式里那些格子干脆什么都不画，露出背后的水面与蓝色机关塔。分类器的第一步是
+    「纹理够高就是有英雄」，而塔楼的纹理 0.143~0.145 恰好落在真英雄的
+    0.129~0.168 里面——**调阈值分不开**，模块说明里早就写着这句。
+
+    实机后果是 `hero_count` 每帧偏大 1：使用者配了「场上英雄数下限 5」，实际
+    只召唤到 **4 个**就转去强化了（日志印的是「场上 5/9 格」）。合成那边同样受
+    影响——多出来的这一个会让「坐满」提前成立。
+
+    分开它们的是**饱和度**：台座是灰的、英雄顶多把整格拉到 79，而水面与塔楼是
+    96 以上。72 个有标注的格子上两组完全不重叠，中间留着 17.6 的空当。
+    """
+
+    #: (截图, 未解锁格, 空格, 是否镜像)。其余格位即「有英雄」。
+    TRUTH = {
+        "用户游戏截图/测试/剑仙技能相关图/剑仙/队员-剑仙1234星都有.png": (
+            frozenset({0, 1}),
+            frozenset({6, 8}),
+        ),
+        "用户游戏截图/测试/剑仙技能相关图/剑仙/队员-剑仙124星.png": (
+            frozenset({0, 1}),
+            frozenset({6, 8}),
+        ),
+    }
+
+    def test_露出布景的格子判成未解锁(self):
+        detector = _detector()
+        for path, (locked, empty) in self.TRUTH.items():
+            snapshot = detector.detect(Image.open(path), mirrored=True)
+            for index, state in enumerate(snapshot.slots):
+                expected = (
+                    SlotState.LOCKED if index in locked
+                    else SlotState.EMPTY if index in empty
+                    else SlotState.OCCUPIED
+                )
+                with self.subTest(path=path[-16:], slot=index):
+                    self.assertIs(state, expected)
+
+    def test_英雄数不再多算(self):
+        """这一条才是使用者看得见的那个数：8 个英雄就该数出 8 个。"""
+        detector = _detector()
+        for path in self.TRUTH:
+            with self.subTest(path[-16:]):
+                snapshot = detector.detect(Image.open(path), mirrored=True)
+
+                self.assertEqual(snapshot.occupied_count, 8)
+
+    def test_顶格解锁但空着时不算英雄也不算未解锁(self):
+        """使用者专门补的那张：右侧最顶上那格**已经解锁、但没站人**。
+
+        这一格是这条判据的关键反例——它同样没有英雄，却必须判成「空」而不是
+        「未解锁」，否则「已解锁格数」会被低报，而低报正是僵局强制合成的触发条件。
+        """
+        path = "用户游戏截图/测试/剑仙技能相关图/ScreenShot_2026-08-05_203358_290.png"
+
+        snapshot = _detector().detect(Image.open(path), mirrored=True)
+
+        self.assertIs(snapshot.slots[0], SlotState.EMPTY)
+        self.assertEqual(snapshot.occupied_count, 11)
+        self.assertEqual(snapshot.unlocked_count, 12)
