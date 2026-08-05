@@ -409,5 +409,75 @@ class MirroredStarTests(unittest.TestCase):
         self.assertNotEqual(stars(True), stars(False))
 
 
+class ScaleNormalisationTests(unittest.TestCase):
+    """**尺度归一化归模块自己管**，不能靠调用方先缩放好。
+
+    对齐锚点是从一张 598x1116 的截图上按**像素**裁下来的，模板同样按各自取材图
+    的原生像素裁。于是一张 561x1040 的截图进来时，画面上同一块台座比锚点小 6%，
+    匹配分从 1.000 掉到 0.947、可信格从 8/12 掉到 5/12（4 星那张只剩 2 格，
+    低于 `MIN_ANCHOR_SLOTS`，**整盘偏移直接估不出来**）。裁出来的模板整块错位，
+    自比只有 0.55 且把 3 星判成 2 星。
+
+    这个坑一直没暴露，是因为此前每一张取材图都是 598~600 宽（差 0.3%，看不出来），
+    而 `runner` 早就把每一帧都缩放到参考尺度了。美人鱼那两张 561 的截图是第一个
+    真正不同尺度的取材来源。**与难度层字模是同一个 bug**：模板在一种尺度下裁、
+    运行时在另一种尺度下比。
+
+    归一化必须落在模块里而不是调用方：`build()` 读取材图时也要走这一步，而
+    取材是模块自己发起的，调用方根本插不上手。
+    """
+
+    _SMALL = "用户游戏截图/测试/美人鱼3星在3号位.png"
+    #: 这一张在原生尺度下只剩 2 个可信格，**低于 `MIN_ANCHOR_SLOTS`**——
+    #: 退化不是「分数低一点」，是整帧作废。
+    _SMALL_WORST = "用户游戏截图/组队当队员/右侧队员1号位是4星美人鱼.png"
+    #: 同一局另一时刻的整窗截图，不是任何模板的取材来源，用作独立验证。
+    _HELD_OUT = "用户游戏截图/组队当队员/右侧队员1号位是4星美人鱼-2.png"
+    _TITLE_BAR = 40
+
+    def test_offset_is_estimated_on_a_smaller_screenshot(self):
+        with Image.open(self._SMALL_WORST) as source:
+            frame = source.convert("RGB")
+        self.assertNotEqual(frame.size, (598, 1116), msg="这张图必须是别的尺度")
+
+        from wechat_helper.star_detector import _to_gray
+
+        detector = StarDetector.build()
+        self.assertIsNotNone(
+            detector.estimate_offset(_to_gray(frame), mirrored=True),
+            msg="换个尺度就估不出整盘偏移，说明模块没做归一化",
+        )
+
+    def test_recognises_a_star_on_a_smaller_screenshot(self):
+        """最右列从上往下第三格是 3 星美人鱼（右侧棋盘，使用者标注）。
+
+        这一格**正是取材格**，所以认出来本身不稀奇——它证的是另一件事：修复前
+        连自己的取材图都认不出（整盘偏移估歪，自比只有 0.55 且判成 2 星）。
+        非取材的独立验证在下一条。
+        """
+        with Image.open(self._SMALL) as source:
+            frame = source.convert("RGB")
+
+        got = StarDetector.build().detect(frame, 3, "美人鱼", mirrored=True)
+
+        self.assertIsNotNone(got, msg="认不出 3 星美人鱼")
+        self.assertEqual(got.star, 3)
+
+    def test_recognises_a_star_on_a_held_out_frame(self):
+        """同一局**另一时刻**的截图，不是任何模板的取材来源。
+
+        这张是**整窗截图**（多出顶上 40 像素的 Windows 标题栏），所以要先裁成
+        客户区再喂进去——运行时截的就是客户区，标题栏本来不存在。裁完 561x1040，
+        与参考尺度仍差 6%，归一化照样得管用。
+        """
+        with Image.open(self._HELD_OUT) as source:
+            frame = source.convert("RGB").crop((0, self._TITLE_BAR, 561, 1080))
+
+        got = StarDetector.build().detect(frame, 1, "美人鱼", mirrored=True)
+
+        self.assertIsNotNone(got, msg="非取材帧上认不出 4 星美人鱼")
+        self.assertEqual(got.star, 4)
+
+
 if __name__ == "__main__":
     unittest.main()

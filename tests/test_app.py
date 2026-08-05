@@ -38,11 +38,11 @@ class PreflightTests(unittest.TestCase):
         from wechat_helper.game_catalog import heroes
 
         self.assertEqual(report["star_class_total"], len(heroes()) * 4)
-        # 覆盖数**不跟着英雄数走**：新英雄进来时星级模板未必同时有。美人鱼就是
-        # 这样——英雄与技能都进库了，但它的星级模板实测会把 3 星读成 2 星，
-        # 宁可撤掉、让那些格子退回「星级读不出」这个安全状态（计数算它、配对
-        # 不算它），也不能拿错的星级去做合成决策。守住原有四个英雄的 16 类即可。
-        self.assertGreaterEqual(report["star_class_covered"], 16)
+        # 覆盖数**不跟着英雄数走**：新英雄进来时星级模板未必同时有，缺了就是
+        # 「星级读不出」这个安全状态（计数算它、配对不算它），不是错误。
+        # 但**已经有的不许退**——曾经因为取材裁错格位而整个撤掉美人鱼星级，
+        # 撤掉之后这条断言若跟着放宽，下次再退化就没人拦得住了。
+        self.assertGreaterEqual(report["star_class_covered"], len(heroes()) * 4)
 
     def test_preflight_surfaces_the_settings_that_decide_safety(self):
         """dry_run 与客户区尺寸是这次实机验证的全部重点，必须打出来。"""

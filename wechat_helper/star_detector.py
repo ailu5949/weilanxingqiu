@@ -85,6 +85,7 @@ from wechat_helper.board_detector import (
     slot_region_for,
     _sub_patch,
 )
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 
 #: 对齐锚点在格内的取材范围：**下沿托板**那一窄条。
 #:
@@ -178,6 +179,25 @@ class StarTemplate:
 
 
 def _to_gray(frame: Image.Image) -> np.ndarray:
+    """转灰度，**先把画面归一化到参考尺度**。
+
+    本模块从头到尾按**像素**办事：对齐锚点是从一张 598x1116 的截图上裁的，
+    模板也是按各自取材图的原生像素裁的。于是尺度一变，画面上同一块台座就与
+    锚点不同框——实测 561x1040 的截图锚点分从 1.000 掉到 0.947、可信格从
+    8/12 掉到 5/12，最差的一张只剩 2 格，低于 `MIN_ANCHOR_SLOTS`，**整盘偏移
+    直接估不出来**。在这种错位下裁出来的模板自比只有 0.55，还会把 3 星判成 2 星。
+
+    这一条一直没暴露，是因为此前每张取材图都是 598~600 宽（差 0.3%），而
+    `runner` 早就把每一帧都缩放到参考尺度了。美人鱼那两张 561 的截图是第一个
+    真正不同尺度的取材来源。**与难度层字模是同一个 bug**：模板在一种尺度下裁、
+    运行时在另一种尺度下比。
+
+    归一化放在这里而不是交给调用方，是因为 `build()` 读取材图时也必须走这一步，
+    而取材是模块自己发起的——调用方插不上手。窗口宽高比由游戏固定，等比缩放
+    不会引入形变。
+    """
+    if frame.size != REFERENCE_CLIENT_SIZE:
+        frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
     return cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
 
 
