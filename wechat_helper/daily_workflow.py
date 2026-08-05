@@ -91,6 +91,14 @@ MAX_MINE_ACTIONS = 12
 #: 每买一个要「点卡片 + 点购买」两下，4 个是 8 下，加上进出各一下。
 MAX_SHOP_ACTIONS = 14
 
+#: **永久性**的拒绝：重试一万次也过不了，与门控拒绝不是一回事。
+#:
+#: 门控拒绝（窗口失焦、冷却未到）下一帧就可能过，所以不该吃点击预算。而
+#: `rejected_unregistered_action` 是装配层漏登记，页面、时机、焦点都无关。它俩
+#: 原先走同一条路，实机后果是一进矿区就每帧产生意图、每帧被拒，一屏警告刷到人
+#: 按下暂停为止——`MAX_MINE_ACTIONS` 那道「点了没反应就收手」的闸完全没起作用。
+_PERMANENT_REJECTIONS = frozenset({ActionOutcome.REJECTED_UNREGISTERED_ACTION})
+
 #: 兑换支线的动作。它们走**自己的**点击预算，见 `notify_result`。
 _SHOP_ACTIONS = frozenset(
     {
@@ -413,7 +421,22 @@ class DailyTaskEngine:
         这是 `c5a9ccc` 那次修复留下的规矩：意图产生就置位等于假定动作必然成功，
         而门控拒绝（窗口失焦、冷却未到）时那次点击根本没发出去。这里若照意图计数，
         窗口失焦几秒就能把 `MAX_MINE_ACTIONS` 耗光，然后什么都没做就走人。
+
+        **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if outcome in _PERMANENT_REJECTIONS:
+            logger.warning(
+                "动作「%s」没有登记坐标，这一下永远发不出去——计进预算，"
+                "到上限就收工（该补 `runner.build` 那份可点击动作清单）",
+                intent.action,
+            )
+            # **只吃预算，不做任何副作用。** 那一下根本没发出去，把它记成
+            # 「买到了」「雇上了」比一直重试还糟。
+            if intent.action in _SHOP_ACTIONS:
+                self._shop_actions += 1
+            else:
+                self._actions_taken += 1
+            return
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
             return
         if intent.action in _SHOP_ACTIONS:

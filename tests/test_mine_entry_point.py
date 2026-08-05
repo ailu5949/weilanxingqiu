@@ -13,6 +13,9 @@
 
 **这条测试证明不了游戏会接受这一下**——它只证明这一下落在建筑上而不是牌子上。
 真正的验收在实机。
+
+同一条路数也用来守矿区那颗「商店」（`MineShopEntryPointTests`）：它的坐标一开始
+干脆没配，实机上一进矿区就每帧 `rejected_unregistered_action` 刷屏。
 """
 from __future__ import annotations
 
@@ -107,6 +110,70 @@ class MineEntryPointTests(unittest.TestCase):
                 _x, y = _center(self.region, frame.width, frame.height)
 
                 self.assertGreater(y, bottom, f"{name}：点又落回牌子上了")
+
+
+class MineShopEntryPointTests(unittest.TestCase):
+    """矿区右上角那颗「商店」：点得落在按钮上，而且是在**别的日子拍的**矿区页上。
+
+    这颗按钮的坐标此前根本没配（`runner.build` 那份手工清单里也没登记），实机上
+    一进矿区就每帧被拒，一屏 `rejected_unregistered_action`，收矿雇佣一样都做不成。
+
+    留出集是 7 月 29 日那批矿区截图：与取材图不是同一天、矿位状态也不同，其中两张
+    整个页面还低了 8 像素（弹框回弹那类抖动）。点必须在**每一张**上都落在按钮里，
+    这样才说明它经得起抖动，而不是刚好卡在取材那一张的中心。
+    """
+
+    #: 取材图：使用者 2026-08-06 01:17 的实拍，561×1040（实机尺度，要缩放）。
+    _TEMPLATE_SHOT = _ROOT / "用户游戏截图" / "矿鼠之家" / "矿区_商店入口取材.png"
+    #: 留出集，全是 598×1116 的矿区页。后两张整页低了 8 像素。
+    _HELD_OUT_SHOTS = (
+        "有没有收的矿，需要一键收矿.png",
+        "有闲置没有开采的矿，需要一键雇佣.png",
+        "一键雇佣，有彩虹探测仪.png",
+        "有空闲坑位没有采矿的页面，下面一键雇佣可快速采集.png",
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from wechat_helper.daily_workflow import ACTION_OPEN_MINE_SHOP
+
+        cls.region = _region(ACTION_OPEN_MINE_SHOP)
+        left, top, right, bottom = cls.region.to_pixels(*REFERENCE_CLIENT_SIZE)
+        cls.matcher = TemplateMatcher()
+        cls.matcher.register(
+            "矿区商店按钮", _load(cls._TEMPLATE_SHOT).crop((left, top, right, bottom))
+        )
+
+    def test_点落在商店按钮上_四张留出图都是(self):
+        for name in self._HELD_OUT_SHOTS:
+            with self.subTest(name):
+                frame = _load(_ROOT / "用户游戏截图" / "矿鼠之家" / name)
+                detection = self.matcher.match_tolerant(
+                    frame, "矿区商店按钮", self.region, threshold=0.0, padding=0.05
+                )
+                self.assertIsNotNone(detection, "这张图上找不到商店按钮")
+                self.assertGreaterEqual(detection.score, 0.90)
+
+                x, y = _center(self.region, frame.width, frame.height)
+                left, top, right, bottom = detection.box
+
+                self.assertTrue(
+                    left <= x <= right and top <= y <= bottom,
+                    f"点 {(x, y)} 落在按钮框 {detection.box} 外面",
+                )
+
+    def test_主城上没有这颗按钮(self):
+        """反方向的一道：分数得低到不可能被当成命中。
+
+        这颗按钮只在矿区页出现，主城同一块地方是雪山布景。分不开的话，"这张图上
+        找不到"就永远断言不出来了。
+        """
+        frame = _load(_HELD_OUT_SHOT)
+        detection = self.matcher.match_tolerant(
+            frame, "矿区商店按钮", self.region, threshold=0.0, padding=0.05
+        )
+
+        self.assertLess(detection.score if detection else 0.0, 0.5)
 
 
 if __name__ == "__main__":

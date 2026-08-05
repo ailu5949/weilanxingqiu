@@ -32,6 +32,7 @@ from wechat_helper.daily_workflow import (
     ACTION_OPEN_HIRE,
     MAX_ENTER_ATTEMPTS,
     MAX_MINE_ACTIONS,
+    MAX_SHOP_ACTIONS,
     DailyTaskEngine,
 )
 from wechat_helper.policy.mine_policy import MineAction, MineBadge, MineSnapshot
@@ -288,6 +289,34 @@ class GuardRailTests(unittest.TestCase):
 
         self.assertEqual(intent.action, ACTION_BACK_ARROW)
         self.assertTrue(engine.finished)
+
+    def test_没登记坐标的动作要计入上限_否则会一直重试(self):
+        """**永久性的拒绝与门控拒绝不是一回事，不能一起放行。**
+
+        门控拒绝（窗口失焦、冷却未到）下一帧就可能过，所以不计数；而
+        `rejected_unregistered_action` 是装配层漏了登记，重试一万次也过不了。
+        它却和门控拒绝走了同一条路，于是实机上一进矿区就每帧产生意图、每帧被拒，
+        一屏警告刷到人按下暂停为止——`MAX_MINE_ACTIONS` 这道「点了没反应就收手」
+        的闸完全没起作用，而这正是它存在的理由。
+
+        实机重现的就是这一幕：`矿区商店入口` 漏了登记，而它排在收矿前面
+        （先买后雇），于是矿区那一屏永远走不到收矿这一步。
+        """
+        engine = _engine(auto_buy_compass=True, daily_buy_quantity=4)
+
+        asked = 0
+        for _ in range(MAX_SHOP_ACTIONS * 3):
+            intent = engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT))
+            if intent.action != ACTION_OPEN_MINE_SHOP:
+                break
+            engine.notify_result(intent, ActionOutcome.REJECTED_UNREGISTERED_ACTION)
+            asked += 1
+        else:
+            self.fail("商店入口一直重试，永远收不了手")
+
+        self.assertLessEqual(asked, MAX_SHOP_ACTIONS)
+        # 收手之后要**接着干活**，不是整轮作废：漏登记的只有商店那一颗。
+        self.assertEqual(intent.action, ACTION_COLLECT_ORE)
 
     def test_被门控拒绝的点击不计入上限(self):
         """与 `c5a9ccc` 那条同一原则：状态变更跟随**执行结果**，不跟随意图产生。

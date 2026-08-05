@@ -202,10 +202,23 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
     动作清单**。四个新动作（聊天入口、招募页签、选择难度控件、难度弹框外空白处）
     一个都没加进去。
 
-    所以这里不再逐个列举，而是**把清单反过来查**：从 `team_workflow` 里所有
-    `ACTION_*` 常量出发，凡是走固定坐标的，都必须能在点击点表里找到。将来再加
-    动作，忘了登记就会在这里红，而不是在实机上刷一屏警告。
+    所以这里不再逐个列举，而是**把清单反过来查**：从各条流水线里所有 `ACTION_*`
+    常量出发，凡是走固定坐标的，都必须能在点击点表里找到。将来再加动作，忘了登记
+    就会在这里红，而不是在实机上刷一屏警告。
+
+    **它只扫 `team_workflow` 一个模块的那段时间里，这条闸对日常任务与邀请两条
+    流水线是形同虚设的。** 代价当场兑现：矿区那颗「矿区商店入口」漏登记，实机上
+    一进矿区就每帧被拒，一屏 `rejected_unregistered_action`，收矿雇佣一样都做不成
+    ——而这正是它写出来要防的那个失效模式，一字不差。所以模块清单本身也要断言
+    （`test_三条流水线都在扫描范围里`）：漏掉一条模块的表现，与漏掉一个动作一模一样。
     """
+
+    #: 扫哪几个模块。三条流水线各一个，缺一条这条闸就对那条形同虚设。
+    _WORKFLOW_MODULES = (
+        "wechat_helper.team_workflow",
+        "wechat_helper.daily_workflow",
+        "wechat_helper.invite_workflow",
+    )
 
     #: 坐标由意图自带、不查表的动作，不参与本条校验。
     _CARRIES_ITS_OWN_POINT = frozenset(
@@ -216,25 +229,53 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "难度列表拖动",  # 拖动手势，起止点由视觉层量出
             "准备按钮",  # 彩虹层的队员等待页，落点由 MemberWaitingDetector 现场量
             "坐骑技能",  # 战斗页右侧那个图标，落点由 MountSkillDetector 现场量
+            "一键收矿",  # 矿区底部那颗按钮，落点由 MineDetector 现场量
+            "一键雇佣",  # 同上，与「一键收矿」轮流显示在同一位置
+            "黄金罗盘卡片",  # 兑换商店里那张卡，落点由 MineShopDetector 现场量
+            "确认购买罗盘",  # 道具购买弹框里那颗按钮，同上
+            "商店弹框关闭",  # 两页共用一个动作名，红叉坐标由意图自带
+            "邀请挂件",  # 浮层，盖在任意页面上，落点由 InviteDetector 现场量
+            "接受邀请",  # 弹框里每条一个，落点随列表变化
+            "战斗邀请弹框关闭",  # 同上，红叉由 InviteDetector 量出
         }
     )
 
-    @staticmethod
-    def _declared_actions() -> dict[str, str]:
-        """`team_workflow` 里所有 `ACTION_*` 常量 → 动作名。"""
-        import wechat_helper.team_workflow as workflow
+    @classmethod
+    def _declared_actions(cls) -> dict[str, str]:
+        """三条流水线里所有 `ACTION_*` 常量 → 动作名。"""
+        import importlib
 
         actions: dict[str, str] = {}
-        for name in dir(workflow):
-            if not name.startswith("ACTION_"):
-                continue
-            value = getattr(workflow, name)
-            if isinstance(value, str):
-                actions[name] = value
-            elif isinstance(value, tuple):  # 三张强化卡片
-                for index, item in enumerate(value):
-                    actions[f"{name}[{index}]"] = item
+        for module_name in cls._WORKFLOW_MODULES:
+            workflow = importlib.import_module(module_name)
+            for name in dir(workflow):
+                if not name.startswith("ACTION_"):
+                    continue
+                value = getattr(workflow, name)
+                if isinstance(value, str):
+                    actions[f"{module_name}.{name}"] = value
+                elif isinstance(value, tuple):  # 三张强化卡片
+                    for index, item in enumerate(value):
+                        actions[f"{module_name}.{name}[{index}]"] = item
         return actions
+
+    def test_三条流水线都在扫描范围里(self):
+        """漏掉一条模块，与漏掉一个动作的后果完全一样，所以模块清单也要守着。
+
+        判据不是「名单长这样」而是「凡是会产生动作意图的模块都在名单里」——
+        照名单比名单等于把同一个错误抄两遍。
+        """
+        import pkgutil
+
+        import wechat_helper
+
+        producing = {
+            f"wechat_helper.{info.name}"
+            for info in pkgutil.iter_modules(wechat_helper.__path__)
+            if info.name.endswith("_workflow")
+        }
+
+        self.assertEqual(producing, set(self._WORKFLOW_MODULES))
 
     def test_every_fixed_point_action_has_a_click_point(self):
         from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS

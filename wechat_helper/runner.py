@@ -338,6 +338,7 @@ class AutomationRunner:
             ACTION_BACK_ARROW,
             ACTION_CONFIRM_HIRE,
             ACTION_ENTER_MINE,
+            ACTION_OPEN_MINE_SHOP,
         )
         from wechat_helper.mine_detector import (
             MainCityBadgeDetector,
@@ -381,9 +382,11 @@ class AutomationRunner:
             ACTION_SWITCH_TO_RECRUIT_TAB,
             ACTION_OPEN_DIFFICULTY_PICKER,
             ACTION_CLOSE_DIFFICULTY_PICKER,
-            # 日常任务·矿鼠之家。「一键收矿」「一键雇佣」**不在这里**——它们的
-            # 坐标由视觉层现场给（`CLICK_AT`），与招募频道那个「加入」同一条路。
+            # 日常任务·矿鼠之家。「一键收矿」「一键雇佣」以及兑换商店里那三下
+            # **不在这里**——它们的坐标由视觉层现场给（`CLICK_AT`），与招募频道
+            # 那个「加入」同一条路。只有这四个是固定坐标。
             ACTION_ENTER_MINE,
+            ACTION_OPEN_MINE_SHOP,
             ACTION_CONFIRM_HIRE,
             ACTION_BACK_ARROW,
         )
