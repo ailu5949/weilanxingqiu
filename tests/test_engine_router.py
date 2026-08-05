@@ -354,11 +354,18 @@ class DetourLifecycleTests(unittest.TestCase):
         self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
 
     def test_没气泡那一趟也算数(self):
-        """白跑一趟同样要重新计时，否则每一帧都会再想去看一眼。"""
+        """白跑一趟同样要重新计时，否则每一帧都会再想去看一眼。
+
+        **要连着几帧都没看见气泡才算白跑**（`MISSING_BADGE_FRAMES`）：刚落到主城
+        的那一帧页面还在过渡，气泡往往还没画出来，拿一帧下结论会把整轮日常白跳过。
+        """
+        from wechat_helper.daily_workflow import MISSING_BADGE_FRAMES
+
         router, clock = _router()
         clock.now = 31 * 60
         router.step("TEAM_LOBBY_EMPTY", 0.95)
-        router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+        for _ in range(MISSING_BADGE_FRAMES):
+            router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
 
         self.assertFalse(router.detouring)
         self.assertEqual(

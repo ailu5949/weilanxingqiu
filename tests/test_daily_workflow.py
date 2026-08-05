@@ -27,6 +27,7 @@ from wechat_helper.daily_workflow import (
     ACTION_COLLECT_ORE,
     ACTION_CONFIRM_HIRE,
     ACTION_ENTER_MINE,
+    MISSING_BADGE_FRAMES,
     ACTION_BACK_ARROW,
     ACTION_OPEN_HIRE,
     MAX_MINE_ACTIONS,
@@ -80,16 +81,50 @@ class MainCityBranchTests(unittest.TestCase):
 
         self.assertEqual(intent.action, ACTION_ENTER_MINE)
 
-    def test_没有气泡就直接算这一轮做完(self):
-        """不进去也是一种「做完了」——省掉一次没意义的进出。"""
+    def test_没有气泡要连着几帧才算数(self):
+        """**一帧看不见气泡不能算数。**
+
+        刚点完返回箭头落到主城的那一帧，页面还在过渡，气泡往往还没画出来。拿这一帧
+        下结论，这一轮就当场结束——而且此前它是**一声不响**结束的，日志上只留下
+        「这一趟做完了」。使用者的原话：「显示做了一遍，实际根本就没做，因为我现在
+        矿鼠的状态就是有矿已经采完了但是没有收」。
+
+        代价不对称：多等两帧不过两秒，而少等一帧就是整轮日常白跳过、下一次要等满
+        一个检查间隔（默认 30 分钟）。
+        """
         engine = _engine()
 
-        intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+        for _ in range(MISSING_BADGE_FRAMES - 1):
+            self.assertIsNone(engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE))
+            self.assertFalse(engine.finished, "还没连够帧数就收工了")
 
-        self.assertIsNone(intent)
+        engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+
         self.assertTrue(engine.finished)
 
+    def test_中途看见气泡就照常进去(self):
+        """过渡帧看不见、下一帧看见了——必须进去，而不是接着数。"""
+        engine = _engine()
+        engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+
+        intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)
+
+        self.assertEqual(intent.action, ACTION_ENTER_MINE)
+        self.assertFalse(engine.finished)
+
+    def test_没气泡收工时要说一句(self):
+        """不说的话，「没矿可收」和「气泡没认出来」在日志上一模一样，而这两种
+        情况要采取的行动完全相反。"""
+        engine = _engine()
+
+        with self.assertLogs("wechat_helper.daily_workflow", level="INFO") as logs:
+            for _ in range(MISSING_BADGE_FRAMES):
+                engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+
+        self.assertIn("气泡", "\n".join(logs.output))
+
     def test_自动采矿关掉时主城什么都不做(self):
+        """这一条是**配置**决定的，不是看不看得见气泡，所以一帧就够、不必连帧确认。"""
         engine = _engine(auto_mine=False)
 
         intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)

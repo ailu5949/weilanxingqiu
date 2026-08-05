@@ -101,6 +101,16 @@ _SHOP_ACTIONS = frozenset(
     }
 )
 
+#: 主城上连着看不见气泡多少帧，才认定「没矿可做」。
+#:
+#: **一帧不算数。** 刚点完返回箭头落到主城的那一帧页面还在过渡，气泡往往还没画
+#: 出来；拿那一帧下结论，整轮日常当场跳过，而下一次要等满一个检查间隔（默认 30
+#: 分钟）。实机上就这么发生过：矿里明明有 1891 个晶体等着收，日志却只说「这一趟
+#: 做完了」。
+#:
+#: 代价不对称，所以宁可多等：多等两帧不过两秒，少等一帧就白跳过一整轮。
+MISSING_BADGE_FRAMES = 3
+
 #: 本引擎认得的页面。其余一律返回 None，交给既有的未知页面宽限逻辑。
 _KNOWN_STATES = frozenset(
     {
@@ -143,6 +153,8 @@ class DailyTaskEngine:
         self._finished = False
         self._hired = False
         self._actions_taken = 0
+        #: 主城上连着几帧没看见气泡。见 `MISSING_BADGE_FRAMES`。
+        self._missing_badge_frames = 0
         #: 这一轮去过商店没有。**去过就不再去**，哪怕配额还没买满——买不起时
         #: 每一轮都白跑一趟没有意义，等下一轮（钻石可能涨了）再说。
         self._shop_visited = False
@@ -199,10 +211,28 @@ class DailyTaskEngine:
             # 走完那一轮之后落在主城，而气泡可能还没消（收矿动画、缓存）。
             # 没这道闸就会当场再进去一轮，无限循环。
             return None
-        if not should_visit_mine(badge=badge, auto_mine=self._settings.mine.auto_mine):
-            # 不进去也是「做完了」。省掉一次没意义的进出，也让调用方立刻拿回控制权。
+        if not self._settings.mine.auto_mine:
+            # 配置说了不采矿。这是**配置**决定的，与看不看得见气泡无关，一帧就够。
             self._finished = True
             return None
+
+        if not should_visit_mine(badge=badge, auto_mine=True):
+            # **别拿一帧下结论。** 刚落到主城的那一帧页面还在过渡，气泡常常还没画
+            # 出来；就此收工的话整轮日常白跳过，而下一次要等满一个检查间隔。
+            self._missing_badge_frames += 1
+            if self._missing_badge_frames < MISSING_BADGE_FRAMES:
+                return None
+            # 说出来。不说的话，「真没矿可收」与「气泡没认出来」在日志上一模一样，
+            # 而这两种情况要采取的行动完全相反。
+            logger.info(
+                "主城连着 %s 帧没看见矿鼠之家的气泡，这一轮不进矿区"
+                "（矿里确实有东西的话，多半是气泡没认出来）",
+                self._missing_badge_frames,
+            )
+            self._finished = True
+            return None
+
+        self._missing_badge_frames = 0
         return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
     def _decide_mine_home(
