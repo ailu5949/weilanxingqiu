@@ -208,6 +208,10 @@ class CoopCanNowBeTurnedOffTests(unittest.TestCase):
         user["合作模式"]["启用"] = True
         user["合作模式"]["当队长"] = False
         user["合作模式"]["当队员"] = False
+        # 第三个开关也要显式关掉，理由与上面同一条：三个开关**只要开着一个就算数**
+        # （只开「接受战斗邀请」＝纯被动挂机，是合法配置），它开着时前两个都关并不
+        # 构成错误。不写这一行就等于拿仓库里那份的当前值当前提。
+        user["合作模式"]["接受战斗邀请"] = False
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(user)

@@ -115,6 +115,15 @@ class DailyTaskSettings:
 
     enabled: bool
     mine: MineSettings
+    #: 启动后**先把日常任务做一遍**，再去打副本。
+    #:
+    #: 不加这一项时，绕道要等「距上次检查够久」或「打够几局」，而两个计时器都从
+    #: 启动那一刻起算——于是刚开机反而一定不去看矿，非要先打满一个间隔。开着它就是
+    #: 反过来：开机先把矿收了、坑雇上，再开始打。只管开机第一趟，做完交还常规判定。
+    #:
+    #: **可缺省，默认关**。设成必填会让升级前写好的用户设置直接起不来，与
+    #: 「坐骑技能波次可以整节缺」同一条。
+    startup_first: bool = False
 
 
 @dataclass(frozen=True)
@@ -474,8 +483,17 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
             "用户设置的「日常任务 → 矿鼠之家 → 钻石保留下限」必须是非负整数"
         )
 
+    # 可缺省，默认关；写了就必须是布尔。缺省是为了让升级前写好的配置照样起得来，
+    # 但**写错类型不能放过**——静默当成假的话，人明明配了却不生效，且没有任何提示。
+    startup_first = value.get("启动时先做一遍", False)
+    if not isinstance(startup_first, bool):
+        raise ConfigError(
+            "用户设置的「日常任务 → 启动时先做一遍」必须是 true 或 false"
+        )
+
     return DailyTaskSettings(
         enabled=value["启用"],
+        startup_first=startup_first,
         mine=MineSettings(
             auto_mine=mine["自动采矿"],
             check_interval_minutes=interval,

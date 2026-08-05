@@ -265,6 +265,16 @@ def click_client_point(hwnd: int, x: int, y: int) -> None:
 DRAG_STEPS = 12
 DRAG_STEP_SECONDS = 0.012
 
+#: 抬起左键前先**停住**这么久（秒）。
+#:
+#: 惯性滚动看的是**松手那一刻的速度**，不是拖了多远。一路匀速拖到终点就松手，
+#: 游戏读到的速度不为零，于是继续飞一段——难度列表就这么一次飞过好几屏，
+#: 光把单次距离缩短并不能根治。先停住再抬手，松手速度约等于零，列表停在拖到的
+#: 位置上。
+#:
+#: 对合成拖动无害：那一下是「拖到目标格再放开」，多停 0.1 秒不改变落点。
+DRAG_SETTLE_SECONDS = 0.10
+
 
 def drag_client_point(hwnd: int, x0: int, y0: int, x1: int, y1: int) -> None:
     """在客户区内从 `(x0, y0)` 拖到 `(x1, y1)`：按下、分步移动、抬起。"""
@@ -281,6 +291,8 @@ def drag_client_point(hwnd: int, x0: int, y0: int, x1: int, y1: int) -> None:
                 bounds.top + round(y0 + (y1 - y0) * ratio),
             )
             time.sleep(DRAG_STEP_SECONDS)
+        # 停住再松手，把松手速度降到约等于零——否则游戏的惯性滚动会接着飞一段。
+        time.sleep(DRAG_SETTLE_SECONDS)
     finally:
         # 无论中途出什么问题都必须抬起左键，否则鼠标会一直处于按下状态，
         # 用户后续的一切操作都会变成拖拽。

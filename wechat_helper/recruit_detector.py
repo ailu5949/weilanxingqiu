@@ -367,14 +367,24 @@ class RecruitDetector:
     def _scroll_gesture(
         self, frame: Image.Image
     ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
-        """拖动列表的起止点：沿标签一侧竖直拖过四行的距离。
+        """拖动列表的起止点：沿标签一侧竖直拖过**一行**的距离。
 
         方向是**往下**拖（终点 y 大于起点 y），因为普通层在彩虹段上方，要让
         内容往下走才看得见。x 取在标签一侧、离复选框列有距离——万一这一下被
         当成点击而不是拖动，落在复选框上就会误勾或误撤一层。
+
+        **一次一行，不是一次一屏。** 原先拖的是四行（整个可见区），而这个列表自带
+        惯性滚动：松手之后还会继续飞一段，实测一下就从彩虹2~7层跨到第2~6层，把要找
+        的第8~12层整段越过去；下一帧发现过头了往回拖，又越回来，如此来回直到拖动
+        次数耗尽。日志上看是「一直在拖，就是勾不上」，使用者的原话是「根本找不到我
+        设定的层级」。
+
+        一次一行之后，即使惯性带过一点，越过目标也就一行，下一帧就纠正得回来。代价
+        是到达远处的层要多拖几次——但**拖过头是不可恢复的浪费**（回头再拖一次，且
+        同样可能过头），而多拖一次只是慢一点。
         """
         start_row = self._row_region(0)
-        end_row = self._row_region(VISIBLE_ROW_COUNT - 1)
+        end_row = self._row_region(1)
         column = start_row.x + start_row.width * 0.30
         width, height = frame.width, frame.height
         start = (

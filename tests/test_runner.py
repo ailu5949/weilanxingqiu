@@ -1297,7 +1297,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIsInstance(runner, AutomationRunner)
 
     def test_build_registers_click_points_for_every_captain_recruit_action(self):
-        from wechat_helper.actions import FORBIDDEN_CLICK_ACTIONS
+        from wechat_helper.actions import (
+            ALWAYS_FORBIDDEN_CLICK_ACTIONS,
+            OPTIONAL_CLICK_ACTIONS,
+        )
+        from wechat_helper.config import load_runtime_config
         from wechat_helper.team_workflow import (
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_UPGRADE,
@@ -1313,9 +1317,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn(ACTION_SUMMON, registered)
         self.assertIn(ACTION_OPEN_UPGRADE, registered)
         self.assertEqual(
-            FORBIDDEN_CLICK_ACTIONS & registered.keys(),
+            ALWAYS_FORBIDDEN_CLICK_ACTIONS & registered.keys(),
             set(),
-            msg="禁止点击的动作不得出现在点击点表中",
+            msg="任何配置下都禁止点击的动作（请离）不得出现在点击点表中",
+        )
+        # 「双倍奖励按钮」是**可选**动作：`领取双倍奖励` 开着时它就该登记，关着时不该。
+        # 原先这里拿默认禁令（含可选项）一刀切，等于假定仓库里那份配置永远是关着的
+        # ——使用者一打开就红。断言跟着配置走才测得到真正的规则。
+        optional_expected = (
+            OPTIONAL_CLICK_ACTIONS
+            if load_runtime_config().claim_double_reward
+            else set()
+        )
+        self.assertEqual(
+            OPTIONAL_CLICK_ACTIONS & registered.keys(),
+            optional_expected,
+            msg="可选动作的登记与否必须跟着「领取双倍奖励」走",
         )
 
 

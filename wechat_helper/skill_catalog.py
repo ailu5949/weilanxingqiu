@@ -82,6 +82,25 @@ def skills_by_hero(
     return {hero: tuple(keys) for hero, keys in sorted(grouped.items())}
 
 
+def card_template_path(
+    key: str, *, card_root: str | Path = DEFAULT_CARD_ROOT
+) -> Path | None:
+    """这个技能条目的卡片模板图路径；没有模板时返回 ``None``。
+
+    放在这里而不是界面里，是因为**「卡片模板在哪」是这个模块的知识**——它已经在用
+    同一套规则回答「有没有模板」了。界面另拼一次路径，哪天取名规则一改就会出现
+    「程序认得出、界面显示不出图」这种对不上的状态（`ui/` 不许自己扫素材目录）。
+
+    返回路径而不是图片：本模块不依赖 Qt，也不该依赖。
+    """
+    match = _ENTRY_PATTERN.match(key)
+    if match is None:
+        return None
+    _skill, hero = match.groups()
+    path = Path(card_root) / hero / f"{key}.png"
+    return path if path.is_file() else None
+
+
 def classify_skill(
     key: str, *, card_root: str | Path = DEFAULT_CARD_ROOT
 ) -> SkillStatus:

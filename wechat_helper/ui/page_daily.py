@@ -87,6 +87,26 @@ class DailyPage(QWidget):
         head.addStretch(1)
         outer.addLayout(head)
 
+        # 摆在整块启停下面、子页签**外面**：它管的是整块日常任务什么时候做，
+        # 不属于「矿鼠之家」这一个子分类。日后加别的日常任务，这一项照样适用。
+        startup = QHBoxLayout()
+        startup_label = QLabel("启动时先做一遍")
+        startup_label.setFixedWidth(_LABEL_WIDTH)
+        startup.addWidget(startup_label)
+        self._startup_first = Switch()
+        self._startup_first.toggled.connect(
+            lambda on: self._set_section("启动时先做一遍", on)
+        )
+        startup.addWidget(self._startup_first)
+        startup_hint = QLabel(
+            "开着就先把日常任务做完再去打副本。不开的话两个计时器都从启动那一刻起算，"
+            "刚开机反而一定不去看矿，要先打满一个检查间隔"
+        )
+        startup_hint.setProperty("role", "dim")
+        startup_hint.setWordWrap(True)
+        startup.addWidget(startup_hint, 1)
+        outer.addLayout(startup)
+
         self._sub_tabs = QTabWidget()
         self._sub_tabs.addTab(self._build_mine_tab(), _MINE)
         outer.addWidget(self._sub_tabs, 1)
@@ -225,6 +245,8 @@ class DailyPage(QWidget):
         self._loading = True
         try:
             self._enabled.setChecked(bool(section.get("启用", True)))
+            # 可缺省、默认关：升级前写好的配置里没有这一项，它不该因此变成「开着」。
+            self._startup_first.setChecked(bool(section.get("启动时先做一遍", False)))
             self._auto_mine.setChecked(bool(mine.get("自动采矿", True)))
             self._interval.setValue(int(mine.get("检查间隔分钟", 30)))
             self._every_games.setValue(int(mine.get("每打完几局检查一次", 0)))
@@ -245,6 +267,13 @@ class DailyPage(QWidget):
         if self._loading:
             return
         self._mine()[key] = value
+        self.changed.emit()
+
+    def _set_section(self, key: str, value) -> None:
+        """写「日常任务」这一层的项（不是「矿鼠之家」那一层）。"""
+        if self._loading:
+            return
+        self._section()[key] = value
         self.changed.emit()
 
     def _on_enabled_toggled(self, on: bool) -> None:
@@ -290,6 +319,9 @@ class DailyPage(QWidget):
 
     # 兑换黄金罗盘那三项。有 setter 才测得到「改了会不会写回配置」——
     # 这一组正是因为没人这么测过，解灰之后少接信号的事拖了很久才发现。
+
+    def set_startup_first(self, on: bool) -> None:
+        self._startup_first.setChecked(on)
 
     def set_auto_buy_compass(self, on: bool) -> None:
         self._auto_buy.setChecked(on)

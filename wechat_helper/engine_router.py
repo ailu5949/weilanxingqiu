@@ -105,6 +105,12 @@ class EngineRouter:
         self._detouring = False
         self._last_check_at = clock()
         self._games_since_check = 0
+        #: 「启动时先做一遍」还没做。做完（`_end_detour`）就永久落下。
+        #:
+        #: 需要这个标记而不是「把 `_last_check_at` 往前拨一个间隔」，是因为那样只是
+        #: 让第一次判定碰巧成立，语义上仍是「上次检查是很久以前」——一旦有人把间隔
+        #: 调长，拨的量就又不够了。这里要表达的是「开机这一趟必须做」，与间隔无关。
+        self._startup_round_pending = settings.startup_first
 
     # ------------------------------------------------------------------ 状态
 
@@ -285,6 +291,11 @@ class EngineRouter:
         return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
 
     def _detour_due(self) -> bool:
+        if self._startup_round_pending:
+            # 开机第一趟：不看时间也不看局数。两个计时器都从启动那一刻起算，按常规
+            # 判定的话刚开机反而一定不去看矿，非要先打满一个间隔——正好和使用者要的
+            # 「先把日常做完再开始打」相反。
+            return True
         return detour_due(
             elapsed_seconds=self._clock() - self._last_check_at,
             games_since=self._games_since_check,
@@ -299,6 +310,8 @@ class EngineRouter:
         一局也打不成。
         """
         self._detouring = False
+        # 开机那一趟只做一次。不落下的话它会一直成立，程序永远在绕道、一局也打不成。
+        self._startup_round_pending = False
         self._reset_budget()
 
     def _reset_budget(self) -> None:

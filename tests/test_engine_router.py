@@ -36,7 +36,7 @@ from wechat_helper.team_workflow import (
 )
 
 
-def _settings(*, enabled=True, **kwargs) -> DailyTaskSettings:
+def _settings(*, enabled=True, startup_first=False, **kwargs) -> DailyTaskSettings:
     mine = dict(
         auto_mine=True,
         check_interval_minutes=30,
@@ -46,7 +46,9 @@ def _settings(*, enabled=True, **kwargs) -> DailyTaskSettings:
         gem_floor=500,
     )
     mine.update(kwargs)
-    return DailyTaskSettings(enabled=enabled, mine=MineSettings(**mine))
+    return DailyTaskSettings(
+        enabled=enabled, startup_first=startup_first, mine=MineSettings(**mine)
+    )
 
 
 class _Clock:
@@ -57,6 +59,51 @@ class _Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+class StartupRoundTests(unittest.TestCase):
+    """「启动时先做一遍日常任务」：开着就先把日常做完，再去打副本。
+
+    没有这一项时，绕道要等「距上次检查够久」或「打够几局」，而两个计时器都是从
+    **启动那一刻**起算的——于是刚开机反而一定不去看矿，非要先打满一个间隔。使用者
+    要的是反过来：开机先把矿收了、坑雇上，再开始打。
+
+    只管**开机第一趟**。做完就交还给常规的时间/局数判定，不然它会一直霸着绕道，
+    副本一局也打不成。
+    """
+
+    def test_开着就在第一个接缝上立刻绕道(self):
+        router, _clock = _router(startup_first=True)
+
+        intent = router.step("TEAM_LOBBY_EMPTY", 0.9)
+
+        self.assertTrue(router.detouring)
+        self.assertIsNotNone(intent)
+
+    def test_关着时照旧要等到点(self):
+        """默认行为一个字都不能变——这一项是新加的，旧配置里没有它。"""
+        router, _clock = _router(startup_first=False)
+
+        router.step("TEAM_LOBBY_EMPTY", 0.9)
+
+        self.assertFalse(router.detouring)
+
+    def test_做完一趟就交回常规判定(self):
+        """否则它会一直成立，程序永远在绕道、一局副本都打不成。"""
+        router, _clock = _router(startup_first=True)
+        router.step("TEAM_LOBBY_EMPTY", 0.9)
+
+        router._end_detour()
+
+        self.assertFalse(router._detour_due())
+
+    def test_日常任务整块关掉时它不起作用(self):
+        """这一项是日常任务的一部分，整块关掉就该完全不存在。"""
+        router, _clock = _router(startup_first=True, enabled=False)
+
+        router.step("TEAM_LOBBY_EMPTY", 0.9)
+
+        self.assertFalse(router.detouring)
 
 
 def _router(*, coop_enabled=True, team_mode=TeamMode.CAPTAIN_RECRUIT, clock=None, **kwargs):

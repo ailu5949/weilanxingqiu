@@ -235,6 +235,29 @@ class ScrollGestureTests(unittest.TestCase):
 
         self.assertGreater(snapshot.scroll_to[1], snapshot.scroll_from[1])
 
+    def test_一次只拖一行(self):
+        """实机故障：原先一次拖过**四行**（整屏），配合游戏自带的惯性滚动直接飞过头。
+
+        日志里的样子是来回荡、永远停不到目标层：需要第8~12层，这一屏是彩虹2~7层，
+        往上拖一次就到了第2~6层（整段跨过去了），再往下拖又回到彩虹段，如此反复，
+        最后拖动次数用光。使用者的原话是「一拖下去松开鼠标就会滚动很远，根本找不到
+        我设定的层级」。
+
+        一次一行之后，越过目标层最多也就一行，下一帧就能纠正回来。慢一点没关系——
+        拖动次数本来就有上限，而**拖过头是不可恢复的浪费**（回头又得再拖一次，且同样
+        可能过头）。
+        """
+        detector = RecruitDetector.build()
+        frame = _frame("初始进入的难度选择.png")
+
+        snapshot = detector.detect(frame)
+        rows = snapshot.visible_layers
+
+        pitch = rows[1].point[1] - rows[0].point[1]
+        moved = snapshot.scroll_to[1] - snapshot.scroll_from[1]
+
+        self.assertAlmostEqual(moved, pitch, delta=2)
+
     def test_the_gesture_stays_clear_of_the_checkbox_column(self):
         """拖动要是被当成点击，落在复选框上就会误勾/误撤一层。"""
         detector = RecruitDetector.build()

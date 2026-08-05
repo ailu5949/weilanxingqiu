@@ -214,6 +214,11 @@ class RoleSettingsTests(unittest.TestCase):
         payload["合作模式"]["启用"] = True
         payload["合作模式"]["当队长"] = False
         payload["合作模式"]["当队员"] = False
+        # 第三个开关也得显式关掉。三个开关**只要开着一个就算数**（只开「接受战斗
+        # 邀请」＝纯被动挂机，是合法配置），所以它开着时前两个都关并不构成错误。
+        # 不写这一行就等于拿仓库里那份配置的当前值当前提——使用者一打开这个开关，
+        # 这条用例就红，而红的原因与它想测的东西毫无关系。实测已经发生过一次。
+        payload["合作模式"]["接受战斗邀请"] = False
 
         with self.assertRaises(ConfigError) as caught:
             _load_user(payload)

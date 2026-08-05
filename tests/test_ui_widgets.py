@@ -436,6 +436,20 @@ class DailyTaskPageTests(unittest.TestCase):
 
         self.assertIs(self._doc.data["日常任务"]["启用"], False)
 
+    def test_启动时先做一遍写回配置(self):
+        """它在「日常任务」这一层，不在「矿鼠之家」里——管的是整块日常，不只是矿。"""
+        self._page.set_startup_first(True)
+
+        self.assertIs(self._doc.data["日常任务"]["启动时先做一遍"], True)
+
+    def test_启动时先做一遍改了要算未保存(self):
+        seen = []
+        self._page.changed.connect(lambda: seen.append(1))
+
+        self._page.set_startup_first(True)
+
+        self.assertEqual(len(seen), 1)
+
     def test_兑换黄金罗盘那三项也写回配置(self):
         """解灰之后**没接信号**：三个控件只在 `reload_from_document` 里被读，
         改了之后值只停在屏幕上，既不写进 `doc.data` 也不算「未保存」。
@@ -453,7 +467,16 @@ class DailyTaskPageTests(unittest.TestCase):
         self.assertEqual(self._mine()["钻石保留下限"], 1200)
 
     def test_兑换那三项改了要算未保存(self):
-        """不发 changed 的话保存按钮不亮，人会以为「这一页没有保存的地方」。"""
+        """不发 changed 的话保存按钮不亮，人会以为「这一页没有保存的地方」。
+
+        先把三项钉到已知值再改：Qt 的 `setChecked`／`setValue` 遇到**相同值不发信号**，
+        而仓库里那份配置是使用者天天在改的——他把「自动兑换」打开，这条就只数到 2 次
+        而红，红的原因还与它想测的东西无关。这已经发生过一次。
+        """
+        self._mine().update(
+            {"自动兑换黄金罗盘": False, "每天兑换个数": 0, "钻石保留下限": 0}
+        )
+        self._page.reload_from_document()
         seen = []
         self._page.changed.connect(lambda: seen.append(1))
 
@@ -639,15 +662,40 @@ class SavePresetButtonTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_QT, "没装 PySide6")
 class DeleteLastPresetTests(unittest.TestCase):
-    """删除按钮跟着「还剩几份」置灰，不再跟着名字。"""
+    """删除按钮跟着「还剩几份」置灰，不再跟着名字。
+
+    **方案目录是这里现搭的，不照搬仓库里那份。** 这条用例的前提是「队长只有一份
+    方案」，而仓库那份是使用者天天在改的——他给队长另存一个方案，这条就红，红的
+    原因还与它想测的东西无关。同 `test_user_config` 里把方案名钉回默认方案的做法。
+    """
 
     def setUp(self) -> None:
+        from wechat_helper.config_presets import DEFAULT_PRESET_NAME, save_preset
         from wechat_helper.ui.main_window import MainWindow
 
         _app()
         self._root = Path(tempfile.mkdtemp())
         shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", self._root / "用户设置.json")
-        shutil.copytree(_PROJECT_ROOT / "config" / "方案", self._root / "方案")
+        for role in ("队长", "队员"):
+            save_preset(
+                role,
+                json.loads(
+                    (
+                        _PROJECT_ROOT / "config" / "方案" / role / f"{DEFAULT_PRESET_NAME}.json"
+                    ).read_text(encoding="utf-8")
+                ),
+                DEFAULT_PRESET_NAME,
+                root=self._root / "方案",
+            )
+        # 用户设置里那两个「当前方案」可能指向别的名字，钉回默认方案。
+        data = json.loads((self._root / "用户设置.json").read_text(encoding="utf-8"))
+        for role in ("队长", "队员"):
+            data.setdefault("合作模式", {}).setdefault(role, {})[
+                "当前方案"
+            ] = DEFAULT_PRESET_NAME
+        (self._root / "用户设置.json").write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         self._window = MainWindow(
             user_path=self._root / "用户设置.json", preset_root=self._root / "方案"
         )
@@ -760,3 +808,151 @@ class SkillOrderPromoteTests(unittest.TestCase):
 
         self.assertEqual(self._widget.entries(), self._entries)
         self.assertEqual(self._changes, [])
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class SkillCardPreviewTests(unittest.TestCase):
+    """悬停在技能上要能看到那张卡长什么样。
+
+    用 Qt 自带的 tooltip（悬停约 0.7 秒弹出）而不是另做一个「查看」按钮：25 条的表
+    再加一列按钮会把行挤窄，而悬停本来就是「我想确认一下这是哪张」的动作。
+
+    图片路径由 `skill_catalog.card_template_path` 给，界面不自己拼——`ui/` 不许扫
+    素材目录，另拼一次的话取名规则一改就会变成「程序认得出、界面显示不出图」。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.widget_skill_order import SkillOrderWidget
+
+        _app()
+        self._widget = SkillOrderWidget(("御剑_剑仙", "混天绫_哪吒"))
+
+    def tearDown(self) -> None:
+        self._widget.deleteLater()
+
+    def _tooltip(self, row: int) -> str:
+        return self._widget._order.item(row).toolTip()
+
+    def test_有模板的条目悬停能看到卡片图(self):
+        from wechat_helper.skill_catalog import card_template_path
+
+        expected = card_template_path("御剑_剑仙").as_uri()
+
+        self.assertIn(expected, self._tooltip(0))
+
+    def test_没模板的条目仍然说它为什么用不了(self):
+        """这一条不能被图片顶掉：缺模板是**该条目永远选不上**，比看图重要得多。"""
+        tip = self._tooltip(1)
+
+        self.assertIn("没有卡片模板", tip)
+        self.assertNotIn("<img", tip)
+
+    def test_左栏也能预览(self):
+        """左栏列的都是有模板的技能，正是「这是哪张」最需要确认的地方。"""
+        from PySide6.QtCore import Qt
+
+        pool = self._widget._pool
+        rows = [
+            r
+            for r in range(pool.count())
+            if pool.item(r).data(Qt.UserRole) == "御剑_剑仙"
+        ]
+        self.assertTrue(rows, "左栏该列出剑仙的御剑")
+
+        self.assertIn("<img", pool.item(rows[0]).toolTip())
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class SkillOrderDropSyncTests(unittest.TestCase):
+    """从左栏拖一条进「释放顺序」之后，控件与 `_entries` 必须仍然一致。
+
+    实测的坏法：`_sync_from_widget` 挂在 `rowsInserted` 上，而 Qt 是**先插入空行、
+    再填 item 数据**。信号到达时那一行的 `UserRole` 还是空的，同步逻辑读不到 key
+    就把它跳过，于是算出来的键列表与旧的 `_entries` 相等——直接提前 return，既没有
+    把新条目收进去，也没有重建列表。
+
+    两个症状都是这么来的，使用者报的正是这两条：
+
+    - 拖进来的那一行**没有序号**（它还带着左栏的文本「御剑」，而不是重建后的
+      「04　御剑　（剑仙）」）；
+    - 之后点「置顶」，**那个技能就不见了**——`_entries` 里从来没有它，而置顶会按
+      `_entries` 重建列表，于是它被抹掉，屏幕上换成另一个技能。
+
+    所以这一段的修复不是「置顶写错了」，是**同步时机**：改成拖放结束后再同步。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.widget_skill_order import SkillOrderWidget
+
+        _app()
+        self._widget = SkillOrderWidget(("冰霜核心_雪姬", "御剑_剑仙"))
+
+    def tearDown(self) -> None:
+        self._widget.deleteLater()
+
+    def _drop_first_available(self) -> str:
+        """把左栏第一条可用技能**按拖放结束后的样子**放进右栏，再触发同步。
+
+        这里复制的是拖放**结束时**的状态（新行已插入、`UserRole` 已填好），而不是
+        去驱动一次真的拖放。真拖放走不通：`dropMimeData` 这类底层入口在测试里会被
+        Qt 自己的拖放善后逻辑接管——实测那一行插进去之后又被移走了，而且只在前面
+        跑过建 `MainWindow` 的用例时才这样。那是 Qt 拖放内部的事，不是本控件的缺陷。
+
+        真正的缺陷在**同步**这一侧，而它在这里被完整覆盖：同步必须以控件里的行为准
+        把新条目收进 `_entries` 并重建列表。原先它挂在 `rowsInserted` 上、在数据填好
+        之前就跑，读不到 key 就跳过那一行，于是算出来的键列表与旧 `_entries` 相等、
+        直接提前返回——新条目没进配置，那一行也没有序号。
+        """
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QListWidgetItem
+
+        pool = self._widget._pool
+        row = next(
+            r for r in range(pool.count()) if pool.item(r).flags() & Qt.ItemIsEnabled
+        )
+        key = pool.item(row).data(Qt.UserRole)
+
+        dropped = QListWidgetItem(pool.item(row).text())
+        dropped.setData(Qt.UserRole, key)
+        self._widget._order.addItem(dropped)
+        self._widget._sync_from_widget()
+        return key
+
+    def test_拖进来的条目要进配置(self):
+        key = self._drop_first_available()
+
+        self.assertIn(key, self._widget.entries())
+
+    def test_拖进来的那一行要有序号(self):
+        """序号不只是好看：它是「这一行已经被收进配置了」的可见证据。"""
+        self._drop_first_available()
+
+        texts = [
+            self._widget._order.item(row).text()
+            for row in range(self._widget._order.count())
+        ]
+        for index, text in enumerate(texts, start=1):
+            with self.subTest(text):
+                self.assertTrue(text.startswith(f"{index:02d}"))
+
+    def test_拖进来之后置顶它不会把它弄丢(self):
+        """使用者报的那一条：选中刚拖进来的技能点置顶，它就不见了。"""
+        key = self._drop_first_available()
+        self._widget._order.setCurrentRow(self._widget._order.count() - 1)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(self._widget.entries()[0], key)
+
+    def test_置顶认的是选中那一条的技能不是行号(self):
+        """行号只在控件与 `_entries` 完全一致时才等价。用 key 定位就不依赖那个前提，
+        万一哪天又不一致，最坏也只是这一次不动，而不是移走**另一个**技能。"""
+        self._widget.set_entries(("冰霜核心_雪姬", "御剑_剑仙", "身强体壮_安妮"))
+        self._widget._order.setCurrentRow(2)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(
+            self._widget.entries(),
+            ("身强体壮_安妮", "冰霜核心_雪姬", "御剑_剑仙"),
+        )
