@@ -97,6 +97,44 @@ class StartupRoundTests(unittest.TestCase):
 
         self.assertFalse(router._detour_due())
 
+    def test_绕道那一下说清楚是启动先做一遍(self):
+        """常规绕道那句写的是「距上次 N 分钟、打了 N 局」，开机这一趟两个数都是 0,
+        照原样印出来是「距上次 0 分钟、打了 0 局」——看着像个 bug，而不像「按你配的
+        先做一遍」。"""
+        router, _clock = _router(startup_first=True)
+
+        with self.assertLogs("wechat_helper.engine_router", level="INFO") as logs:
+            router.step("COOP_IDLE", 0.93)
+
+        self.assertIn("启动先做一遍", "\n".join(logs.output))
+
+    def test_这一趟做完了要说一句(self):
+        """**没有这一句就没法判断功能到底跑没跑。**
+
+        矿上没气泡时这一趟什么都不用做，`_end_detour` 一声不响就结束了——从日志上
+        看就是「绕了一下、马上回去打副本」，与「这个开关压根没生效」长得一模一样。
+        使用者据此报过一次「勾了也没进去做任务」，而那两种情况要采取的行动完全相反。
+        """
+        router, _clock = _router(startup_first=True)
+        router.step("COOP_IDLE", 0.93)
+
+        with self.assertLogs("wechat_helper.engine_router", level="INFO") as logs:
+            router._end_detour()
+
+        self.assertIn("启动先做一遍", "\n".join(logs.output))
+
+    def test_后面几趟不再说那句(self):
+        """说完一次就够了。每轮都印会让人以为它一直在重做。"""
+        router, clock = _router(startup_first=True)
+        router.step("COOP_IDLE", 0.93)
+        router._end_detour()
+        clock.now = 31 * 60
+
+        with self.assertLogs("wechat_helper.engine_router", level="INFO") as logs:
+            router.step("COOP_IDLE", 0.93)
+
+        self.assertNotIn("启动先做一遍", "\n".join(logs.output))
+
     def test_日常任务整块关掉时它不起作用(self):
         """这一项是日常任务的一部分，整块关掉就该完全不存在。"""
         router, _clock = _router(startup_first=True, enabled=False)

@@ -251,12 +251,18 @@ class EngineRouter:
                                      member_waiting=member_waiting)
 
         if state in DETOUR_SEAM_STATES and self._detour_due():
-            logger.info(
-                "该去看一眼矿了（距上次 %.0f 分钟、打了 %s 局），从「%s」绕道去主城",
-                (self._clock() - self._last_check_at) / 60,
-                self._games_since_check,
-                state,
-            )
+            if self._startup_round_pending:
+                # 常规那句写的是「距上次 N 分钟、打了 N 局」，开机这一趟两个数都是 0，
+                # 照原样印出来是「距上次 0 分钟、打了 0 局」——看着像 bug，而不像
+                # 「按你配的先做一遍」。
+                logger.info("启动先做一遍：从「%s」绕道去主城，先把日常任务做完", state)
+            else:
+                logger.info(
+                    "该去看一眼矿了（距上次 %.0f 分钟、打了 %s 局），从「%s」绕道去主城",
+                    (self._clock() - self._last_check_at) / 60,
+                    self._games_since_check,
+                    state,
+                )
             self._detouring = True
             self._daily.reset_round()
             return self._back_arrow(state, confidence)
@@ -335,6 +341,12 @@ class EngineRouter:
         一局也打不成。
         """
         self._detouring = False
+        if self._startup_round_pending:
+            # **这一句不能省。** 矿上没气泡时这一趟什么都不用做，本方法一声不响就
+            # 结束了——日志上看就是「绕了一下、马上回去打副本」，与「这个开关压根
+            # 没生效」长得一模一样。使用者据此报过一次「勾了也没进去做任务」，而那
+            # 两种情况要采取的行动完全相反（一个什么都不用做，一个要查为什么没生效）。
+            logger.info("启动先做一遍：这一趟做完了，之后按常规间隔／局数再检查")
         # 开机那一趟只做一次。不落下的话它会一直成立，程序永远在绕道、一局也打不成。
         self._startup_round_pending = False
         self._reset_budget()
