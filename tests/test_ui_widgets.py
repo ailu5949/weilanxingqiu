@@ -337,6 +337,37 @@ class DifficultyLayersArePlacedSensiblyTests(unittest.TestCase):
         self.assertNotIn("不限难度", page.role_section("队员").difficulty_summary_text())
 
 
+class EveryControlIsWiredTests(unittest.TestCase):
+    """每个 `Switch`／`Spin` 都必须接上信号。同样**不需要 Qt**，纯粹扫源码。
+
+    要守这条是因为漏掉的后果格外难认：那个控件看着能编辑、也确实显示着你填的数，
+    但值只停在屏幕上——不写进 `doc.data`，也不算「未保存」，于是保存按钮一直是灰的。
+    人得到的结论是「这一页没有保存的地方」，而旁边同一组的控件全都工作正常。
+
+    实际发生过：兑换黄金罗盘那三项曾整组置灰（功能还没实现），后来解灰时只去掉了
+    `setEnabled(False)`，**没有补 connect**。整整一组三个控件就这么静默失效了。
+
+    真需要一个只读控件时，这条会拦下来——那时应当显式说明为什么，而不是让它和
+    「忘了接线」长得一模一样。
+    """
+
+    def test_没有控件是只建不接的(self):
+        import re
+
+        unwired = []
+        for path in sorted((_PROJECT_ROOT / "wechat_helper" / "ui").glob("page_*.py")):
+            source = path.read_text(encoding="utf-8")
+            for attr, kind in re.findall(
+                r"self\.(_\w+)\s*=\s*(Switch|Spin)\(\)", source
+            ):
+                if not re.search(
+                    rf"self\.{attr}\.(?:toggled|valueChanged)\.connect", source
+                ):
+                    unwired.append(f"{path.name}: self.{attr} = {kind}()")
+
+        self.assertEqual(unwired, [], msg="这些控件建了但没接信号，改了存不下来")
+
+
 class NoRawSpinBoxInTheUiTests(unittest.TestCase):
     """界面里不许再直接用 `QSpinBox`，一律走 `Spin`。
 
@@ -404,6 +435,41 @@ class DailyTaskPageTests(unittest.TestCase):
         self._page.set_enabled(False)
 
         self.assertIs(self._doc.data["日常任务"]["启用"], False)
+
+    def test_兑换黄金罗盘那三项也写回配置(self):
+        """解灰之后**没接信号**：三个控件只在 `reload_from_document` 里被读，
+        改了之后值只停在屏幕上，既不写进 `doc.data` 也不算「未保存」。
+
+        这是最难发现的一类——控件看着能编辑、也确实显示着你填的数，保存按钮却一直
+        是灰的；就算因为别的改动一起存了，这三项也会在下次打开时悄悄变回原值。
+        对照组是同一页的「自动采矿」「检查间隔」，它们从一开始就接了信号。
+        """
+        self._page.set_auto_buy_compass(True)
+        self._page.set_compass_quantity(3)
+        self._page.set_gem_floor(1200)
+
+        self.assertIs(self._mine()["自动兑换黄金罗盘"], True)
+        self.assertEqual(self._mine()["每天兑换个数"], 3)
+        self.assertEqual(self._mine()["钻石保留下限"], 1200)
+
+    def test_兑换那三项改了要算未保存(self):
+        """不发 changed 的话保存按钮不亮，人会以为「这一页没有保存的地方」。"""
+        seen = []
+        self._page.changed.connect(lambda: seen.append(1))
+
+        self._page.set_auto_buy_compass(True)
+        self._page.set_compass_quantity(2)
+        self._page.set_gem_floor(800)
+
+        self.assertEqual(len(seen), 3)
+
+    def test_撤销修改能把兑换那三项刷回来(self):
+        self._page.set_gem_floor(1500)
+        self._mine()["钻石保留下限"] = 200
+
+        self._page.reload_from_document()
+
+        self.assertEqual(self._page.gem_floor_value(), 200)
 
     def test_检查间隔写回配置(self):
         self._page.set_check_interval(45)

@@ -164,8 +164,15 @@ class DailyPage(QWidget):
         grid.setVerticalSpacing(6)
         grid.setColumnStretch(2, 1)
 
+        # 这三个都必须接信号。整组曾经置灰（功能还没实现），解灰时只去掉了
+        # `setEnabled(False)`，**没有补上 connect**——于是它们变成了「能编辑、
+        # 会显示、但存不下来」：值只停在屏幕上，既不写进 doc.data 也不算未保存，
+        # 保存按钮一直是灰的，人只能得出「这一页没有保存的地方」这个结论。
         self._auto_buy = Switch()
         self._auto_buy.setObjectName("自动兑换黄金罗盘")
+        self._auto_buy.toggled.connect(
+            lambda on: self._set_mine("自动兑换黄金罗盘", on)
+        )
         self._row(grid, 0, "自动兑换", self._auto_buy, "罗盘用完了就去兑换商店买")
 
         self._buy_quantity = Spin()
@@ -173,6 +180,9 @@ class DailyPage(QWidget):
         self._buy_quantity.setRange(0, 4)
         self._buy_quantity.setSpecialValueText("不买")
         self._buy_quantity.setSuffix(" 个")
+        self._buy_quantity.valueChanged.connect(
+            lambda value: self._set_mine("每天兑换个数", value)
+        )
         self._row(
             grid, 1, "每天兑换个数", self._buy_quantity,
             "上限 4 不是游戏规则（游戏写的是「今日可购买 95/99」），是买多了不划算",
@@ -182,6 +192,9 @@ class DailyPage(QWidget):
         self._gem_floor.setObjectName("钻石保留下限")
         self._gem_floor.setRange(0, 99999)
         self._gem_floor.setSuffix(" 钻")
+        self._gem_floor.valueChanged.connect(
+            lambda value: self._set_mine("钻石保留下限", value)
+        )
         self._row(grid, 2, "钻石保留下限", self._gem_floor, "钻石低于这个数就不买")
         box.addLayout(grid)
 
@@ -274,3 +287,18 @@ class DailyPage(QWidget):
 
     def set_check_every_games(self, games: int) -> None:
         self._every_games.setValue(games)
+
+    # 兑换黄金罗盘那三项。有 setter 才测得到「改了会不会写回配置」——
+    # 这一组正是因为没人这么测过，解灰之后少接信号的事拖了很久才发现。
+
+    def set_auto_buy_compass(self, on: bool) -> None:
+        self._auto_buy.setChecked(on)
+
+    def set_compass_quantity(self, count: int) -> None:
+        self._buy_quantity.setValue(count)
+
+    def set_gem_floor(self, gems: int) -> None:
+        self._gem_floor.setValue(gems)
+
+    def gem_floor_value(self) -> int:
+        return self._gem_floor.value()
