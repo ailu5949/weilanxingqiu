@@ -128,6 +128,10 @@ class SkillOrderWidget(QWidget):
         right.addWidget(self._order, stretch=1)
 
         buttons = QHBoxLayout()
+        top = QPushButton("置顶")
+        top.setToolTip("把选中的技能挪到第一位，其余顺序不变")
+        top.clicked.connect(self.promote_selected)
+        buttons.addWidget(top)
         up = QPushButton("上移")
         up.clicked.connect(lambda: self._move_selected(-1))
         buttons.addWidget(up)
@@ -286,6 +290,26 @@ class SkillOrderWidget(QWidget):
         key = item.data(Qt.UserRole)
         self._entries = [entry for entry in self._entries if entry != key]
         self.reload()
+        self.changed.emit()
+
+    def promote_selected(self) -> None:
+        """把选中那条挪到第一位。
+
+        **不是「一路上移」**：上移是与相邻项对调，对调着走到顶会把原来的第一名换到
+        中间去，整张表的顺序全乱。这里取出再插到最前，其余条目相对次序原样不动——
+        这张表整体就是优先级，动了别处等于顺手改了别的技能的优先级。
+
+        提供它是因为表实测 25 条，把最底下那条挪到第一位要点 24 次上移，而「换一个
+        最优先的技能」恰恰是这一页最常做的事。
+        """
+        row = self._order.currentRow()
+        if row <= 0:
+            # 没选中（-1）与已经在第一位（0）都是「什么都不用做」。此时不发 changed：
+            # 把没变的东西标成有改动，会让人对着一份没差别的配置纠结要不要保存。
+            return
+        self._entries.insert(0, self._entries.pop(row))
+        self.reload()
+        self._order.setCurrentRow(0)
         self.changed.emit()
 
     def _move_selected(self, delta: int) -> None:

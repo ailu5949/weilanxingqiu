@@ -478,3 +478,86 @@ class DailyTaskNavTests(unittest.TestCase):
         self._window.undo()
 
         self.assertEqual(self._window.daily_page().check_interval_value(), 原值)
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class SkillOrderPromoteTests(unittest.TestCase):
+    """技能优先级的「置顶」。
+
+    有了上移还要置顶，是因为这张表实测 25 条：把最底下那条挪到第一位要点 24 次上移，
+    而「换一个最优先的技能」恰恰是这一页最常做的事。拖拽同样能做到，但跨 25 行精确
+    拖到第一位比点一下难得多。
+
+    **置顶不是「上移到头」，两者的实现不能共用。** 上移是与相邻项**对调**；对调着走到
+    顶部会把原来的第一名一路换到中间去，顺序全乱。置顶必须是取出再插到最前，其余条目
+    的相对次序一个都不许动——这张表整体就是优先级，动了别处等于改了别的技能的优先级。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.widget_skill_order import SkillOrderWidget
+
+        _app()
+        self._entries = (
+            "冰霜核心_雪姬",
+            "御剑_剑仙",
+            "身强体壮_安妮",
+            "万剑归宗_剑仙",
+        )
+        self._widget = SkillOrderWidget(self._entries)
+        self._changes = []
+        self._widget.changed.connect(lambda: self._changes.append(1))
+
+    def tearDown(self) -> None:
+        self._widget.deleteLater()
+
+    def test_置顶把选中那条挪到第一位(self):
+        self._widget._order.setCurrentRow(3)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(self._widget.entries()[0], "万剑归宗_剑仙")
+
+    def test_其余条目的相对次序原样不动(self):
+        """这一条才是置顶与「一路上移」的分水岭：对调式实现在这里必然挂。"""
+        self._widget._order.setCurrentRow(3)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(
+            self._widget.entries(),
+            ("万剑归宗_剑仙", "冰霜核心_雪姬", "御剑_剑仙", "身强体壮_安妮"),
+        )
+
+    def test_置顶之后选中的还是那一条(self):
+        """选中跟着走，才能连着置顶第二条。停在原行号会让下一次点到别的技能。"""
+        self._widget._order.setCurrentRow(3)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(self._widget._order.currentRow(), 0)
+
+    def test_置顶会通知外面有改动(self):
+        """不发信号的话这一步不算「未保存改动」，关窗口时不提示，改动会丢。"""
+        self._widget._order.setCurrentRow(2)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(len(self._changes), 1)
+
+    def test_已经在第一位时什么都不做(self):
+        """也不该发 changed——本来就没变的东西标成「有改动」，
+        会让人对着一份没差别的配置纠结要不要保存。"""
+        self._widget._order.setCurrentRow(0)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(self._widget.entries(), self._entries)
+        self.assertEqual(self._changes, [])
+
+    def test_没选中时什么都不做(self):
+        self._widget._order.setCurrentRow(-1)
+
+        self._widget.promote_selected()
+
+        self.assertEqual(self._widget.entries(), self._entries)
+        self.assertEqual(self._changes, [])
