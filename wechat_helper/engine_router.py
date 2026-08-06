@@ -278,7 +278,19 @@ class EngineRouter:
             play_as_captain=self._play_as_captain,
         ):
             return None
-        return self._invite.step(state, confidence, snapshot=invite)
+        intent = self._invite.step(state, confidence, snapshot=invite)
+        if intent is not None:
+            # **邀请引擎是第三台引擎，而 `_active` 只在合作模式与日常任务之间选**
+            # ——它永远轮不到，于是这一下交出去的意图带着邀请引擎的标签，而
+            # `current_state`/`state_version` 报的是队伍引擎那份。邀请短路在最前面，
+            # 队伍引擎从此不再走，它的版本号就此冻住，两者永远对不上：实机
+            # 2026-08-06 12:30，「接受邀请」被 `rejected_stale_intent` 拒了 20 多次
+            # 直到人按暂停。
+            #
+            # 用意图**自己**的标签登记交接，而不是去问邀请引擎——两者要相等才有
+            # 意义，问出来的那个可能又是另一份。
+            self._handoff = (intent.state, intent.state_version)
+        return intent
 
     def _team_step(
         self, state, confidence, lobby, cards, battle, recruit, member_waiting

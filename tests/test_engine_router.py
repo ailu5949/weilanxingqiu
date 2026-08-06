@@ -199,6 +199,85 @@ class IntentMatchesReportedStateTests(unittest.TestCase):
 
         self._assert_consistent(router, router.step("TEAM_LOBBY_EMPTY", 0.95))
 
+    # ---------------------------------------------------------- 邀请那条支路
+    #
+    # 上面那句「别等下一个换引擎的地方再踩一遍」正是后来发生的事：邀请引擎
+    # 是**第三台**引擎，而 `_active` 只在合作模式与日常任务之间选，永远轮不到它。
+    # 实机 2026-08-06 12:30：挂件点开之后页面变成 BATTLE_INVITE_DIALOG，意图带着
+    # `BATTLE_INVITE_DIALOG@5`，router 却一直报队伍引擎那份冻住的
+    # `RECRUIT_DIFFICULTY_PICKER@4`（邀请短路在前，队伍引擎根本没再走过），
+    # 于是「接受邀请」被拒了 20 多次直到人按暂停。
+    #
+    # 更难查的是**挂件那一下曾经发得出去**：两台引擎的版本号各数各的，邀请引擎
+    # 数到 4 时碰巧撞上队伍引擎的 4，那一帧就过了——「有时能过」比「一定过不去」
+    # 难查得多。
+
+    def _invite_router(self):
+        from wechat_helper.invite_workflow import InviteEngine
+
+        controller = RuntimeController()
+        controller.start()
+        settings = _settings()
+        return EngineRouter(
+            team_engine=TeamWorkflowEngine(
+                controller=controller, team_mode=TeamMode.MEMBER_JOIN, min_confidence=0.6
+            ),
+            daily_engine=DailyTaskEngine(controller=controller, settings=settings),
+            settings=settings,
+            coop_enabled=True,
+            clock=_Clock(),
+            invite_engine=InviteEngine(clock=lambda: 1000.0),
+            accept_battle_invite=True,
+            play_as_captain=False,
+        )
+
+    @staticmethod
+    def _invite_snapshot(*, rows=()):
+        from wechat_helper.policy.invite_policy import InviteSnapshot
+
+        return InviteSnapshot(
+            widget_present=True, widget_point=(460, 660), accept_points=tuple(rows)
+        )
+
+    def test_点开邀请挂件那一下(self):
+        router = self._invite_router()
+
+        self._assert_consistent(
+            router, router.step("MAIN_CITY", 0.95, invite=self._invite_snapshot())
+        )
+
+    def test_接受邀请那一下(self):
+        """弹框已经开着——这正是实机上被拒 20 多次的那一帧。"""
+        router = self._invite_router()
+
+        self._assert_consistent(
+            router,
+            router.step(
+                "BATTLE_INVITE_DIALOG",
+                0.93,
+                invite=self._invite_snapshot(rows=((300, 500),)),
+            ),
+        )
+
+    def test_队伍引擎走过之后再接邀请(self):
+        """先让队伍引擎把版本号推上去，两边的计数器就此错开。
+
+        版本号撞车是概率事件：只测「一上来就接邀请」的话，两个计数器都还是
+        0/1，碰巧相等，这条用例会在**有 bug 的代码上照样绿**。
+        """
+        router = self._invite_router()
+        for _ in range(3):
+            router.step("RECRUIT_DIFFICULTY_PICKER", 0.95)
+
+        self._assert_consistent(
+            router,
+            router.step(
+                "BATTLE_INVITE_DIALOG",
+                0.93,
+                invite=self._invite_snapshot(rows=((300, 500),)),
+            ),
+        )
+
 
 def _router(*, coop_enabled=True, team_mode=TeamMode.CAPTAIN_RECRUIT, clock=None, **kwargs):
     controller = RuntimeController()

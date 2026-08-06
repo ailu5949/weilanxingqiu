@@ -62,6 +62,13 @@ FORM_MATCH_THRESHOLD = 0.60
 #: 取 0.80 卡在两者之间——认不出宁可留空，绝不凑一个最接近的：凑出来的后果是
 #: 勾上一个没配置过的难度，而日志里看起来一切正常。
 DIGIT_MATCH_THRESHOLD = 0.80
+#: 一位数细分时，最高分要领先次高分多少才算数。
+#:
+#: 宽框下一位数之间的领先只有 0.002~0.03（「层」字共通内容主导），行位一偏就
+#: 翻——而翻掉的表现是**读出一个确定的错层名**，比读不出来危险得多：实机上
+#: 第9层被读成第3层，于是目标同时出现在视野两侧，滚动方向算不出来，这一页
+#: 再也出不去。窄框下实测领先 0.23~0.30，取 0.10 卡在中间。
+DIGIT_MATCH_MIN_MARGIN = 0.10
 #: 复选框判定为「已勾选」的绿色像素占比。实测已勾 0.181~0.187、未勾 0.000。
 TICKED_GREEN_RATIO = 0.05
 
@@ -78,6 +85,36 @@ _FORM_BOX = (0.381, 0.164, 0.085, 0.473)
 _RAINBOW_DIGIT_BOX = (0.535, 0.164, 0.108, 0.473)
 _PLAIN_DIGIT_BOX = (0.462, 0.164, 0.100, 0.473)
 _CHECKBOX_BOX = (0.796, 0.182, 0.100, 0.509)
+
+#: 一位数专用的**窄**数字框：宽度只取上面那个框的一半，恰好裁到数字本身。
+#:
+#: 上面那个框宽到装得下两位数，于是一位数的行里它**同时裁进了「层」字的左半**
+#: ——而每一行的「层」完全一样，归一化互相关被这块共通内容主导：实测第7层被判成
+#: 第1层 0.811，五个候选全挤在 0.73~0.84、彼此差 0.002~0.03。两位数的行没这个
+#: 问题（框里是两个数字），所以第10/11层一直好好的，掩盖了这件事。
+#:
+#: 收窄到只裁数字之后，同一帧上这三行是 0.967~0.984、领先次高 0.23~0.30。
+#: 0.50~0.60 三档实测结果完全相同，取中间的 0.55 留出余量。
+#:
+#: **不能拿窄框去统一比所有层**：两位数的行里窄框只裁到第一位，「10」会裁出
+#: 一个「1」，第1层的字模就会高分命中。所以先用宽框判「一位数还是两位数」
+#: （这一步它做得很好：第10层 0.977 对一位数候选的 0.637），再在一位数组内
+#: 用窄框细分。
+_NARROW_DIGIT_FRACTION = 0.55
+
+
+def _narrow(box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """把数字框收窄到只裁得下一位数（左对齐，数字本来就是从左边排起的）。"""
+    x, y, width, height = box
+    return (x, y, width * _NARROW_DIGIT_FRACTION, height)
+
+
+def _is_single_digit(layer: str | None) -> bool:
+    """层名里的数字是不是一位数（`第7层` 是、`第10层` 不是）。"""
+    if layer is None:
+        return False
+    digits = "".join(char for char in layer if char.isdigit())
+    return len(digits) == 1
 
 #: 行内匹配的搜索余量（相对整幅画面）。
 #:
@@ -227,25 +264,39 @@ class RecruitDetector:
         picker_image, picker_region = _PICKER_SAMPLE
         register("选择难度控件", reference(picker_image), regions[picker_region])
 
-        forms_done: set[str] = set()
-        for filename, index, layer in _LAYER_SAMPLES:
-            image = reference(filename)
-            row = Region(
+        def nominal_row(index: int) -> Region:
+            return Region(
                 first_row.x, first_row.y + row_pitch * index, first_row.width, first_row.height
             )
-            form = "彩虹" if layer.startswith("彩虹") else "第"
-            if form not in forms_done:
-                register(f"行形态_{form}", image, _sub_box(row, _FORM_BOX))
-                forms_done.add(form)
-            digit_box = _RAINBOW_DIGIT_BOX if form == "彩虹" else _PLAIN_DIGIT_BOX
-            register(f"层名_{layer}", image, _sub_box(row, digit_box))
 
-        return cls(
+        # **两趟**：先把两种形态的字模备齐，第二趟才裁数字——因为数字要裁在
+        # **对齐后**的行上，而对齐靠的正是形态字模。取材截图自己的行位也不是
+        # 正好在登记位置（实测 −3~−6 像素），照登记位置裁出来的字模天生带一点
+        # 偏移，再拿去比一帧偏移方向相反的画面，误差就翻倍了。
+        forms_done: set[str] = set()
+        for filename, index, layer in _LAYER_SAMPLES:
+            form = "彩虹" if layer.startswith("彩虹") else "第"
+            if form in forms_done:
+                continue
+            register(f"行形态_{form}", reference(filename), _sub_box(nominal_row(index), _FORM_BOX))
+            forms_done.add(form)
+
+        probe = cls(
             matcher=matcher,
             regions=regions,
             row_pitch=row_pitch,
             join_reference_width=join_reference_width,
         )
+        for filename, index, layer in _LAYER_SAMPLES:
+            image = reference(filename)
+            form = "彩虹" if layer.startswith("彩虹") else "第"
+            row = probe._align_row(image, nominal_row(index), form)
+            wide_box = _RAINBOW_DIGIT_BOX if form == "彩虹" else _PLAIN_DIGIT_BOX
+            register(f"层名_{layer}", image, _sub_box(row, wide_box))
+            if _is_single_digit(layer):
+                register(f"层名窄_{layer}", image, _sub_box(row, _narrow(wide_box)))
+
+        return probe
 
     def detect(self, frame: Image.Image) -> RecruitSnapshot:
         """读出这一帧招募频道上的可操作内容。"""
@@ -312,14 +363,42 @@ class RecruitDetector:
             if form is None:
                 # 这一行不是难度行——弹框没开时那块地方是别人的队伍卡片。
                 return ()
+            # **先对齐再读。** 列表常停在半行位置（实测整屏偏移 16~20 像素），
+            # 而只有形态那一步会跟着偏移走（靠 `match_tolerant` 的搜索余量滑
+            # 过去）。层名、勾选、点击点原先都还按登记位置算，后果各不相同：
+            # 勾选全判成未勾（绿色占比 0.009~0.019，门槛 0.05；对齐后 0.16+）、
+            # 点击点偏出十几像素、层名则在余量本就只有 0.02 的一位数上翻掉。
+            # 形态字模的余量很大（正例 0.85~1.00，另一形态 0.36~0.44），拿它
+            # 量偏移是这一行里最可靠的判据。
+            aligned = self._align_row(frame, row, form)
             rows.append(
                 DifficultyRow(
-                    name=self._row_layer(frame, row, form),
-                    ticked=self._row_ticked(frame, row),
-                    point=self._checkbox_point(frame, row),
+                    name=self._row_layer(frame, aligned, form),
+                    ticked=self._row_ticked(frame, aligned),
+                    point=self._checkbox_point(frame, aligned),
                 )
             )
         return tuple(rows)
+
+    def _align_row(self, frame: Image.Image, row: Region, form: str) -> Region:
+        """把行框挪到这一帧上它**实际所在**的位置。
+
+        偏移量由形态字模的命中位置量出来；量不出来就原样返回——那种情况下
+        `_row_form` 本来也已经返回 `None`，走不到这里。
+        """
+        box = _sub_box(row, _FORM_BOX)
+        detection = self._matcher.match_tolerant(
+            frame, f"行形态_{form}", box, threshold=0.0, padding=ROW_SEARCH_PADDING
+        )
+        if detection is None:
+            return row
+        expected_top = box.to_pixels(frame.width, frame.height)[1]
+        return Region(
+            row.x,
+            row.y + (detection.box[1] - expected_top) / frame.height,
+            row.width,
+            row.height,
+        )
 
     def _row_form(self, frame: Image.Image, row: Region) -> str | None:
         box = _sub_box(row, _FORM_BOX)
@@ -336,22 +415,60 @@ class RecruitDetector:
         return best_form
 
     def _row_layer(self, frame: Image.Image, row: Region, form: str) -> str | None:
-        box = _sub_box(row, _RAINBOW_DIGIT_BOX if form == "彩虹" else _PLAIN_DIGIT_BOX)
-        best_layer, best_score = None, 0.0
+        """读这一行是第几层。`row` 必须是**已对齐**的行框。
+
+        两段：宽框先判「一位数还是两位数」，一位数再用窄框细分。理由见
+        `_NARROW_DIGIT_FRACTION`——宽框在一位数上把「层」字裁了进来，而每行的
+        「层」一模一样，五个候选会挤在 0.02 之内。
+        """
+        wide_box_shape = _RAINBOW_DIGIT_BOX if form == "彩虹" else _PLAIN_DIGIT_BOX
+        best_layer, best_score = self._best_layer(
+            frame, _sub_box(row, wide_box_shape), form, "层名_", lambda _layer: True
+        )
+        if best_score < DIGIT_MATCH_THRESHOLD:
+            # 没有字模的层留空，绝不凑一个最接近的——凑出来会勾上一个没配置过的
+            # 难度，而日志里看起来一切正常。
+            return None
+        if not _is_single_digit(best_layer):
+            return best_layer
+
+        narrow_box = _sub_box(row, _narrow(wide_box_shape))
+        layer, score, runner_up = self._best_layer(
+            frame, narrow_box, form, "层名窄_", _is_single_digit, want_runner_up=True
+        )
+        if score < DIGIT_MATCH_THRESHOLD or score - runner_up < DIGIT_MATCH_MIN_MARGIN:
+            # **领先不够就说不知道。** 读出一个确定的错层名比读不出来危险得多：
+            # 实机上第9层被读成第3层，于是「还差的层在视野哪一边」两边都成立，
+            # 滚动方向算不出来，而拖动是这一页唯一的出路。
+            return None
+        return layer
+
+    def _best_layer(
+        self,
+        frame: Image.Image,
+        box: Region,
+        form: str,
+        prefix: str,
+        eligible,
+        *,
+        want_runner_up: bool = False,
+    ):
+        """在候选层里挑分最高的一个，可选地一并给出次高分。"""
+        scores: list[tuple[float, str]] = []
         for _filename, _index, layer in _LAYER_SAMPLES:
-            if not layer.startswith(form):
+            if not layer.startswith(form) or not eligible(layer):
                 continue
             detection = self._matcher.match_tolerant(
-                frame, f"层名_{layer}", box, threshold=0.0, padding=ROW_SEARCH_PADDING
+                frame, f"{prefix}{layer}", box, threshold=0.0, padding=ROW_SEARCH_PADDING
             )
-            score = detection.score if detection is not None else 0.0
-            if score > best_score:
-                best_layer, best_score = layer, score
-        if best_score < DIGIT_MATCH_THRESHOLD:
-            # 没有字模的层（例如第 6 层）留空，绝不凑一个最接近的——凑出来会
-            # 勾上一个没配置过的难度，而日志里看起来一切正常。
-            return None
-        return best_layer
+            scores.append((detection.score if detection is not None else 0.0, layer))
+        if not scores:
+            return (None, 0.0, 0.0) if want_runner_up else (None, 0.0)
+        scores.sort(reverse=True)
+        best_score, best_layer = scores[0]
+        if not want_runner_up:
+            return best_layer, best_score
+        return best_layer, best_score, scores[1][0] if len(scores) > 1 else 0.0
 
     def _row_ticked(self, frame: Image.Image, row: Region) -> bool:
         left, top, right, bottom = _sub_box(row, _CHECKBOX_BOX).to_pixels(

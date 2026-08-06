@@ -371,6 +371,49 @@ class 全部难度层都认得出Tests(unittest.TestCase):
 
                 self.assertEqual(tuple(row.name for row in rows), 期望)
 
+    def test_行整体偏移时一位数的层也要认得出(self):
+        """实机 2026-08-06 12:30 卡死的那一屏，作为**留出集**（不做字模）。
+
+        真值是 第7层、第8层☑、第9层、第10层☑、第11层☑，程序读成
+        `第1层、第3层、第3层、第10层、第11层`，勾选还一个都没认出来。
+        随后「还差 第9层，但看不出它们在哪一边」——第9层被读成了第3层，于是
+        目标同时出现在视野两侧，方向算不出来，这一页再也出不去。
+
+        两个原因叠在一起：
+
+        1. **整行位置偏移了 16~20 像素**（列表停在半行位置），而只有「形态」
+           那一步跟着偏移走（它靠 `match_tolerant` 的余量滑过去）；层名、
+           勾选、点击点三处仍按登记位置算。勾选因此全判成未勾——实测绿色
+           占比 0.009/0.015/0.019，门槛 0.05；对齐之后是 0.160~0.176。
+        2. **一位数的数字框里带着「层」字的一部分**，而所有行的「层」都一样，
+           归一化互相关被它主导：第7层被判成第1层 0.811、真值第7层排不进前三，
+           五个候选全挤在 0.73~0.84。两位数框里是两个数字、没有「层」，所以
+           第10/11层照样认得出（领先 0.34）。收窄到只裁数字之后，这三行是
+           0.967~0.984、领先 0.23~0.30。
+
+        既有的跨截图验证漏掉这一类，是因为那六张取材截图的行位都是对齐的
+        （实测 −3~−6 像素），余量 0.02 够用；偏移一大就全翻。
+        """
+        from PIL import Image
+
+        with Image.open(
+            "用户游戏截图/测试/ScreenShot_2026-08-06_123124_455.png"
+        ) as image:
+            frame = image.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+
+        rows = self.detector.detect(frame).visible_layers
+
+        self.assertEqual(
+            tuple(row.name for row in rows),
+            ("第7层", "第8层", "第9层", "第10层", "第11层"),
+        )
+        self.assertEqual(
+            tuple(row.ticked for row in rows),
+            (False, True, False, True, True),
+        )
+
     def test_两位数的彩虹层互不混淆(self):
         """加宽数字框之前这四层全被裁成「1」，会互相认错、还会认成彩虹1层。
         认错难度层的后果是勾上一个没配置过的层，而日志里一切正常。"""
