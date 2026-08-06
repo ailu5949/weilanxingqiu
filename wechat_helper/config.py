@@ -17,7 +17,7 @@
 校验失败时抛出携带中文说明的 :class:`ConfigError` 异常，便于在
 Windows 环境下直接定位问题。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping
 from enum import Enum
 from pathlib import Path
@@ -643,6 +643,79 @@ def _parse_merge_rules(value: object) -> MergeRules:
     )
 
 
+#: 队长这一轮用哪几种方式招人。四个开关**不互斥**，至少开一个。
+#:
+#: 公开招募在邀请窗的「推荐」页签（发布招募 + 一键邀请），另外三种都在「好友」
+#: 页签（公会招募 / 一键邀请 / 逐行的邀请）。所以「要不要切页签」是个派生问题，
+#: 由 `needs_friends_tab` 回答，调用方不必自己拼这三个开关。
+#:
+#: **整节可以缺**（= 只开公开招募，也就是这个功能上线前的行为）：使用者手上已有
+#: 若干份配置文件，设成必填会让程序升级后直接起不来——与「坐骑技能波次可以整节
+#: 缺」同一条。
+@dataclass(frozen=True)
+class CaptainRecruitModes:
+    public: bool = True
+    guild: bool = False
+    friends: bool = False
+    named_friend: bool = False
+    #: 指定好友的游戏名。要在 `好友/{名字}.png` 有一张名字截图才认得出来
+    #: ——程序没有中文 OCR。没有图时那一项永远轮不到且**不报错**，由
+    #: `--check` 与配置界面点名（与缺卡片模板的技能、缺字模的难度层同一类）。
+    friend_name: str = ""
+
+    @property
+    def any_enabled(self) -> bool:
+        return self.public or self.guild or self.friends or self.named_friend
+
+    @property
+    def needs_friends_tab(self) -> bool:
+        """要不要切到「好友」页签。公开招募在「推荐」页签，另外三种都在好友页。"""
+        return self.guild or self.friends or self.named_friend
+
+
+_RECRUIT_MODE_KEY = "招募方式"
+_RECRUIT_MODE_FIELDS = {
+    "公开招募": "public",
+    "工会招募": "guild",
+    "好友招募": "friends",
+    "指定好友招募": "named_friend",
+}
+_NAMED_FRIEND_KEY = "指定好友"
+
+
+def _parse_recruit_modes(value: object) -> CaptainRecruitModes:
+    """解析「合作模式 → 队长 → 招募方式」。缺席时返回默认（只开公开招募）。"""
+    if value is None:
+        return CaptainRecruitModes()
+    if not isinstance(value, dict):
+        raise ConfigError("用户设置的「合作模式 → 队长 → 招募方式」必须是对象")
+    flags = {}
+    for key, field_name in _RECRUIT_MODE_FIELDS.items():
+        raw = value.get(key, False)
+        if not isinstance(raw, bool):
+            raise ConfigError(
+                f"用户设置的「合作模式 → 队长 → 招募方式 → {key}」必须是 true 或 false"
+            )
+        flags[field_name] = raw
+    name = value.get(_NAMED_FRIEND_KEY, "")
+    if not isinstance(name, str):
+        raise ConfigError(
+            "用户设置的「合作模式 → 队长 → 招募方式 → 指定好友」必须是文字"
+        )
+    modes = CaptainRecruitModes(**flags, friend_name=name.strip())
+    if not modes.any_enabled:
+        raise ConfigError(
+            "用户设置的「合作模式 → 队长 → 招募方式」四个开关至少要开一个，"
+            "一个都不开的话这一局永远等不到队友"
+        )
+    if modes.named_friend and not modes.friend_name:
+        raise ConfigError(
+            "用户设置的「合作模式 → 队长 → 招募方式」开了「指定好友招募」，"
+            "但「指定好友」是空的——这是漏填"
+        )
+    return modes
+
+
 @dataclass(frozen=True)
 class RoleSettings:
     """一个角色（队长／队员）的全部设置。
@@ -669,6 +742,10 @@ class RoleSettings:
     #: 坐骑技能 → 从第几波起可以放。**没列出的技能一律不放**。
     #: 空字典（含整节缺席）等于这个功能不启用。
     mount_plan: dict[str, int] = field(default_factory=dict)
+    #: 队长这一轮用哪几种方式招人。**队员恒为 `None`**——这一项来自
+    #: `用户设置.json` 的角色小节，不在方案文件里，因为它不是「怎么打」
+    #: 而是「怎么找人」。
+    recruit_modes: "CaptainRecruitModes | None" = None
 
 
 #: 已废弃的键。留一条专门的报错，是因为它的症状会很难认：新解析器只会说
@@ -772,6 +849,13 @@ def _parse_roles(value: object, path: Path, preset_root: Path) -> dict[str, Role
             name,
             source=f"方案「{section['当前方案']}」（{preset_path}）",
         )
+        if name == "队长":
+            # 「招募方式」来自**用户设置的角色小节**，不在方案文件里：它不是
+            # 「怎么打」而是「怎么找人」，换打法方案不该换掉招募方式。
+            roles[name] = replace(
+                roles[name],
+                recruit_modes=_parse_recruit_modes(section.get(_RECRUIT_MODE_KEY)),
+            )
     return roles
 
 

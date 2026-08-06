@@ -478,6 +478,74 @@ class CaptureConfigTests(unittest.TestCase):
 # `tests/test_skill_policy.py`，配置层的报错用例在 `tests/test_user_config.py`。
 
 
+class 队长招募方式Tests(unittest.TestCase):
+    """四个开关不互斥、至少开一个；整节可缺（= 只开公开招募）。
+
+    公开招募在邀请窗的「推荐」页签（发布招募 + 一键邀请），另外三种都在
+    「好友」页签（公会招募 / 一键邀请 / 逐行的邀请）。
+    """
+
+    @staticmethod
+    def _load(modes):
+        user = _valid_user_payload()
+        if modes is None:
+            user["合作模式"]["队长"].pop("招募方式", None)
+        else:
+            user["合作模式"]["队长"]["招募方式"] = modes
+        return _load_payload(_VALID_RUNTIME_PAYLOAD.copy(), user_payload=user)
+
+    def test_整节可缺时只开公开招募(self):
+        """升级前写好的配置文件必须还能起来——与「坐骑技能波次可整节缺」同一条。"""
+        modes = self._load(None).roles["队长"].recruit_modes
+
+        self.assertTrue(modes.public)
+        self.assertFalse(modes.guild or modes.friends or modes.named_friend)
+
+    def test_四种可以同时开(self):
+        modes = self._load({
+            "公开招募": True, "工会招募": True, "好友招募": True,
+            "指定好友招募": True, "指定好友": "少艾",
+        }).roles["队长"].recruit_modes
+
+        self.assertTrue(modes.public and modes.guild and modes.friends)
+        self.assertEqual(modes.friend_name, "少艾")
+
+    def test_四个全关就报错(self):
+        with self.assertRaises(ConfigError) as caught:
+            self._load({"公开招募": False, "工会招募": False,
+                        "好友招募": False, "指定好友招募": False, "指定好友": ""})
+
+        self.assertIn("招募方式", str(caught.exception))
+
+    def test_指定好友开着却没填名字就报错(self):
+        """这是漏填，不是「我就要不限」——与难度层「写了 [] 才算表达」相反。"""
+        with self.assertRaises(ConfigError) as caught:
+            self._load({"公开招募": False, "工会招募": False, "好友招募": False,
+                        "指定好友招募": True, "指定好友": "  "})
+
+        self.assertIn("指定好友", str(caught.exception))
+
+    def test_名字没有对应图不报错(self):
+        """缺素材是警告不是错误——与缺卡片模板的技能、缺字模的难度层一致。"""
+        modes = self._load({"公开招募": True, "工会招募": False, "好友招募": False,
+                            "指定好友招募": True, "指定好友": "根本没有这个人"}
+                           ).roles["队长"].recruit_modes
+
+        self.assertEqual(modes.friend_name, "根本没有这个人")
+
+    def test_要切好友页签吗(self):
+        只公开 = self._load({"公开招募": True, "工会招募": False, "好友招募": False,
+                          "指定好友招募": False, "指定好友": ""}).roles["队长"].recruit_modes
+        带工会 = self._load({"公开招募": True, "工会招募": True, "好友招募": False,
+                          "指定好友招募": False, "指定好友": ""}).roles["队长"].recruit_modes
+
+        self.assertFalse(只公开.needs_friends_tab)
+        self.assertTrue(带工会.needs_friends_tab)
+
+    def test_队员没有这一节(self):
+        self.assertIsNone(self._load(None).roles["队员"].recruit_modes)
+
+
 class 合成规则要跟着当前角色走Tests(unittest.TestCase):
     """`RuntimeConfig.merge_rules` 必须是**当前生效角色**那一套。
 
