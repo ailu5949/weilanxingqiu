@@ -86,8 +86,17 @@ def decide_challenge(snapshot: TeamLobbySnapshot) -> ChallengeDecision:
     if not is_teammate_joined(snapshot):
         return ChallengeDecision.WAIT
 
-    # `challenge_button_enabled` 不再作为放行条件：实测它在有队友与无队友时
-    # 分数完全相同（0.657~1.000 对 0.657~1.000）——挑战按钮本来就一直显示，
-    # 它测的是「按钮在不在」而非「能不能点」。拿它当门槛只会平白挡住流程，
-    # 却挡不住任何真实风险。字段保留供日志排查。
+    # **`challenge_button_enabled` 又变回放行条件了。**
+    #
+    # 它曾经被摘掉，理由是「实测在有队友与无队友时分数完全相同」——那是它还
+    # 走模板匹配的时候：匹配在灰度上做、而 TM_CCOEFF_NORMED 对亮度线性变化
+    # 免疫，金按钮与灰按钮在它眼里几乎一样，那个信号确实只测得出「按钮在不在」。
+    #
+    # 现在它改判**颜色**（实测可点金 0.903~0.917 / 灰 0.000，不可点反过来，
+    # 两者互斥），测的就是「能不能点」了。而彩虹层非要这道闸不可：队员没点
+    # 「准备」之前那颗按钮是灰的，点了没有任何反应——而这个动作没有点击预算，
+    # 会一直点下去（招募频道那个「加入」连点 11 下的翻版）。
+    if not snapshot.challenge_button_enabled:
+        return ChallengeDecision.WAIT
+
     return ChallengeDecision.CHALLENGE

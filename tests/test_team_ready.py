@@ -157,14 +157,19 @@ class ChallengeWaitingTests(unittest.TestCase):
 
         self.assertEqual(decide_challenge(snapshot), ChallengeDecision.WAIT)
 
-    def test_challenge_button_signal_does_not_gate_the_decision(self):
-        """挑战按钮在有无队友时分数完全相同，测的是「在不在」而非「能不能点」。
+    def test_挑战按钮是灰的就等着(self):
+        """**这条曾经是反过来的**，理由是「挑战按钮在有无队友时分数完全相同」。
 
-        拿它当门槛挡不住任何真实风险，却会平白卡住流程。
+        那是它还走模板匹配的时候——匹配在灰度上做，而 TM_CCOEFF_NORMED 对亮度
+        线性变化免疫，金按钮与灰按钮在它眼里几乎一样。改判颜色之后（可点金
+        0.903~0.917 / 灰 0.000，两者互斥），它测的就是「能不能点」了。
+
+        彩虹层非要这道闸不可：队员没点「准备」之前按钮是灰的，点了没有任何反应，
+        而这个动作没有点击预算，会一直点下去。
         """
         snapshot = _joined_lobby(challenge_button_enabled=False)
 
-        self.assertEqual(decide_challenge(snapshot), ChallengeDecision.CHALLENGE)
+        self.assertEqual(decide_challenge(snapshot), ChallengeDecision.WAIT)
 
 
 class TeamReadyEngineTests(unittest.TestCase):
@@ -319,8 +324,8 @@ class SignalDiscriminationTests(unittest.TestCase):
 
         self.assertFalse(is_teammate_joined(snapshot))
 
-    def test_challenge_button_signal_no_longer_blocks(self):
-        """挑战按钮在有无队友时分数完全相同，不能当作放行条件。"""
+    def test_挑战按钮是灰的就不放行(self):
+        """信号从模板换成颜色之后，它测的是「能不能点」——见上面那条的说明。"""
         snapshot = self._snapshot(challenge_button_enabled=False)
 
-        self.assertEqual(decide_challenge(snapshot), ChallengeDecision.CHALLENGE)
+        self.assertEqual(decide_challenge(snapshot), ChallengeDecision.WAIT)

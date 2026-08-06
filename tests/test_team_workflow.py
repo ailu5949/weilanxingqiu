@@ -38,6 +38,8 @@ from wechat_helper.team_workflow import (
     ACTION_GUILD_RECRUIT,
     ACTION_INVITE_FRIENDS,
     ACTION_INVITE_NAMED_FRIEND,
+    ACTION_KICK_TEAMMATE,
+    ACTION_START_BATTLE,
     ACTION_OPEN_FRIENDS_TAB,
     ACTION_PUBLISH_RECRUIT,
     ACTION_SCROLL_FRIEND_LIST,
@@ -1052,6 +1054,97 @@ class 队长四种招募方式Tests(unittest.TestCase):
         engine.reset_session()
 
         self.assertFalse(engine.session.guild_recruited)
+
+
+class 队友不准备就请离Tests(unittest.TestCase):
+    """彩虹层要队员先点「准备」。等满一个超时还没准备，就请离重来一轮。
+
+    计时器**复用「等待队友超时秒数」**：两件事的语义是同一个——等了这么久还没
+    进展就重来。新增第二个配置项的话，以后改其一必然忘了另一项。
+    """
+
+    @staticmethod
+    def _lobby(*, challenge_enabled):
+        from wechat_helper.policy.team_policy import TeamLobbySnapshot
+
+        return TeamLobbySnapshot(
+            invite_placeholder_visible=False,
+            teammate_card_visible=True,
+            kick_button_visible=True,
+            challenge_button_enabled=challenge_enabled,
+            challenge_tickets=25,
+        )
+
+    def test_队友没准备时先等着(self):
+        engine, _controller, _clock = _build_engine(invite_timeout_seconds=60)
+
+        intent = engine.step("TEAM_READY", confidence=0.95,
+                             lobby=self._lobby(challenge_enabled=False))
+
+        self.assertIsNone(intent)
+
+    def test_等满超时就请离(self):
+        engine, _controller, clock = _build_engine(invite_timeout_seconds=60)
+        engine.step("TEAM_READY", confidence=0.95,
+                    lobby=self._lobby(challenge_enabled=False))
+
+        clock.advance(61)
+        intent = engine.step("TEAM_READY", confidence=0.95,
+                             lobby=self._lobby(challenge_enabled=False))
+
+        self.assertEqual(intent.action, ACTION_KICK_TEAMMATE)
+
+    def test_准备好了就挑战_不请离(self):
+        """等了很久但对方终于准备了——那就打，别把人踢掉。"""
+        engine, _controller, clock = _build_engine(invite_timeout_seconds=60)
+        engine.step("TEAM_READY", confidence=0.95,
+                    lobby=self._lobby(challenge_enabled=False))
+
+        clock.advance(61)
+        intent = engine.step("TEAM_READY", confidence=0.95,
+                             lobby=self._lobby(challenge_enabled=True))
+
+        self.assertEqual(intent.action, ACTION_START_BATTLE)
+
+    def test_请离之后重新开一轮邀请(self):
+        """退回待邀请页，幂等标记要清掉，否则不会再发招募。"""
+        engine, _controller, clock = _build_engine(invite_timeout_seconds=60)
+        engine.step("TEAM_READY", confidence=0.95,
+                    lobby=self._lobby(challenge_enabled=False))
+        clock.advance(61)
+        intent = engine.step("TEAM_READY", confidence=0.95,
+                             lobby=self._lobby(challenge_enabled=False))
+
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertFalse(engine.session.recruit_published)
+        self.assertFalse(engine.session.bulk_invited)
+
+    def test_没队友时不会去点请离(self):
+        """还没人进来，那颗按钮根本不在——点了会落在别处。"""
+        from wechat_helper.policy.team_policy import TeamLobbySnapshot
+
+        engine, _controller, clock = _build_engine(invite_timeout_seconds=60)
+        lobby = TeamLobbySnapshot(
+            invite_placeholder_visible=True, teammate_card_visible=False,
+            kick_button_visible=False, challenge_button_enabled=False,
+            challenge_tickets=25)
+        engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
+
+        clock.advance(61)
+        intent = engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
+
+        self.assertNotEqual(getattr(intent, "action", None), ACTION_KICK_TEAMMATE)
+
+    def test_计时从队友进来那一刻起算(self):
+        """不是从进入本局起算——等待队友那一段有它自己的计时器。"""
+        engine, _controller, clock = _build_engine(invite_timeout_seconds=60)
+        clock.advance(500)
+
+        first = engine.step("TEAM_READY", confidence=0.95,
+                            lobby=self._lobby(challenge_enabled=False))
+
+        self.assertIsNone(first, msg="刚看到队友就请离，等于谁都来不及准备")
 
 
 class BossChestTests(unittest.TestCase):

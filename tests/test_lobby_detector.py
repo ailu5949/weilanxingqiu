@@ -191,3 +191,76 @@ class 彩虹层的挑战按钮Tests(unittest.TestCase):
         snapshot = _detector().detect(self._frame(self._SHOTS / "01队长等待窗口.png"))
 
         self.assertFalse(snapshot.challenge_button_enabled)
+
+
+class 请离按钮的落点Tests(unittest.TestCase):
+    """「请离」是队友不准备时唯一的出路，落点必须真的在那颗按钮上。
+
+    与 `MineEntryPointTests` 同一路数：区域当**锚点**够用不等于当**落点**也对
+    ——矿鼠之家入口那次就是框住了旁边的文字牌，点击发得出去、日志写着 executed，
+    只是游戏那边什么都没发生。
+
+    判据是「落点在红按钮的外接框里」，不是「落点那个像素是红的」：按钮正中是
+    「请离」两个**白字**，直接采样像素会得出「不在按钮上」的错误结论。
+    """
+
+    _SHOTS = DEFAULT_SCREENSHOT_ROOT / "组队当队长邀请公会或者指定好友"
+
+    @staticmethod
+    def _red_box(frame):
+        """红按钮的外接框（在挑战按钮上方那一带找）。"""
+        import numpy as np
+
+        width, height = frame.size
+        pixels = np.asarray(frame, dtype=int)
+        red, green, blue = pixels[:, :, 0], pixels[:, :, 1], pixels[:, :, 2]
+        mask = (red > 150) & (red > green + 60) & (red > blue + 60)
+        band = mask[int(height * 0.74) : int(height * 0.82)]
+        columns = np.where(band.mean(axis=0) > 0.15)[0]
+        if columns.size == 0:
+            return None
+        # **行密度只在找到的那几列里算**：按整幅宽度算的话，85 像素宽的按钮
+        # 摊到 598 像素上只有 0.14，会被门槛滤掉。
+        rows = np.where(band[:, columns.min() : columns.max() + 1].mean(axis=1) > 0.3)[0]
+        if rows.size == 0:
+            return None
+        return (
+            columns.min(),
+            int(height * 0.74) + rows.min(),
+            columns.max(),
+            int(height * 0.74) + rows.max(),
+        )
+
+    @staticmethod
+    def _frame(path):
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        with Image.open(path) as source:
+            frame = source.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        return frame
+
+    def test_落点在三种已匹配画面的请离按钮上(self):
+        from wechat_helper.config import load_regions_config
+
+        region = load_regions_config()["请离按钮"]
+        shots = (
+            ("彩虹·未准备", self._SHOTS / "07彩虹关-已经匹配到队友，队友还未准备.png"),
+            ("彩虹·已准备", self._SHOTS / "08彩虹关-已经匹配到队友，队友已准备.png"),
+            ("非彩虹·已匹配", self._SHOTS / "06非彩虹关-已经匹配到队友.png"),
+        )
+
+        for label, path in shots:
+            with self.subTest(画面=label):
+                frame = self._frame(path)
+                box = self._red_box(frame)
+                self.assertIsNotNone(box, msg="这张图里没找到红色的请离按钮")
+                left, top, right, bottom = box
+                x = (region.x + region.width / 2) * frame.width
+                y = (region.y + region.height / 2) * frame.height
+
+                self.assertTrue(
+                    left <= x <= right and top <= y <= bottom,
+                    msg=f"落点 ({x:.0f},{y:.0f}) 不在请离按钮 {box} 里",
+                )

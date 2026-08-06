@@ -337,6 +337,9 @@ class AutomationRunner:
             ACTION_OPEN_FRIENDS_TAB,
             ACTION_GUILD_RECRUIT,
             ACTION_INVITE_FRIENDS,
+            # 队友进来了却迟迟不准备时把他请离。彩虹层要队员先点「准备」，
+            # 等不到就重新招一个。
+            ACTION_KICK_TEAMMATE,
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
@@ -390,6 +393,7 @@ class AutomationRunner:
             ACTION_OPEN_FRIENDS_TAB,
             ACTION_GUILD_RECRUIT,
             ACTION_INVITE_FRIENDS,
+            ACTION_KICK_TEAMMATE,
             ACTION_CLOSE_INVITE_DIALOG,
             ACTION_START_BATTLE,
             ACTION_CLOSE_CHEST,

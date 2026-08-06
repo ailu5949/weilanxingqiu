@@ -156,6 +156,13 @@ ACTION_INVITE_FRIENDS = "好友一键邀请"
 ACTION_INVITE_NAMED_FRIEND = "邀请指定好友"
 ACTION_SCROLL_FRIEND_LIST = "好友列表拖动"
 
+#: 队友进来了却迟迟不准备时，把他请离、重新招一个。
+#:
+#: 彩虹层要队员先点「准备」，队长才点得动「挑战」。等不到准备时既不能干等
+#: （这一局就废在这儿了），也不能盲点挑战（那颗按钮是灰的，点了没反应而且
+#: 没有点击预算，会一直点下去）。请离之后页面退回待邀请页，重新邀请一轮。
+ACTION_KICK_TEAMMATE = "请离按钮"
+
 #: 好友列表连着这么多帧一模一样就当拖到底了。
 #:
 #: **三帧而不是一帧**：拖动之后画面未必立刻刷新（惯性滚动、点击后等待恰好落在
@@ -492,6 +499,8 @@ class TeamWorkflowEngine:
         self._invite_rounds = 0
         #: 好友列表连着拖了几次都没找到指定好友。
         self._friend_scroll_misses = 0
+        #: 看见队友（「请离」按钮出现）的时刻，用于「不准备就请离」的计时。
+        self._teammate_since: float | None = None
         #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
         self._join_attempts = 0
         self._join_rest_until: float | None = None
@@ -551,6 +560,7 @@ class TeamWorkflowEngine:
         self._last_difficulty_view = None
         self._difficulty_repeats = 0
         self._friend_scroll_misses = 0
+        self._teammate_since = None
         self._reset_join_budget()
         self.session.reset()
         self._waiting_since = None
@@ -1103,6 +1113,11 @@ class TeamWorkflowEngine:
             self.session.friends_invited = True
         elif intent.action == ACTION_INVITE_NAMED_FRIEND:
             self.session.named_friend_invited = True
+        elif intent.action == ACTION_KICK_TEAMMATE:
+            # 请离之后页面退回待邀请页：**幂等标记必须清掉**，否则不会再发招募，
+            # 程序会停在一个空队伍前面等一个永远不会来的人。
+            self._teammate_since = None
+            self.reset_session()
         elif intent.action == ACTION_SCROLL_FRIEND_LIST:
             # 拖了一次还没找到人。连着 `MAX_FRIEND_SCROLL_REPEATS` 次就当到底了。
             self._friend_scroll_misses += 1
@@ -1282,7 +1297,12 @@ class TeamWorkflowEngine:
 
         decision = decide_challenge(lobby)
         if decision is ChallengeDecision.CHALLENGE:
+            self._teammate_since = None
             return self._make_intent(ACTION_START_BATTLE, state, confidence)
+
+        kick = self._kick_if_not_ready(state, confidence, lobby)
+        if kick is not None:
+            return kick
         if decision is ChallengeDecision.PAUSE_NO_TICKET:
             self._controller.pause("pause_no_challenge_ticket")
         elif decision is ChallengeDecision.PAUSE_TICKET_UNKNOWN:
@@ -1290,6 +1310,39 @@ class TeamWorkflowEngine:
         else:
             self._log_waiting_reason(lobby)
         return None
+
+    def _kick_if_not_ready(
+        self, state: str, confidence: float, lobby: TeamLobbySnapshot
+    ) -> ActionIntent | None:
+        """队友进来了却迟迟不准备——等满一个超时就请离，重新招一个。
+
+        彩虹层要队员先点「准备」，队长才点得动「挑战」。等不到时既不能干等
+        （这一局就废在这儿了），也不能盲点那颗灰按钮。
+
+        **计时从看见队友那一刻起算**，不是从进入本局起算：等待队友那一段另有
+        自己的计时器（`_waiting_since`），拿它来算的话，刚匹配上就会被请离——
+        谁都来不及准备。
+
+        **没队友时不点**：那颗「请离」按钮根本不在，点了会落在别处。
+
+        计时器复用 `invite_timeout_seconds`（「等待队友超时秒数」）：两件事的
+        语义是同一个——等了这么久还没进展就重来。新增第二个配置项的话，以后
+        改其一必然忘了另一项。
+        """
+        if not lobby.kick_button_visible:
+            self._teammate_since = None
+            return None
+        now = self._clock()
+        if self._teammate_since is None:
+            self._teammate_since = now
+            return None
+        if now - self._teammate_since < self._invite_timeout_seconds:
+            return None
+        logger.info(
+            "队友进来 %.0f 秒还没准备（彩虹层要队员先点「准备」），请离重新招一个",
+            now - self._teammate_since,
+        )
+        return self._make_intent(ACTION_KICK_TEAMMATE, state, confidence)
 
     def _log_waiting_reason(self, lobby: TeamLobbySnapshot) -> None:
         """说明当前在等哪个信号。同一原因只记一次，避免每帧刷屏。
