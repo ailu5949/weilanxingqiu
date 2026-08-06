@@ -833,6 +833,99 @@ class BattlePolicyTests(unittest.TestCase):
         self.assertEqual(choose_battle_action(snapshot), "summon")
 
 
+class 棋盘没坐满就先招满Tests(unittest.TestCase):
+    """**只要还有空的已解锁格子就优先召唤，除非召唤比强化贵。**
+
+    使用者拍板（2026-08-06）。此前的规则是「够了 `min_heroes_on_board` 之后以
+    强化为主」，实机 13:02:11 那一帧 `场上 8/9 格`——明明空着一格，程序却一路
+    点强化。多一个英雄意味着多一次配对机会，而格子本来就靠召唤解锁。
+
+    **这条把费用重新拉回决策**。`summon_cost`/`upgrade_cost` 曾经被降级成「只
+    进日志、不驱动任何决策」，理由是当时唯一用得上它的分支永远得不出不同结论；
+    现在它是这条规则的例外条件，重新有了意义。
+
+    读不出来的费用按「≥1000」处理，因为破千才会被缩写成 `1.0K`——所以
+    「读得出的那个一定更小」。两个都读不出就比不出来，此时**不成立例外**，
+    按主规则召唤：例外要有正面证据才能推翻主规则。
+    """
+
+    def test_有空格且召唤更便宜就召唤(self):
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            summon_cost=175, upgrade_cost=400,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_有空格但召唤更贵就强化(self):
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            summon_cost=400, upgrade_cost=175,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "upgrade")
+
+    def test_坐满了就照旧强化(self):
+        snapshot = _snapshot(
+            hero_count=9, occupied_slots=9, unlocked_slots=9,
+            summon_cost=100, upgrade_cost=400,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "upgrade")
+
+    def test_铺场阶段连费用都不看(self):
+        """场上英雄数不足下限时，召唤再贵也召唤——这一条仍然压过费用。"""
+        snapshot = _snapshot(
+            hero_count=3, occupied_slots=3, unlocked_slots=9,
+            summon_cost=900, upgrade_cost=100,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_召唤费读不出来当作破千(self):
+        """读不出 = 被缩写成 `1.0K` = 至少 1000，比任何读得出的都贵。"""
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            summon_cost=None, upgrade_cost=200,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "upgrade")
+
+    def test_强化费读不出来当作破千(self):
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            summon_cost=200, upgrade_cost=None,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_两个都读不出来时按主规则召唤(self):
+        """比不出贵贱就没有例外可言——例外要有正面证据。"""
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            summon_cost=None, upgrade_cost=None,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_召唤更贵但强化买不起时照样召唤(self):
+        """例外的前提是强化真的做得成，否则就成了干等。"""
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            summon_cost=400, upgrade_cost=175, can_afford_upgrade=False,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "summon")
+
+    def test_合成仍然排在最前面(self):
+        snapshot = _snapshot(
+            hero_count=8, occupied_slots=8, unlocked_slots=9,
+            merge_pair=(0, 1), summon_cost=100, upgrade_cost=400,
+        )
+
+        self.assertEqual(choose_battle_action(snapshot), "merge")
+
+
 class WaitInvariantTests(unittest.TestCase):
     """`wait` 只允许出现在「强化不了**且**召唤不了」的情况下。
 

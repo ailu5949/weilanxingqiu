@@ -771,6 +771,16 @@ class TeamWorkflowEngine:
             logger.info("难度弹框认不出内容，已暂停——不在看不懂的弹框上点击")
             return None
 
+        # **看见它已经勾上了，和「我勾的」一样算数。** 原先只有点击成功那一下才
+        # 记，屏幕上本来就打着勾的层（上一轮勾的、使用者手工勾的）只在当前可见时
+        # 才算数，一滚出视野就又变回「还差」。两层分处一屏两端时就此拉锯：
+        #   还差第12层 → 往下翻 → 还差第8层 → 往上翻 → 还差第12层 …
+        # 实机 12:59 烧掉 11 次拖动，而使用者看到的是「12 层明明选上了，程序一直
+        # 说没选上」。反方向没有风险：勾上的层只可能被**我们自己**点掉，而
+        # `next_layer_to_tick` 从不点已勾的行。
+        self.session.difficulty_ticked |= {
+            row.name for row in recruit.visible_layers if row.ticked and row.name
+        }
         ticked = frozenset(self.session.difficulty_ticked)
         row = next_layer_to_tick(self._difficulty_layers, recruit.visible_layers, ticked)
         if row is not None:

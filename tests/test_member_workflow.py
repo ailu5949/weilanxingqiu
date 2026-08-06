@@ -499,6 +499,34 @@ class SessionMemoryTests(unittest.TestCase):
 
         self.assertTrue(engine.session.difficulty_filtered)
 
+    def test_看见它已经勾上了也要记住(self):
+        """**「我勾的」和「本来就勾着的」一样算数。**
+
+        原先只有 `ACTION_TICK_DIFFICULTY_LAYER` 执行成功那一下才记，屏幕上本来
+        就打着勾的层（上一轮勾的、或使用者手工勾的）只在**当前可见**时才算数，
+        一滚出视野就又变回「还差」。两层分处一屏的两端时就此拉锯：
+
+            12:59:15 还差 第12层；这一屏看见 第8层✓、第9层✓、第10层✓、第11层✓
+            12:59:20 还差 第8层； 这一屏看见 第10层✓、第11层✓、第12层✓
+            12:59:23 还差 第12层；这一屏看见 第8层✓ …
+
+        使用者看到的是「12 层明明选上了，程序一直说没选上」，而拖动预算就这么
+        被烧光。这里模拟两屏没有交集的情形：先看见 第12层 已勾，再拖到只看得见
+        第10、11层 的那一屏——此时不该再认为还差 第12层。
+        """
+        engine = _engine(layers=("第10层", "第11层", "第12层"))
+
+        engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95,
+            recruit=_snapshot(visible_layers=_rows(("第12层", True), ("彩虹1层", False))),
+        )
+        intent = engine.step(
+            "RECRUIT_DIFFICULTY_PICKER", 0.95,
+            recruit=_snapshot(visible_layers=_rows(("第10层", True), ("第11层", True))),
+        )
+
+        self.assertEqual(intent.action, ACTION_CLOSE_DIFFICULTY_PICKER)
+
     def test_a_new_round_forgets_the_previous_filtering(self):
         """上一局筛过不代表这一局筛过——回到主城就是新的一轮。"""
         engine = _engine()

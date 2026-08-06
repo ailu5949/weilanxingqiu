@@ -280,18 +280,19 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(intent.action, ACTION_SUMMON)
 
     def test_opens_upgrade_panel_when_policy_chooses_upgrade(self):
-        """英雄数**够了下限**之后才轮得到强化。
+        """**棋盘坐满**之后才轮得到强化。
 
-        原先这条只给了 `summon_cost=110 > upgrade_cost=100`，靠的是那条「召唤更贵
-        就先强化」的规则——它已经删了（场上英雄数下限压过它之后再也得不出不同
-        结论）。现在把英雄数抬到下限之上，测的才是「该强化时真的去开强化面板」。
+        这条只验接线（该强化时真的去开强化面板），所以局面要跟着规则走，改过
+        两轮：先是靠「召唤更贵就先强化」——那条删了；再是靠「英雄数够了下限」
+        ——使用者 2026-08-06 把它改成了「棋盘没坐满就先招满」，于是 6/9 格
+        又变回召唤。现在用坐满的盘面，它在任何一版规则下都该强化。
         """
         engine, _, _ = _build_engine()
 
         intent = engine.step(
             "BATTLE",
             confidence=0.95,
-            battle=_battle(hero_count=6, occupied_slots=6, unlocked_slots=9),
+            battle=_battle(hero_count=9, occupied_slots=9, unlocked_slots=9),
         )
 
         self.assertIsNotNone(intent)
