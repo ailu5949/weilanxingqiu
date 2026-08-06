@@ -44,11 +44,21 @@ DEFAULT_SHOT_ROOT = Path(__file__).resolve().parents[1] / "用户游戏截图"
 
 #: 取材图：两颗按钮都在的那一版（胜利结算）。
 _SOURCE_SHOT = "Windows图9_胜利结算.png"
+#: 彩虹层的胜利结算：头像下面多一个宝箱。宝箱模板取自它。
+_CHEST_SHOT = "彩虹关卡胜利结算，需要先开宝箱.png"
 
 #: 「双倍奖励」整颗按钮。它不挪位置——只会整个消失——所以按钮体当模板没问题。
 _DOUBLE_REWARD_BOX = Region(0.138, 0.915, 0.309, 0.051)
 #: 「返回」**两个字**。整颗按钮在两种版式里尺寸不同，字却一样。
 _BACK_TEXT_BOX = Region(0.672, 0.925, 0.118, 0.033)
+
+#: 宝箱。**彩虹层打赢才有**，就在自己头像的下面。
+#: 不先开它，点「返回」没有任何反应（使用者实测）。
+_CHEST_BOX = Region(100 / 598, 500 / 1116, 132 / 598, 112 / 1116)
+#: 宝箱的搜索带：只在自己那一侧找，别把队友那边的东西也算进来。
+_CHEST_BAND = Region(60 / 598, 470 / 1116, 240 / 598, 180 / 1116)
+#: 宝箱的分数线。实测有箱 1.000、没箱 0.266~0.294，中间空着 0.7。
+_CHEST_THRESHOLD = 0.70
 
 #: 底部搜索带。按钮会在这条带子里左右挪，所以搜索范围必须横跨整幅。
 #: 上下沿实测：三种画面的黄色按钮都落在 y 0.915~0.972。
@@ -88,6 +98,7 @@ class ResultDetector:
             self._reference_width = image.width
         self._matcher.register("双倍奖励按钮", _crop(root, _SOURCE_SHOT, _DOUBLE_REWARD_BOX))
         self._matcher.register("返回文字", _crop(root, _SOURCE_SHOT, _BACK_TEXT_BOX))
+        self._matcher.register("宝箱", _crop(root, _CHEST_SHOT, _CHEST_BOX))
 
     def detect(self, frame: Image.Image) -> ResultSnapshot:
         return ResultSnapshot(
@@ -95,10 +106,18 @@ class ResultDetector:
                 frame, "双倍奖励按钮", self._double_reward_threshold
             ),
             back_point=self._locate(frame, "返回文字", self._back_threshold),
+            chest_point=self._locate(
+                frame, "宝箱", _CHEST_THRESHOLD, band=_CHEST_BAND
+            ),
         )
 
     def _locate(
-        self, frame: Image.Image, key: str, threshold: float
+        self,
+        frame: Image.Image,
+        key: str,
+        threshold: float,
+        *,
+        band: Region | None = None,
     ) -> tuple[int, int] | None:
         """在底部整条带子里找它，返回中心点；找不到返回 ``None``。
 
@@ -113,7 +132,7 @@ class ResultDetector:
         detection = self._matcher.locate(
             frame,
             key,
-            _BOTTOM_BAND,
+            band if band is not None else _BOTTOM_BAND,
             threshold=threshold,
             scale=frame.width / self._reference_width,
         )

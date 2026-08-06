@@ -55,6 +55,7 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import ACTION_MERGE
+from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
@@ -281,7 +282,8 @@ class AutomationRunner:
         #: 取当前日期用，注入是为了让测试不依赖今天是几号。
         self._now = now if now is not None else datetime.now
         #: 上一帧的已确认状态，用来只在**进入**结算页那一次留档。
-        self._last_state_for_record: str | None = None
+        #: 这一局的结算页留档存过了没有。离开结算页时清掉。
+        self._recorded_this_result = False
         #: 逐格记住已经认出来的「英雄 + 星级」，用来扛过攻击动画。
         #:
         #: 战斗里英雄一直在攻击，任意一帧都有若干格在动画中，识别分数被压到
@@ -597,7 +599,6 @@ class AutomationRunner:
 
         self._log_state_change(state, detection.confidence)
 
-        self._record_battle_result(frame, state)
 
         if state in OUT_OF_BATTLE_STATES:
             # 已经回到大厅／主城：上一局的解锁进度与僵局确认都不作数了。
@@ -734,6 +735,12 @@ class AutomationRunner:
                 note="本帧无动作",
             )
 
+        # **结算页留档挪到「要点返回」这一帧**，不再是进入结算页那一帧。
+        # 彩虹层打赢时头像下面有宝箱，进页那一刻箱子还没开——存下来的图里
+        # 少了开箱拿到的东西。而「要点返回」这一帧，箱子已经开完、双倍奖励
+        # 也领过了，正是这一局最终结果的样子。
+        self._record_battle_result(frame, state, intent)
+
         self._log_intent(intent, state)
         self._executor.confirm_state(self._engine.current_state, self._engine.state_version)
         outcome = self._executor.execute(intent)
@@ -760,21 +767,34 @@ class AutomationRunner:
             return {}
         return {"mine": mine, "badge": badge, "shop": shop}
 
-    def _record_battle_result(self, frame: Image.Image, state: str) -> None:
+    def _record_battle_result(
+        self, frame: Image.Image, state: str, intent: ActionIntent | None
+    ) -> None:
         """开启开关时，把结算页存成 ``战斗记录/年-月-日/时分秒_胜利.png``。
 
-        **只在进入结算页那一次存**：结算页会停留好几秒，按帧存就是几十张一模
-        一样的图。判据是"上一帧不是这个状态"，因此下一局再打到结算页会重新存。
+        **判据是「这一帧决定要点返回了」**，不是「刚进结算页」。彩虹层打赢时
+        自己头像下面有个宝箱，进页那一刻箱子还没开——照进页存的话，图里少了
+        开箱拿到的东西，而那正是这一局最值钱的部分。等到要点返回时，箱子已经
+        开完、双倍奖励也领过了。
+
+        一局只存一张：置位一个标记，离开结算页时清掉。
 
         存盘失败**不打断流程**（硬盘满、目录没权限、路径非法……）：留档是附带
         功能，为它把一局打断不值得。失败只记一条警告。
         """
-        previous, self._last_state_for_record = self._last_state_for_record, state
-        if self._battle_result_dir is None or state == previous:
+        if self._battle_result_dir is None:
             return
         outcome = BATTLE_RESULT_STATES.get(state)
         if outcome is None:
+            # 不在结算页：下一次进结算页要重新存一张。
+            self._recorded_this_result = False
             return
+        if self._recorded_this_result:
+            return
+        if intent is None or intent.action != ACTION_RETURN_TO_LOBBY:
+            # 还没轮到点返回——彩虹层这时候多半还在开箱。
+            return
+        self._recorded_this_result = True
 
         stamp = self._now()
         target = self._battle_result_dir / stamp.strftime("%Y-%m-%d")

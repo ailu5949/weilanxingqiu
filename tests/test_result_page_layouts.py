@@ -51,6 +51,9 @@ _LAYOUT_A = _SHOTS / "Windows图9_胜利结算.png"
 _LAYOUT_B = _SHOTS / "胜利结算_双倍奖励用完.png"
 #: 失败结算（版式 A）。它与胜利页共用同一套按钮布局，同样会碰上版式 B。
 _FAILURE = _SHOTS / "战斗失败.png"
+#: 彩虹层的胜利结算：头像下面多一个宝箱，**不先开箱直接点返回没有用**；
+#: 而且这一页**没有右上角那个「加好友」图标**。
+_RAINBOW = _SHOTS / "彩虹关卡胜利结算，需要先开宝箱.png"
 
 
 def _frame(path: Path) -> Image.Image:
@@ -78,6 +81,16 @@ class 两种版式都要认得出Tests(unittest.TestCase):
 
     def test_有双倍奖励的胜利页不受影响(self):
         result = self.classifier.classify(_frame(_LAYOUT_A))
+
+        self.assertEqual(result.state, "VICTORY_RESULT")
+
+    def test_彩虹层的胜利页也认得出(self):
+        """这一页**没有「加好友」图标**（实测 0.102），原先拿它当必中锚点，
+        于是彩虹层每打赢一局都判 UNKNOWN、20 秒宽限过后暂停。
+
+        换成「本层波次」那一行——三种版式都有（0.948~1.000）。
+        """
+        result = self.classifier.classify(_frame(_RAINBOW))
 
         self.assertEqual(result.state, "VICTORY_RESULT")
 
@@ -147,6 +160,34 @@ class 返回按钮两种版式都要点得中Tests(unittest.TestCase):
         self.assertTrue(self._is_button(_frame(_FAILURE), self._click_point()))
 
 
+class 宝箱要先开Tests(unittest.TestCase):
+    """彩虹层打赢后头像下面会有一个宝箱，**不先开箱直接点返回没有用**。
+
+    使用者实测：点了宝箱、等 5 秒动画，再点返回才回得到匹配页。原先程序只会
+    一个劲点「返回」——而这个动作没有点击预算，会一直点下去。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from wechat_helper.result_detector import ResultDetector
+
+        cls.detector = ResultDetector()
+
+    def test_有宝箱时给出它的位置(self):
+        snapshot = self.detector.detect(_frame(_RAINBOW))
+
+        self.assertIsNotNone(snapshot.chest_point)
+
+    def test_没宝箱的胜利页不会误报(self):
+        """误报的后果是点在队友头像那一带，那里什么都没有——白点一次。"""
+        for name, path in (("有双倍奖励", _LAYOUT_A), ("次数用完", _LAYOUT_B)):
+            with self.subTest(版式=name):
+                self.assertIsNone(self.detector.detect(_frame(path)).chest_point)
+
+    def test_失败页不会误报(self):
+        self.assertIsNone(self.detector.detect(_frame(_FAILURE)).chest_point)
+
+
 class 结算页识别器Tests(unittest.TestCase):
     """量出「双倍奖励在不在」与「返回在哪」。
 
@@ -186,6 +227,49 @@ class 结算页识别器Tests(unittest.TestCase):
 
         self.assertIsNotNone(double)
         self.assertAlmostEqual(back[0], 0.726, delta=0.02)
+
+
+class 宝箱排在最前Tests(unittest.TestCase):
+    """有箱子就先开箱——**它排在双倍奖励和返回之前**。
+
+    不先开箱，点「返回」没有任何反应（使用者实测）。而「返回」这个动作没有
+    点击预算，漏掉这一步就是一个劲点返回、永远回不去匹配页。
+    """
+
+    @staticmethod
+    def _decide(*, chest, switch_on=False):
+        from wechat_helper.policy.result_policy import (
+            ResultSnapshot,
+            next_result_action,
+        )
+
+        return next_result_action(
+            claim_double_reward=switch_on,
+            already_claimed=False,
+            snapshot=ResultSnapshot(
+                double_reward_point=(174, 1048),
+                back_point=(306, 1048),
+                chest_point=(180, 560) if chest else None,
+            ),
+        )
+
+    def test_有箱子就先开箱(self):
+        from wechat_helper.policy.result_policy import ResultAction
+
+        self.assertIs(self._decide(chest=True), ResultAction.OPEN_CHEST)
+
+    def test_开箱排在双倍奖励之前(self):
+        """双倍奖励也点不动——那一页要先把箱子开了。"""
+        from wechat_helper.policy.result_policy import ResultAction
+
+        self.assertIs(
+            self._decide(chest=True, switch_on=True), ResultAction.OPEN_CHEST
+        )
+
+    def test_没箱子就照旧(self):
+        from wechat_helper.policy.result_policy import ResultAction
+
+        self.assertIs(self._decide(chest=False), ResultAction.RETURN)
 
 
 class 结算页三条规则Tests(unittest.TestCase):

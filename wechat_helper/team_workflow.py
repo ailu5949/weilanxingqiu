@@ -163,6 +163,21 @@ ACTION_SCROLL_FRIEND_LIST = "好友列表拖动"
 #: 没有点击预算，会一直点下去）。请离之后页面退回待邀请页，重新邀请一轮。
 ACTION_KICK_TEAMMATE = "请离按钮"
 
+#: 彩虹层结算页上自己头像下面那个宝箱。**不先开它，点「返回」没有任何反应。**
+#: 落点由 `ResultDetector` 现场量，不查表。
+ACTION_OPEN_RESULT_CHEST = "结算宝箱"
+
+#: 「返回」点了没反应时，隔多久再试一次。
+#:
+#: 开箱之后有约 5 秒动画，动画没跑完「返回」是点不动的。连着点毫无意义，
+#: 只会把点击预算烧在动画上。
+RESULT_RETURN_RETRY_SECONDS = 2.0
+#: 试满这么多次就说一句「多半是开箱卡住了」。
+#:
+#: **说完不暂停**，继续按同样的节奏试：一局都打完了却停在结算页上，挂机就断了；
+#: 而这一页除了「返回」也没有别的出路。说出来是为了让人看日志时知道卡在哪。
+MAX_RESULT_RETURN_ATTEMPTS = 3
+
 #: 好友列表连着这么多帧一模一样就当拖到底了。
 #:
 #: **三帧而不是一帧**：拖动之后画面未必立刻刷新（惯性滚动、点击后等待恰好落在
@@ -503,6 +518,10 @@ class TeamWorkflowEngine:
         self._teammate_since: float | None = None
         #: 这一轮的招募方式说过了没有。每轮说一次，不是每帧。
         self._recruit_modes_logged = False
+        #: 结算页上「返回」点了几次、上一次什么时候点的。离开结算页就清零。
+        self._return_attempts = 0
+        self._last_return_at: float | None = None
+        self._return_warned = False
         #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
         self._join_attempts = 0
         self._join_rest_until: float | None = None
@@ -608,6 +627,9 @@ class TeamWorkflowEngine:
                 # 离开宝箱页：下一次开箱是新的一轮，等待重新计时。
                 self._chest_attempt_at = None
             if self._current_state in RESULT_STATES:
+                # 离开结算页：返回重试计数重新开始。**只认离开**——停在这一页
+                # 的那几帧本来就该继续数。
+                self._reset_return_budget()
                 # 结算页结束即一局结束，回到组队大厅就是新的一局：本局的
                 # 幂等标记必须清零，否则下一局不会再发布招募、也不会再挑战。
                 self.reset_session()
@@ -1116,6 +1138,9 @@ class TeamWorkflowEngine:
             self.session.friends_invited = True
         elif intent.action == ACTION_INVITE_NAMED_FRIEND:
             self.session.named_friend_invited = True
+        elif intent.action == ACTION_RETURN_TO_LOBBY:
+            self._return_attempts += 1
+            self._last_return_at = self._clock()
         elif intent.action == ACTION_KICK_TEAMMATE:
             # 请离之后页面退回待邀请页：**幂等标记必须清掉**，否则不会再发招募，
             # 程序会停在一个空队伍前面等一个永远不会来的人。
@@ -1314,6 +1339,16 @@ class TeamWorkflowEngine:
         else:
             self._log_waiting_reason(lobby)
         return None
+
+    def _reset_return_budget(self) -> None:
+        self._return_attempts = 0
+        self._last_return_at = None
+        self._return_warned = False
+
+    @property
+    def result_return_attempts(self) -> int:
+        """结算页上「返回」已经点了几次。供测试与排查用。"""
+        return self._return_attempts
 
     def _log_recruit_modes_once(self) -> None:
         """每轮说一次「这一轮用哪几种方式招人」。
@@ -1600,6 +1635,14 @@ class TeamWorkflowEngine:
             already_claimed=self.session.double_reward_claimed,
             snapshot=result,
         )
+        if action is ResultAction.OPEN_CHEST:
+            return replace(
+                self._make_intent(ACTION_OPEN_RESULT_CHEST, state, confidence),
+                kind=ActionKind.CLICK_AT,
+                point=result.chest_point,
+                reason="先把宝箱开了，不然点返回没反应",
+            )
+
         if action is ResultAction.CLAIM_DOUBLE:
             return replace(
                 self._make_intent(ACTION_CLAIM_DOUBLE_REWARD, state, confidence),
@@ -1619,6 +1662,24 @@ class TeamWorkflowEngine:
         ——认出来了也点不中。量不出来时退回登记坐标，它取在两个区间的交集里，
         两种版式都落得进去。
         """
+        now = self._clock()
+        if (
+            self._last_return_at is not None
+            and now - self._last_return_at < RESULT_RETURN_RETRY_SECONDS
+        ):
+            # 上一下刚点过。开箱动画要跑完（约 5 秒），连着点毫无意义。
+            return None
+        if (
+            self._return_attempts == MAX_RESULT_RETURN_ATTEMPTS
+            and not self._return_warned
+        ):
+            self._return_warned = True
+            logger.warning(
+                "「返回」点了 %s 次还停在结算页，多半是宝箱的开箱动画卡住了——继续按 %.0f 秒"
+                "一次重试（这一页除了返回没有别的出路，不暂停）",
+                self._return_attempts,
+                RESULT_RETURN_RETRY_SECONDS,
+            )
         if result is not None and result.back_point is not None:
             return replace(
                 self._make_intent(ACTION_RETURN_TO_LOBBY, state, confidence),

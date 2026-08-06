@@ -239,6 +239,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "战斗邀请弹框关闭",  # 同上，红叉由 InviteDetector 量出
             "邀请指定好友",  # 好友列表在滚，那一行的位置由 InviteDialogDetector 现场量
             "好友列表拖动",  # 拖动手势，起止点由 InviteDialogDetector 量出
+            "结算宝箱",  # 彩虹层结算页上那个箱子，落点由 ResultDetector 现场量
         }
     )
 

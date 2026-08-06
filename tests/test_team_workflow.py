@@ -41,6 +41,7 @@ from wechat_helper.team_workflow import (
     ACTION_KICK_TEAMMATE,
     ACTION_START_BATTLE,
     ACTION_OPEN_FRIENDS_TAB,
+    ACTION_OPEN_RESULT_CHEST,
     ACTION_PUBLISH_RECRUIT,
     ACTION_SCROLL_FRIEND_LIST,
     ACTION_CLOSE_INVITE_DIALOG,
@@ -1145,6 +1146,93 @@ class 队友不准备就请离Tests(unittest.TestCase):
                             lobby=self._lobby(challenge_enabled=False))
 
         self.assertIsNone(first, msg="刚看到队友就请离，等于谁都来不及准备")
+
+
+class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
+    """彩虹层打赢后头像下面有宝箱，**不先开它点返回没有任何反应**。
+
+    开箱之后约 5 秒动画，动画完了「返回」才管用。返回点了没反应就等 2 秒再试，
+    最多 3 次——多半是开箱动画卡住了。
+    """
+
+    @staticmethod
+    def _snapshot(*, chest):
+        from wechat_helper.policy.result_policy import ResultSnapshot
+
+        return ResultSnapshot(
+            double_reward_point=(174, 1048),
+            back_point=(306, 1048),
+            chest_point=(180, 560) if chest else None,
+        )
+
+    def test_有宝箱时先点宝箱(self):
+        engine, _controller, _clock = _build_engine()
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                             result=self._snapshot(chest=True))
+
+        self.assertEqual(intent.action, ACTION_OPEN_RESULT_CHEST)
+        self.assertEqual(intent.point, (180, 560))
+
+    def test_开完箱子才返回(self):
+        engine, _controller, _clock = _build_engine()
+        first = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=True))
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        after = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=False))
+
+        self.assertEqual(after.action, ACTION_RETURN_TO_LOBBY)
+
+    def test_返回点了没反应就等两秒再试(self):
+        """连着点没有意义——开箱动画要跑完。"""
+        engine, _controller, clock = _build_engine()
+        first = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=False))
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        immediately = engine.step("VICTORY_RESULT", confidence=0.95,
+                                  result=self._snapshot(chest=False))
+        clock.advance(2.5)
+        later = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=False))
+
+        self.assertIsNone(immediately)
+        self.assertEqual(later.action, ACTION_RETURN_TO_LOBBY)
+
+    def test_试满三次就说一句(self):
+        """再点下去也没用，但**不暂停**——一局打完了停在这儿，挂机就断了。"""
+        engine, _controller, clock = _build_engine()
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            for _ in range(4):
+                intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                     result=self._snapshot(chest=False))
+                if intent is not None:
+                    engine.notify_result(intent, ActionOutcome.EXECUTED)
+                clock.advance(2.5)
+
+        self.assertTrue(
+            any("宝箱" in line for line in captured.output),
+            msg=f"点满三次要说清可能是开箱卡住了：{captured.output}")
+
+    def test_离开结算页就重新计数(self):
+        engine, _controller, clock = _build_engine()
+        for _ in range(3):
+            intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                 result=self._snapshot(chest=False))
+            if intent is not None:
+                engine.notify_result(intent, ActionOutcome.EXECUTED)
+            clock.advance(2.5)
+
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+        again = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=False))
+
+        self.assertEqual(engine.result_return_attempts, 0)
+        # 上一次点击的时刻也要清掉，否则新的一局第一帧会被那道 2 秒闸挡住。
+        self.assertIsNotNone(again)
 
 
 class BossChestTests(unittest.TestCase):
