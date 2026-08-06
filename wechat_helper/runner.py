@@ -49,11 +49,13 @@ from wechat_helper.policy.battle_policy import (
 )
 from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
+from wechat_helper.invite_dialog_detector import InviteDialogDetector
 from wechat_helper.result_detector import ResultDetector
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import ACTION_MERGE
+from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -216,6 +218,7 @@ class AutomationRunner:
         invite_detector=None,
         member_waiting_detector=None,
         result_detector=None,
+        invite_dialog_detector=None,
         mine_detector=None,
         badge_detector=None,
         shop_detector=None,
@@ -248,6 +251,8 @@ class AutomationRunner:
         #: 结算页底部那一条（双倍奖励在不在、「返回」在哪）。两种版式的按钮
         #: 位置不同，固定坐标点不中，见 `result_detector`。
         self._result_detector = result_detector
+        #: 组队邀请窗（推荐／好友两个页签、指定好友那一行）。
+        self._invite_dialog_detector = invite_dialog_detector
         #: 日常任务·矿鼠之家的两个识别器。缺省为 None——直接构造 runner 的测试
         #: 大多与采矿无关，强求它们提供只会让每个测试都多背两行样板。
         self._mine_detector = mine_detector
@@ -326,6 +331,12 @@ class AutomationRunner:
         from wechat_helper.team_workflow import (
             ACTION_BULK_INVITE,
             ACTION_CLOSE_INVITE_DIALOG,
+            # 队长的另外三种招募方式。**只有这三个是固定坐标**——「邀请指定
+            # 好友」与「好友列表拖动」的坐标由视觉层现场给（CLICK_AT/DRAG），
+            # 与招募频道那个「加入」同一条。
+            ACTION_OPEN_FRIENDS_TAB,
+            ACTION_GUILD_RECRUIT,
+            ACTION_INVITE_FRIENDS,
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
@@ -376,6 +387,9 @@ class AutomationRunner:
             ACTION_OPEN_INVITE_LIST,
             ACTION_PUBLISH_RECRUIT,
             ACTION_BULK_INVITE,
+            ACTION_OPEN_FRIENDS_TAB,
+            ACTION_GUILD_RECRUIT,
+            ACTION_INVITE_FRIENDS,
             ACTION_CLOSE_INVITE_DIALOG,
             ACTION_START_BATTLE,
             ACTION_CLOSE_CHEST,
@@ -470,6 +484,13 @@ class AutomationRunner:
             invite_detector=InviteDetector(),
             member_waiting_detector=MemberWaitingDetector(),
             result_detector=ResultDetector(),
+            invite_dialog_detector=InviteDialogDetector(
+                friend_name=(
+                    config.roles["队长"].recruit_modes.friend_name
+                    if config.roles["队长"].recruit_modes is not None
+                    else ""
+                )
+            ),
             mine_detector=MineDetector(),
             shop_detector=MineShopDetector(),
             badge_detector=MainCityBadgeDetector(),
@@ -636,6 +657,26 @@ class AutomationRunner:
             )
             logger.debug("结算页快照：%s", result)
 
+        # 组队邀请窗。两个页签各是一个状态，指定好友那一行的坐标由这里现场量。
+        # **坐标要换算回实际客户区**——它是从缩放后的画面上量出来的。
+        invite_dialog = None
+        if state in INVITE_DIALOG_STATES and self._invite_dialog_detector is not None:
+            raw = self._invite_dialog_detector.detect(frame)
+            from dataclasses import replace as _replace_invite
+
+            named = raw.named_friend
+            if named is not None:
+                named = _replace_invite(
+                    named, invite_point=self._scale_point(named.invite_point)
+                )
+            invite_dialog = _replace_invite(
+                raw,
+                named_friend=named,
+                scroll_from=self._scale_point(raw.scroll_from),
+                scroll_to=self._scale_point(raw.scroll_to),
+            )
+            logger.debug("邀请窗快照：%s", invite_dialog)
+
         # 日常任务·矿鼠之家。矿区页认底部那颗按钮，主城认矿鼠之家图标上的气泡。
         # **只在对应页面跑**：这两处模板匹配对别的页面毫无意义，每帧都跑纯属浪费。
         mine = (
@@ -673,6 +714,7 @@ class AutomationRunner:
             state, detection.confidence, lobby, cards, battle, recruit,
             **self._member_kwargs(member_waiting),
             **self._result_kwargs(result),
+            **self._invite_dialog_kwargs(invite_dialog),
             **self._invite_kwargs(invite),
             **self._daily_kwargs(mine, badge, shop),
         )
@@ -770,6 +812,12 @@ class AutomationRunner:
             accept_points=tuple(self._scale_point(p) for p in invite.accept_points),
             close_point=self._scale_point(invite.close_point),
         )
+
+    def _invite_dialog_kwargs(self, invite_dialog) -> dict:
+        """没接这个识别器就别给引擎塞它不认识的参数。判据同 `_member_kwargs`。"""
+        if self._invite_dialog_detector is None:
+            return {}
+        return {"invite_dialog": invite_dialog}
 
     def _result_kwargs(self, result) -> dict:
         """没接这个识别器就别给引擎塞它不认识的参数。判据同 `_member_kwargs`。"""

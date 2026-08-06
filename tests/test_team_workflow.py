@@ -31,8 +31,16 @@ from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
+from wechat_helper.invite_dialog_detector import InviteTab
 from wechat_helper.team_workflow import (
     ACTION_CLAIM_DOUBLE_REWARD,
+    ACTION_BULK_INVITE,
+    ACTION_GUILD_RECRUIT,
+    ACTION_INVITE_FRIENDS,
+    ACTION_INVITE_NAMED_FRIEND,
+    ACTION_OPEN_FRIENDS_TAB,
+    ACTION_PUBLISH_RECRUIT,
+    ACTION_SCROLL_FRIEND_LIST,
     ACTION_CLOSE_INVITE_DIALOG,
     ACTION_MERGE,
     ACTION_OPEN_INVITE_LIST,
@@ -77,6 +85,7 @@ def _build_engine(
     min_confidence: float = 0.88,
     team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
     claim_double_reward: bool = False,
+    recruit_modes=None,
     skill_priorities=None,
     slot_point=None,
     unknown_grace_seconds: float = 0.0,
@@ -90,6 +99,7 @@ def _build_engine(
         min_confidence=min_confidence,
         team_mode=team_mode,
         claim_double_reward=claim_double_reward,
+        recruit_modes=recruit_modes,
         skill_priorities=skill_priorities if skill_priorities is not None else _PRIORITIES,
         slot_point=slot_point,
         unknown_grace_seconds=unknown_grace_seconds,
@@ -893,6 +903,155 @@ class DoubleRewardSwitchTests(unittest.TestCase):
         intent = engine.step("FAILURE_RESULT", confidence=0.95, result=self._seen())
 
         self.assertEqual(intent.action, "返回按钮")
+
+
+class 队长四种招募方式Tests(unittest.TestCase):
+    """按勾选的组合，一轮里依次把邀请发出去。
+
+    顺序：推荐页的公开招募 → 切好友页 → 工会 → 好友一键 → 指定好友 → 关窗。
+    """
+
+    @staticmethod
+    def _snapshot(tab, **kw):
+        from wechat_helper.invite_dialog_detector import InviteDialogSnapshot
+
+        base = dict(tab=tab, named_friend=None,
+                    scroll_from=(250, 500), scroll_to=(250, 381))
+        base.update(kw)
+        return InviteDialogSnapshot(**base)
+
+    @staticmethod
+    def _row(*, on_cooldown=False):
+        from wechat_helper.invite_dialog_detector import FriendRow
+
+        return FriendRow(name="少艾", invite_point=(470, 356), on_cooldown=on_cooldown)
+
+    def _engine(self, **modes):
+        from wechat_helper.config import CaptainRecruitModes
+
+        base = dict(public=True, guild=False, friends=False,
+                    named_friend=False, friend_name="")
+        base.update(modes)
+        return _build_engine(recruit_modes=CaptainRecruitModes(**base))[0]
+
+    def _run(self, engine, state, snapshot, times):
+        """连着走 N 帧，每帧回填成功；返回动作名列表。"""
+        actions = []
+        for _ in range(times):
+            intent = engine.step(state, confidence=0.95, invite_dialog=snapshot)
+            if intent is None:
+                actions.append(None)
+                continue
+            actions.append(intent.action)
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return actions
+
+    def test_只开公开时与从前完全一样(self):
+        """默认配置的行为一个字都不能变。"""
+        engine = self._engine()
+
+        actions = self._run(engine, "INVITE_DIALOG",
+                            self._snapshot(InviteTab.RECOMMEND), 3)
+
+        self.assertEqual(
+            actions,
+            [ACTION_PUBLISH_RECRUIT, ACTION_BULK_INVITE, ACTION_CLOSE_INVITE_DIALOG],
+        )
+
+    def test_没接识别器时也照老样子走(self):
+        """直接构造引擎的老调用方没有这份快照，行为必须与从前一致。"""
+        engine = self._engine()
+
+        first = engine.step("INVITE_DIALOG", confidence=0.95)
+        engine.notify_result(first, ActionOutcome.EXECUTED)
+        second = engine.step("INVITE_DIALOG", confidence=0.95)
+
+        self.assertEqual(first.action, ACTION_PUBLISH_RECRUIT)
+        self.assertEqual(second.action, ACTION_BULK_INVITE)
+
+    def test_开了工会就会去切页签(self):
+        engine = self._engine(guild=True)
+
+        actions = self._run(engine, "INVITE_DIALOG",
+                            self._snapshot(InviteTab.RECOMMEND), 3)
+
+        self.assertEqual(actions[-1], ACTION_OPEN_FRIENDS_TAB)
+
+    def test_好友页依次做工会与一键邀请(self):
+        engine = self._engine(public=False, guild=True, friends=True)
+
+        actions = self._run(engine, "INVITE_DIALOG_FRIENDS",
+                            self._snapshot(InviteTab.FRIENDS), 3)
+
+        self.assertEqual(
+            actions,
+            [ACTION_GUILD_RECRUIT, ACTION_INVITE_FRIENDS, ACTION_CLOSE_INVITE_DIALOG],
+        )
+
+    def test_指定好友的点击带着量出来的坐标(self):
+        engine = self._engine(public=False, named_friend=True, friend_name="少艾")
+
+        intent = engine.step("INVITE_DIALOG_FRIENDS", confidence=0.95,
+                             invite_dialog=self._snapshot(InviteTab.FRIENDS,
+                                                          named_friend=self._row()))
+
+        self.assertEqual(intent.action, ACTION_INVITE_NAMED_FRIEND)
+        self.assertEqual(intent.kind, ActionKind.CLICK_AT)
+        self.assertEqual(intent.point, (470, 356))
+
+    def test_冷却中就跳过他直接关窗(self):
+        engine = self._engine(public=False, named_friend=True, friend_name="少艾")
+
+        intent = engine.step(
+            "INVITE_DIALOG_FRIENDS", confidence=0.95,
+            invite_dialog=self._snapshot(InviteTab.FRIENDS,
+                                         named_friend=self._row(on_cooldown=True)))
+
+        self.assertEqual(intent.action, ACTION_CLOSE_INVITE_DIALOG)
+
+    def test_找不到人就拖列表(self):
+        engine = self._engine(public=False, named_friend=True, friend_name="少艾")
+
+        intent = engine.step("INVITE_DIALOG_FRIENDS", confidence=0.95,
+                             invite_dialog=self._snapshot(InviteTab.FRIENDS))
+
+        self.assertEqual(intent.action, ACTION_SCROLL_FRIEND_LIST)
+        self.assertEqual(intent.kind, ActionKind.DRAG)
+        self.assertEqual(intent.drag_from, (250, 500))
+        self.assertEqual(intent.drag_to, (250, 381))
+
+    def test_连着拖不动就当拖到底(self):
+        """与难度弹框同一条：**三帧而不是一帧**——拖动之后画面未必立刻刷新
+        （惯性滚动、点击后等待恰好落在动画中间），一帧相同就收手会把正常滚动
+        误判成卡住。"""
+        engine = self._engine(public=False, named_friend=True, friend_name="少艾")
+        snapshot = self._snapshot(InviteTab.FRIENDS)
+
+        actions = self._run(engine, "INVITE_DIALOG_FRIENDS", snapshot, 6)
+
+        self.assertIn(ACTION_CLOSE_INVITE_DIALOG, actions)
+        self.assertGreaterEqual(
+            actions.count(ACTION_SCROLL_FRIEND_LIST), 3,
+            msg=f"一帧就收手会把正常滚动误判成拖不动：{actions}")
+
+    def test_认不出页签就等下一帧(self):
+        engine = self._engine()
+
+        intent = engine.step("INVITE_DIALOG", confidence=0.95,
+                             invite_dialog=self._snapshot(None))
+
+        self.assertIsNone(intent)
+
+    def test_重来一轮时把好友页那几项也清掉(self):
+        """等不到人重新邀请时，只清公开招募那两个标记是不够的。"""
+        engine = self._engine(public=False, guild=True)
+        self._run(engine, "INVITE_DIALOG_FRIENDS",
+                  self._snapshot(InviteTab.FRIENDS), 1)
+        self.assertTrue(engine.session.guild_recruited)
+
+        engine.reset_session()
+
+        self.assertFalse(engine.session.guild_recruited)
 
 
 class BossChestTests(unittest.TestCase):

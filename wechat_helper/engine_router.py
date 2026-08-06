@@ -218,6 +218,7 @@ class EngineRouter:
         member_waiting=None,
         invite=None,
         result=None,
+        invite_dialog=None,
     ) -> ActionIntent | None:
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
@@ -235,7 +236,8 @@ class EngineRouter:
         if not self._daily_enabled:
             # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
             return self._team_step(
-                state, confidence, lobby, cards, battle, recruit, member_waiting, result
+                state, confidence, lobby, cards, battle, recruit, member_waiting, result,
+                invite_dialog,
             )
 
         self._sync_games()
@@ -246,7 +248,8 @@ class EngineRouter:
         if self._detouring:
             return self._step_detour(state, confidence, lobby, cards, battle, recruit,
                                      mine=mine, badge=badge, shop=shop,
-                                     member_waiting=member_waiting, result=result)
+                                     member_waiting=member_waiting, result=result,
+                                     invite_dialog=invite_dialog)
 
         if state in DETOUR_SEAM_STATES and self._detour_due():
             if self._startup_round_pending:
@@ -266,7 +269,8 @@ class EngineRouter:
             return self._back_arrow(state, confidence)
 
         return self._team_step(
-            state, confidence, lobby, cards, battle, recruit, member_waiting, result
+            state, confidence, lobby, cards, battle, recruit, member_waiting, result,
+            invite_dialog,
         )
 
     def _step_invite(self, state, confidence, invite) -> ActionIntent | None:
@@ -294,7 +298,8 @@ class EngineRouter:
         return intent
 
     def _team_step(
-        self, state, confidence, lobby, cards, battle, recruit, member_waiting, result=None
+        self, state, confidence, lobby, cards, battle, recruit, member_waiting, result=None,
+        invite_dialog=None,
     ) -> ActionIntent | None:
         """转交合作模式引擎。
 
@@ -303,12 +308,13 @@ class EngineRouter:
         就不点了」，那种间歇性失效最难查。
         """
         return self._team.step(
-            state, confidence, lobby, cards, battle, recruit, member_waiting, result
+            state, confidence, lobby, cards, battle, recruit, member_waiting, result,
+            invite_dialog,
         )
 
     def _step_detour(
         self, state, confidence, lobby, cards, battle, recruit, *, mine, badge,
-        shop=None, member_waiting=None, result=None,
+        shop=None, member_waiting=None, result=None, invite_dialog=None,
     ) -> ActionIntent | None:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
         if state in _DAILY_STATES:
@@ -321,7 +327,8 @@ class EngineRouter:
         # 路上落到别的页面（首页、加载中……）：交回合作模式引擎，它认得首页并会
         # 自愈回主城。认不出的页面它会返回 None，由既有的宽限逻辑接住。
         return self._team_step(
-            state, confidence, lobby, cards, battle, recruit, member_waiting, result
+            state, confidence, lobby, cards, battle, recruit, member_waiting, result,
+            invite_dialog,
         )
 
     def _step_daily(self, state, confidence, *, mine, badge, shop=None) -> ActionIntent | None:

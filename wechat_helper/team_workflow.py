@@ -94,6 +94,12 @@ from wechat_helper.policy.team_policy import (
     TeamLobbySnapshot,
     decide_challenge,
 )
+from wechat_helper.invite_dialog_detector import InviteTab
+from wechat_helper.policy.captain_invite_policy import (
+    CaptainInviteAction,
+    InviteProgress,
+    next_captain_invite_action,
+)
 from wechat_helper.policy.result_policy import (
     ResultAction,
     ResultSnapshot,
@@ -140,6 +146,32 @@ ACTION_CLOSE_INVITE_DIALOG = "邀请弹窗关闭"
 #: 两页共用弹框标题与右边那颗「一键邀请」，唯一的区分度是左边那颗按钮，因此两个
 #: 签名都要求**三个锚点全中**；少一个就会互相罩住。
 INVITE_DIALOG_STATES = frozenset({"INVITE_DIALOG", "INVITE_DIALOG_FRIENDS"})
+
+#: 好友页签那三种招募方式的动作。前三个是固定坐标（要在 `runner.build` 的
+#: `clickable` 里登记），后两个的坐标由视觉层现场给（`CLICK_AT`/`DRAG`），
+#: 与招募频道那个「加入」同一条。
+ACTION_OPEN_FRIENDS_TAB = "邀请窗好友页签"
+ACTION_GUILD_RECRUIT = "公会招募"
+ACTION_INVITE_FRIENDS = "好友一键邀请"
+ACTION_INVITE_NAMED_FRIEND = "邀请指定好友"
+ACTION_SCROLL_FRIEND_LIST = "好友列表拖动"
+
+#: 好友列表连着这么多帧一模一样就当拖到底了。
+#:
+#: **三帧而不是一帧**：拖动之后画面未必立刻刷新（惯性滚动、点击后等待恰好落在
+#: 动画中间），一帧相同就收手会把正常滚动误判成卡住。与难度弹框同一条。
+MAX_FRIEND_SCROLL_REPEATS = 3
+
+#: 策略层的动作 → 本模块的动作名。**只列固定坐标那几个**；指定好友与拖列表的
+#: 坐标由视觉层现场给，在 `_decide_invite_dialog` 里单独处理。
+_INVITE_ACTION_NAMES = {
+    CaptainInviteAction.PUBLISH_RECRUIT: ACTION_PUBLISH_RECRUIT,
+    CaptainInviteAction.BULK_INVITE: ACTION_BULK_INVITE,
+    CaptainInviteAction.OPEN_FRIENDS_TAB: ACTION_OPEN_FRIENDS_TAB,
+    CaptainInviteAction.GUILD_RECRUIT: ACTION_GUILD_RECRUIT,
+    CaptainInviteAction.INVITE_FRIENDS: ACTION_INVITE_FRIENDS,
+    CaptainInviteAction.CLOSE: ACTION_CLOSE_INVITE_DIALOG,
+}
 #: 队友已加入、票券充足后点击底部"挑战"按钮发起战斗。
 ACTION_START_BATTLE = "挑战按钮"
 #: Boss 宝箱页点击宝箱区域外的空白处关闭——游戏自身的提示就是「点击空白处关闭」。
@@ -337,6 +369,11 @@ class TeamSessionVariables:
 
     recruit_published: bool = False
     bulk_invited: bool = False
+    #: 好友页签那三种方式各自做完没有。与上面两个一样，等执行成功才置位。
+    friends_tab_opened: bool = False
+    guild_recruited: bool = False
+    friends_invited: bool = False
+    named_friend_invited: bool = False
     challenge_started: bool = False
     double_reward_claimed: bool = False
     summon_count: int = 0
@@ -362,6 +399,10 @@ class TeamSessionVariables:
         """把全部字段恢复为每局开始时的默认值。"""
         self.recruit_published = False
         self.bulk_invited = False
+        self.friends_tab_opened = False
+        self.guild_recruited = False
+        self.friends_invited = False
+        self.named_friend_invited = False
         self.challenge_started = False
         self.double_reward_claimed = False
         self.summon_count = 0
@@ -405,6 +446,7 @@ class TeamWorkflowEngine:
         min_confidence: float = 0.88,
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
         claim_double_reward: bool = False,
+        recruit_modes=None,
         skill_priorities: tuple[SkillPriority, ...] = (),
         slot_point: Callable[[int], tuple[int, int] | None] | None = None,
         daily_progress=None,
@@ -419,6 +461,9 @@ class TeamWorkflowEngine:
         self._min_confidence = min_confidence
         self._team_mode = team_mode
         self._claim_double_reward = claim_double_reward
+        #: 队长这一轮用哪几种方式招人（`config.CaptainRecruitModes`）。
+        #: **`None` 等于只开公开招募**——这个功能上线之前的行为。
+        self._recruit_modes = recruit_modes
         self._skill_priorities = tuple(skill_priorities)
         # 「格位下标 -> 客户区坐标」的换算留在装配层：引擎不该知道任何像素几何，
         # 但合成拖动的目标又必须是具体坐标，因此用回调把这件事交出去。
@@ -445,6 +490,8 @@ class TeamWorkflowEngine:
         self._invite_timed_out = False
         #: 已经重来过多少轮邀请，仅用于日志。
         self._invite_rounds = 0
+        #: 好友列表连着拖了几次都没找到指定好友。
+        self._friend_scroll_misses = 0
         #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
         self._join_attempts = 0
         self._join_rest_until: float | None = None
@@ -503,6 +550,7 @@ class TeamWorkflowEngine:
         """
         self._last_difficulty_view = None
         self._difficulty_repeats = 0
+        self._friend_scroll_misses = 0
         self._reset_join_budget()
         self.session.reset()
         self._waiting_since = None
@@ -520,6 +568,7 @@ class TeamWorkflowEngine:
         recruit: RecruitSnapshot | None = None,
         member_waiting: MemberWaitingSnapshot | None = None,
         result: ResultSnapshot | None = None,
+        invite_dialog=None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -579,7 +628,8 @@ class TeamWorkflowEngine:
             return None
 
         return self._decide(
-            state, confidence, lobby, cards, battle, recruit, member_waiting, result
+            state, confidence, lobby, cards, battle, recruit, member_waiting, result,
+            invite_dialog,
         )
 
     def _track_member_kick(self, state: str) -> None:
@@ -648,6 +698,7 @@ class TeamWorkflowEngine:
         recruit: RecruitSnapshot | None = None,
         member_waiting: MemberWaitingSnapshot | None = None,
         result: ResultSnapshot | None = None,
+        invite_dialog=None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
         if self._team_mode is TeamMode.MEMBER_JOIN:
@@ -655,7 +706,7 @@ class TeamWorkflowEngine:
                 state, confidence, cards, battle, recruit, member_waiting, result
             )
         return self._decide_captain_recruit(
-            state, confidence, lobby, cards, battle, result
+            state, confidence, lobby, cards, battle, result, invite_dialog
         )
 
     def _decide_captain_recruit(
@@ -666,6 +717,7 @@ class TeamWorkflowEngine:
         cards: list[SkillChoice] | None = None,
         battle: BattleSnapshot | None = None,
         result: ResultSnapshot | None = None,
+        invite_dialog=None,
     ) -> ActionIntent | None:
         """`TeamMode.CAPTAIN_RECRUIT`：自己当队长，招募野区队友。"""
         if state == "HOME":
@@ -679,7 +731,7 @@ class TeamWorkflowEngine:
         if state == "TEAM_LOBBY_EMPTY":
             return self._decide_team_lobby(state, confidence)
         if state in INVITE_DIALOG_STATES:
-            return self._decide_invite_dialog(state, confidence)
+            return self._decide_invite_dialog(state, confidence, invite_dialog)
         if state == "TEAM_READY":
             return self._decide_team_ready(state, confidence, lobby)
         if state == "BATTLE":
@@ -1043,6 +1095,17 @@ class TeamWorkflowEngine:
             self.session.recruit_published = True
         elif intent.action == ACTION_BULK_INVITE:
             self.session.bulk_invited = True
+        elif intent.action == ACTION_OPEN_FRIENDS_TAB:
+            self.session.friends_tab_opened = True
+        elif intent.action == ACTION_GUILD_RECRUIT:
+            self.session.guild_recruited = True
+        elif intent.action == ACTION_INVITE_FRIENDS:
+            self.session.friends_invited = True
+        elif intent.action == ACTION_INVITE_NAMED_FRIEND:
+            self.session.named_friend_invited = True
+        elif intent.action == ACTION_SCROLL_FRIEND_LIST:
+            # 拖了一次还没找到人。连着 `MAX_FRIEND_SCROLL_REPEATS` 次就当到底了。
+            self._friend_scroll_misses += 1
         elif intent.action == ACTION_START_BATTLE:
             self.session.challenge_started = True
         elif intent.action == ACTION_CLAIM_DOUBLE_REWARD:
@@ -1083,19 +1146,79 @@ class TeamWorkflowEngine:
             # 弹框会一直挡着下面的「加入」按钮，而程序以为已经在抢队了。
             self.session.difficulty_filtered = True
 
-    def _decide_invite_dialog(self, state: str, confidence: float) -> ActionIntent | None:
-        """邀请弹窗：发布招募 → 一键邀请 → **关掉弹窗**。
+    def _decide_invite_dialog(
+        self,
+        state: str,
+        confidence: float,
+        invite_dialog=None,
+    ) -> ActionIntent | None:
+        """邀请弹窗：按勾选的招募方式依次发出去，全做完再**关掉弹窗**。
 
         关弹窗这一步不能省：弹窗盖住组队大厅，不关就看不见队友有没有进来，
         引擎会一直停在本状态，永远等不到 `TEAM_READY`。
+
+        `invite_dialog` 缺席时（没接识别器的老调用方）按「推荐页签 + 只开公开
+        招募」处理——与这个功能上线之前的行为完全一致。
         """
-        if not self.session.recruit_published:
-            return self._make_intent(ACTION_PUBLISH_RECRUIT, state, confidence)
+        snapshot = invite_dialog
+        tab = snapshot.tab if snapshot is not None else InviteTab.RECOMMEND
+        named = snapshot.named_friend if snapshot is not None else None
+        action = next_captain_invite_action(
+            modes=self._recruit_modes,
+            tab=tab,
+            progress=InviteProgress(
+                published=self.session.recruit_published,
+                bulk_invited=self.session.bulk_invited,
+                guild_recruited=self.session.guild_recruited,
+                friends_invited=self.session.friends_invited,
+                named_invited=self.session.named_friend_invited,
+                friend_list_exhausted=self._friend_list_exhausted(named),
+            ),
+            named_friend=named,
+        )
+        if action is None:
+            # 页签认不出。**不暂停**——弹窗是自己点开的，下一帧多半就认出来了；
+            # 而在一个看不懂的弹框上，点「公会招募」和点「发布招募」是两件
+            # 完全不同的事。
+            self._log_wait_once("邀请窗认不出是哪个页签，这一帧不点")
+            return None
 
-        if not self.session.bulk_invited:
-            return self._make_intent(ACTION_BULK_INVITE, state, confidence)
+        if action is CaptainInviteAction.INVITE_NAMED_FRIEND:
+            if named is None or named.invite_point is None:
+                self._log_wait_once("认出了指定好友却没有坐标，这一帧不点")
+                return None
+            return replace(
+                self._make_intent(ACTION_INVITE_NAMED_FRIEND, state, confidence),
+                kind=ActionKind.CLICK_AT,
+                point=named.invite_point,
+                reason=f"邀请指定好友「{named.name}」",
+            )
 
-        return self._make_intent(ACTION_CLOSE_INVITE_DIALOG, state, confidence)
+        if action is CaptainInviteAction.SCROLL_FRIEND_LIST:
+            if snapshot is None or snapshot.scroll_from is None or snapshot.scroll_to is None:
+                self._log_wait_once("要拖好友列表，但没量出拖动坐标，这一帧不拖")
+                return None
+            return replace(
+                self._make_intent(ACTION_SCROLL_FRIEND_LIST, state, confidence),
+                kind=ActionKind.DRAG,
+                drag_from=snapshot.scroll_from,
+                drag_to=snapshot.scroll_to,
+                reason="在好友列表里找指定好友，往上翻一行",
+            )
+
+        return self._make_intent(_INVITE_ACTION_NAMES[action], state, confidence)
+
+    def _friend_list_exhausted(self, named) -> bool:
+        """好友列表是不是已经拖到底了。
+
+        判据是「连着 `MAX_FRIEND_SCROLL_REPEATS` 帧都没找到人」。**三帧而不是
+        一帧**：拖动之后画面未必立刻刷新（惯性滚动、点击后等待恰好落在动画
+        中间），一帧就收手会把正常滚动误判成卡住——与难度弹框同一条。
+        """
+        if named is not None:
+            self._friend_scroll_misses = 0
+            return False
+        return self._friend_scroll_misses >= MAX_FRIEND_SCROLL_REPEATS
 
     def _decide_team_lobby(self, state: str, confidence: float) -> ActionIntent | None:
         """空组队大厅：没邀请过就开邀请；已邀请过就等队友，等不到再来一轮。
