@@ -49,6 +49,7 @@ from wechat_helper.policy.battle_policy import (
 )
 from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
+from wechat_helper.result_detector import ResultDetector
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
@@ -206,6 +207,7 @@ class AutomationRunner:
         recruit_detector=None,
         invite_detector=None,
         member_waiting_detector=None,
+        result_detector=None,
         mine_detector=None,
         badge_detector=None,
         shop_detector=None,
@@ -235,6 +237,9 @@ class AutomationRunner:
         #: 队员等待页底部那颗大按钮的识别器（准备 / 取消准备 / 等待队长）。
         #: 缺省为 None——直接构造 runner 的测试大多与队员路线无关。
         self._member_waiting_detector = member_waiting_detector
+        #: 结算页底部那一条（双倍奖励在不在、「返回」在哪）。两种版式的按钮
+        #: 位置不同，固定坐标点不中，见 `result_detector`。
+        self._result_detector = result_detector
         #: 日常任务·矿鼠之家的两个识别器。缺省为 None——直接构造 runner 的测试
         #: 大多与采矿无关，强求它们提供只会让每个测试都多背两行样板。
         self._mine_detector = mine_detector
@@ -456,6 +461,7 @@ class AutomationRunner:
             ),
             invite_detector=InviteDetector(),
             member_waiting_detector=MemberWaitingDetector(),
+            result_detector=ResultDetector(),
             mine_detector=MineDetector(),
             shop_detector=MineShopDetector(),
             badge_detector=MainCityBadgeDetector(),
@@ -607,6 +613,21 @@ class AutomationRunner:
             )
             logger.debug("队员等待页按钮：%s", member_waiting)
 
+        # 结算页底部那一条。**坐标同样要换算回实际客户区**——它是从缩放后的画面
+        # 上量出来的。两种版式（双倍奖励还在／次数用完）按钮位置差将近半屏，
+        # 靠登记坐标点不中，见 `result_detector`。
+        result = None
+        if state in BATTLE_RESULT_STATES and self._result_detector is not None:
+            raw = self._result_detector.detect(frame)
+            from dataclasses import replace as _replace_result
+
+            result = _replace_result(
+                raw,
+                double_reward_point=self._scale_point(raw.double_reward_point),
+                back_point=self._scale_point(raw.back_point),
+            )
+            logger.debug("结算页快照：%s", result)
+
         # 日常任务·矿鼠之家。矿区页认底部那颗按钮，主城认矿鼠之家图标上的气泡。
         # **只在对应页面跑**：这两处模板匹配对别的页面毫无意义，每帧都跑纯属浪费。
         mine = (
@@ -643,6 +664,7 @@ class AutomationRunner:
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
             **self._member_kwargs(member_waiting),
+            **self._result_kwargs(result),
             **self._invite_kwargs(invite),
             **self._daily_kwargs(mine, badge, shop),
         )
@@ -740,6 +762,12 @@ class AutomationRunner:
             accept_points=tuple(self._scale_point(p) for p in invite.accept_points),
             close_point=self._scale_point(invite.close_point),
         )
+
+    def _result_kwargs(self, result) -> dict:
+        """没接这个识别器就别给引擎塞它不认识的参数。判据同 `_member_kwargs`。"""
+        if self._result_detector is None:
+            return {}
+        return {"result": result}
 
     def _member_kwargs(self, member_waiting) -> dict:
         """没接这个识别器就别给引擎塞它不认识的参数。

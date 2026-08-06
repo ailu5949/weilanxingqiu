@@ -94,6 +94,11 @@ from wechat_helper.policy.team_policy import (
     TeamLobbySnapshot,
     decide_challenge,
 )
+from wechat_helper.policy.result_policy import (
+    ResultAction,
+    ResultSnapshot,
+    next_result_action,
+)
 from wechat_helper.policy.member_policy import (
     MemberWaitingSnapshot,
     RecruitSnapshot,
@@ -483,6 +488,7 @@ class TeamWorkflowEngine:
         battle: BattleSnapshot | None = None,
         recruit: RecruitSnapshot | None = None,
         member_waiting: MemberWaitingSnapshot | None = None,
+        result: ResultSnapshot | None = None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -499,6 +505,10 @@ class TeamWorkflowEngine:
         `member_waiting` 是队员等待页底部那颗大按钮的快照，仅在 `MEMBER_WAITING`
         下需要。缺失或认不出时**什么都不点**——那一页不点只是干等，点错却是
         准备→取消→准备的死循环。
+
+        `result` 是结算页底部那一条的快照（双倍奖励按钮在不在、「返回」在哪），
+        仅在两个结算页需要。缺失时退回登记的固定坐标，并且**一律不领双倍**
+        ——看不见就当没有。
         """
         if state != self._current_state:
             if self._current_state == "BOSS_CHEST":
@@ -533,7 +543,7 @@ class TeamWorkflowEngine:
             return None
 
         return self._decide(
-            state, confidence, lobby, cards, battle, recruit, member_waiting
+            state, confidence, lobby, cards, battle, recruit, member_waiting, result
         )
 
     def _track_member_kick(self, state: str) -> None:
@@ -601,13 +611,16 @@ class TeamWorkflowEngine:
         battle: BattleSnapshot | None = None,
         recruit: RecruitSnapshot | None = None,
         member_waiting: MemberWaitingSnapshot | None = None,
+        result: ResultSnapshot | None = None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
         if self._team_mode is TeamMode.MEMBER_JOIN:
             return self._decide_member_join(
-                state, confidence, cards, battle, recruit, member_waiting
+                state, confidence, cards, battle, recruit, member_waiting, result
             )
-        return self._decide_captain_recruit(state, confidence, lobby, cards, battle)
+        return self._decide_captain_recruit(
+            state, confidence, lobby, cards, battle, result
+        )
 
     def _decide_captain_recruit(
         self,
@@ -616,6 +629,7 @@ class TeamWorkflowEngine:
         lobby: TeamLobbySnapshot | None,
         cards: list[SkillChoice] | None = None,
         battle: BattleSnapshot | None = None,
+        result: ResultSnapshot | None = None,
     ) -> ActionIntent | None:
         """`TeamMode.CAPTAIN_RECRUIT`：自己当队长，招募野区队友。"""
         if state == "HOME":
@@ -641,9 +655,9 @@ class TeamWorkflowEngine:
                 state, confidence, cards, can_refresh=UPGRADE_STATES[state]
             )
         if state == "VICTORY_RESULT":
-            return self._decide_victory(state, confidence)
+            return self._decide_victory(state, confidence, result)
         if state == "FAILURE_RESULT":
-            return self._decide_failure(state, confidence)
+            return self._decide_failure(state, confidence, result)
         return None
 
     def _decide_member_join(
@@ -654,6 +668,7 @@ class TeamWorkflowEngine:
         battle: BattleSnapshot | None,
         recruit: RecruitSnapshot | None,
         member_waiting: MemberWaitingSnapshot | None = None,
+        result: ResultSnapshot | None = None,
     ) -> ActionIntent | None:
         """`TeamMode.MEMBER_JOIN`：去招募频道抢别人已经开好的队。
 
@@ -689,9 +704,9 @@ class TeamWorkflowEngine:
                 state, confidence, cards, can_refresh=UPGRADE_STATES[state]
             )
         if state == "VICTORY_RESULT":
-            return self._decide_victory(state, confidence)
+            return self._decide_victory(state, confidence, result)
         if state == "FAILURE_RESULT":
-            return self._decide_failure(state, confidence)
+            return self._decide_failure(state, confidence, result)
         return None
 
     def _decide_member_waiting(
@@ -938,7 +953,9 @@ class TeamWorkflowEngine:
         self._last_wait_reason = reason
         logger.info(reason)
 
-    def _decide_failure(self, state: str, confidence: float) -> ActionIntent | None:
+    def _decide_failure(
+        self, state: str, confidence: float, result: ResultSnapshot | None = None
+    ) -> ActionIntent | None:
         """战斗失败：点「返回」，接着打下一局。
 
         这里曾经是暂停，理由是「在失败页点返回等于自动消耗下一张挑战票」。那个
@@ -951,8 +968,10 @@ class TeamWorkflowEngine:
         本局的清理（重置会话、记一笔当日局数）不在这里做，而在 `step` 观测到
         **离开**结算页时统一做——停在这一页的那几帧不能重复计数。日志同理，
         由进入该页时打一次，这里每帧都会被调用。
+
+        「返回」的位置与胜利页一样是量出来的：失败页同样有那两种版式。
         """
-        return self._make_intent(ACTION_RETURN_TO_LOBBY, state, confidence)
+        return self._return_to_lobby(state, confidence, result)
 
     def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
         """回填 `ActionExecutor.execute` 的执行结果，确认成功后才置位幂等标志。
@@ -1280,16 +1299,51 @@ class TeamWorkflowEngine:
                 state,
             )
 
-    def _decide_victory(self, state: str, confidence: float) -> ActionIntent | None:
-        """胜利结算：可选先领双倍奖励，然后点「返回」回大厅。
+    def _decide_victory(
+        self, state: str, confidence: float, result: ResultSnapshot | None = None
+    ) -> ActionIntent | None:
+        """胜利结算：看得见双倍奖励就先领，然后点「返回」回大厅。
 
-        双倍奖励默认不领（会额外消耗每日次数），由 `claim_double_reward` 开启；
-        开启时本局只领一次，同样要等 `notify_result` 回填成功才置位，动作被
-        门控拒绝时下一帧会重试。
+        三条规则由使用者拍板（2026-08-06），判定在 `policy/result_policy`：
+        开了双倍**且看得见**那颗按钮才点它；开了但看不见、或压根没开，都直接返回。
+
+        **「看不见」是正常状态**——双倍奖励每天有次数，用完那颗按钮就整个消失。
+        原先只看配置开关不看画面，于是次数用完之后每局都往空处点一下，还把
+        「本局已领」置位：白点一次，日志上却写着 executed。
+
+        双倍奖励本局只领一次，要等 `notify_result` 回填成功才置位，动作被门控
+        拒绝时下一帧会重试。
         """
-        if self._claim_double_reward and not self.session.double_reward_claimed:
-            return self._make_intent(ACTION_CLAIM_DOUBLE_REWARD, state, confidence)
+        action = next_result_action(
+            claim_double_reward=self._claim_double_reward,
+            already_claimed=self.session.double_reward_claimed,
+            snapshot=result,
+        )
+        if action is ResultAction.CLAIM_DOUBLE:
+            return replace(
+                self._make_intent(ACTION_CLAIM_DOUBLE_REWARD, state, confidence),
+                kind=ActionKind.CLICK_AT,
+                point=result.double_reward_point,
+            )
         # 点不动就下一帧重试，重复点击由执行器冷却兜底。
+        return self._return_to_lobby(state, confidence, result)
+
+    def _return_to_lobby(
+        self, state: str, confidence: float, result: ResultSnapshot | None
+    ) -> ActionIntent:
+        """点「返回」。**位置量出来，不照登记坐标点。**
+
+        双倍奖励次数用完之后「返回」会从右侧挪到正中并且变大（版式 A 的按钮
+        在 x 0.565~0.870，版式 B 在 0.348~0.652），而登记坐标的中心在 x≈0.725
+        ——认出来了也点不中。量不出来时退回登记坐标，它取在两个区间的交集里，
+        两种版式都落得进去。
+        """
+        if result is not None and result.back_point is not None:
+            return replace(
+                self._make_intent(ACTION_RETURN_TO_LOBBY, state, confidence),
+                kind=ActionKind.CLICK_AT,
+                point=result.back_point,
+            )
         return self._make_intent(ACTION_RETURN_TO_LOBBY, state, confidence)
 
     def _decide_boss_chest(self, state: str, confidence: float) -> ActionIntent | None:

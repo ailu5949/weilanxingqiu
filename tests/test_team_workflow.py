@@ -801,50 +801,98 @@ class VictoryResultTests(unittest.TestCase):
 
 
 class DoubleRewardSwitchTests(unittest.TestCase):
-    """双倍奖励是可配置开关：默认不领，开启后本局领一次。"""
+    """双倍奖励：开关**加上**画面，两个条件都成立才领。
+
+    使用者拍板的三条（2026-08-06）：开了双倍且**看得见**那颗按钮 → 点它；
+    开了但看不见 → 直接返回；没开 → 直接返回。
+
+    「看不见」是正常状态——双倍奖励每天有领取次数，用完那颗按钮就整个消失，
+    「返回」还会从右侧挪到正中。原先只看配置开关不看画面，于是次数用完之后
+    每局都往空处点一下，还把「本局已领」置位：白点一次，日志上写着 executed。
+    """
+
+    @staticmethod
+    def _seen():
+        """看得见双倍奖励的那一帧。"""
+        from wechat_helper.policy.result_policy import ResultSnapshot
+
+        return ResultSnapshot(double_reward_point=(174, 1048), back_point=(436, 1050))
+
+    @staticmethod
+    def _used_up():
+        """次数用完：双倍奖励不见了，「返回」挪到正中。"""
+        from wechat_helper.policy.result_policy import ResultSnapshot
+
+        return ResultSnapshot(double_reward_point=None, back_point=(306, 1048))
 
     def test_default_only_clicks_return(self):
         engine, _controller, _clock = _build_engine()
 
-        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+        intent = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
 
         self.assertEqual(intent.action, "返回按钮")
 
     def test_claims_double_reward_first_when_switched_on(self):
         engine, _controller, _clock = _build_engine(claim_double_reward=True)
 
-        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+        intent = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
 
         self.assertEqual(intent.action, "双倍奖励按钮")
+        self.assertEqual(intent.point, (174, 1048), msg="要点在量出来的位置上")
+
+    def test_没有那颗按钮时直接返回(self):
+        """今天的次数用完了——开着开关也没得领。"""
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95, result=self._used_up())
+
+        self.assertEqual(intent.action, "返回按钮")
+        self.assertEqual(intent.point, (306, 1048), msg="「返回」也挪位置了")
+
+    def test_识别不出来时不领双倍(self):
+        """快照缺失（没接识别器）时宁可少领一次，也不往不知道在哪的位置点。"""
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+
+        self.assertEqual(intent.action, "返回按钮")
 
     def test_returns_after_double_reward_is_claimed(self):
         engine, _controller, _clock = _build_engine(claim_double_reward=True)
-        first = engine.step("VICTORY_RESULT", confidence=0.95)
+        first = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
         engine.notify_result(first, ActionOutcome.EXECUTED)
 
-        second = engine.step("VICTORY_RESULT", confidence=0.95)
+        second = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
 
         self.assertEqual(second.action, "返回按钮")
 
     def test_retries_double_reward_when_the_click_was_rejected(self):
         """和其它幂等动作一致：没确认成功就不置位，下一帧重试。"""
         engine, _controller, _clock = _build_engine(claim_double_reward=True)
-        first = engine.step("VICTORY_RESULT", confidence=0.95)
+        first = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
         engine.notify_result(first, ActionOutcome.REJECTED_WINDOW_LOST_FOCUS)
 
-        retry = engine.step("VICTORY_RESULT", confidence=0.95)
+        retry = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
 
         self.assertEqual(retry.action, "双倍奖励按钮")
 
     def test_new_round_can_claim_again(self):
         engine, _controller, _clock = _build_engine(claim_double_reward=True)
-        first = engine.step("VICTORY_RESULT", confidence=0.95)
+        first = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
         engine.notify_result(first, ActionOutcome.EXECUTED)
 
         engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
-        intent = engine.step("VICTORY_RESULT", confidence=0.95)
+        intent = engine.step("VICTORY_RESULT", confidence=0.95, result=self._seen())
 
         self.assertEqual(intent.action, "双倍奖励按钮")
+
+    def test_失败页永远不领双倍(self):
+        """输了那一页的双倍翻的是零，白扣一次每日次数。"""
+        engine, _controller, _clock = _build_engine(claim_double_reward=True)
+
+        intent = engine.step("FAILURE_RESULT", confidence=0.95, result=self._seen())
+
+        self.assertEqual(intent.action, "返回按钮")
 
 
 class BossChestTests(unittest.TestCase):
