@@ -141,3 +141,53 @@ class ChallengeTicketTests(unittest.TestCase):
         blank = Image.new("RGB", (598, 1116), (12, 12, 14))
 
         self.assertIsNone(detector.detect(blank).challenge_tickets)
+
+
+class 彩虹层的挑战按钮Tests(unittest.TestCase):
+    """当队长打彩虹层，队员要先点「准备」，在那之前挑战按钮是灰的。
+
+    补这张模板之前，`08`（队友已准备）也判 `False`——**当队长打彩虹层永远开不了
+    局**，会一直等一个认不出的按钮，而日志上只有「等待队友」。
+
+    验收点是**两条，缺一不可**：`08` 判 True，且 `07` 仍判 False。只放行前一条的
+    话会把「未准备」也放行——那时点挑战没有反应，而没有点击预算的动作会一直点
+    下去（招募频道那个「加入」连点 11 下的翻版）。
+    """
+
+    _SHOTS = DEFAULT_SCREENSHOT_ROOT / "组队当队长邀请公会或者指定好友"
+
+    @staticmethod
+    def _frame(path):
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        with Image.open(path) as source:
+            frame = source.convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        return frame
+
+    def test_彩虹层已准备时挑战可用(self):
+        snapshot = _detector().detect(
+            self._frame(self._SHOTS / "08彩虹关-已经匹配到队友，队友已准备.png")
+        )
+
+        self.assertTrue(snapshot.challenge_button_enabled)
+
+    def test_彩虹层未准备时挑战不可用(self):
+        snapshot = _detector().detect(
+            self._frame(self._SHOTS / "07彩虹关-已经匹配到队友，队友还未准备.png")
+        )
+
+        self.assertFalse(snapshot.challenge_button_enabled)
+
+    def test_非彩虹层不受影响(self):
+        snapshot = _detector().detect(
+            self._frame(self._SHOTS / "06非彩虹关-已经匹配到队友.png")
+        )
+
+        self.assertTrue(snapshot.challenge_button_enabled)
+
+    def test_还没队友时挑战不可用(self):
+        snapshot = _detector().detect(self._frame(self._SHOTS / "01队长等待窗口.png"))
+
+        self.assertFalse(snapshot.challenge_button_enabled)

@@ -32,11 +32,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from wechat_helper.cv_matcher import TemplateMatcher
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
-from wechat_helper.vision import Region
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 #: 参考截图目录，与 `wechat_helper.page_signatures` 使用同一份素材。
 DEFAULT_SCREENSHOT_ROOT = Path(__file__).resolve().parent.parent / "用户游戏截图"
@@ -64,8 +65,11 @@ _SIGNALS = (
     _Signal("邀请占位", "Windows图3_组队大厅.png", "组队邀请入口"),
     _Signal("队友卡片", "Windows图5_匹配成功.png", "队友区域", left_edge_only=True),
     _Signal("请离按钮", "Windows图5_匹配成功.png", "请离按钮"),
-    _Signal("挑战按钮", "Windows图3_组队大厅.png", "挑战按钮"),
 )
+
+
+#: 挑战按钮判「可以点」的金色占比。实测可点 0.903~0.917、不可点 0.000。
+CHALLENGE_GOLD_RATIO = 0.30
 
 
 def _left_edge(region: Region) -> Region:
@@ -121,6 +125,11 @@ class TeamLobbyDetector:
             crop_region = _left_edge(region) if signal.left_edge_only else region
             with Image.open(image_path) as source:
                 frame = source.convert("RGB")
+            # **裁与比都要在参考尺度上**。取材图有 598×1116 的也有 561×1040 的，
+            # 而运行时每一帧都会先缩放到参考尺度再识别；照原生尺度裁出来的模板
+            # 会差 6.6%，难度层字模与星级模板都因此翻过车。
+            if frame.size != REFERENCE_CLIENT_SIZE:
+                frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
             matcher.register(signal.name, frame.crop(crop_region.to_pixels(*frame.size)))
         if recognizer is None:
             from wechat_helper.text_recognizer import TextRecognizer
@@ -136,9 +145,38 @@ class TeamLobbyDetector:
             invite_placeholder_visible=self._hit("邀请占位", "组队邀请入口", frame),
             teammate_card_visible=self._hit("队友卡片", "队友区域", frame, left_edge_only=True),
             kick_button_visible=self._hit("请离按钮", "请离按钮", frame),
-            challenge_button_enabled=self._hit("挑战按钮", "挑战按钮", frame),
+            challenge_button_enabled=self._challenge_enabled(frame),
             challenge_tickets=self._read_tickets(frame),
         )
+
+    def _challenge_enabled(self, frame: Image.Image) -> bool:
+        """挑战按钮能不能点。**看颜色，不用模板。**
+
+        可以点时是金色的，不能点时整颗变灰。这件事**模板匹配做不了**：匹配走
+        灰度、而 `TM_CCOEFF_NORMED` 对亮度线性变化免疫，金与灰在它眼里几乎
+        一样——实测拿彩虹层「已准备」那张当模板，连「未准备」那张灰按钮和
+        空大厅都一起命中（与 `MINE_HOME` 那一课同源）。
+
+        彩虹层要队员先点「准备」，在那之前这颗按钮是灰的。原先用模板匹配时
+        「已准备」也判成不可用，于是**当队长打彩虹层永远开不了局**——一直等
+        一个认不出的按钮，而日志上只有「等待队友」。
+
+        实测四种画面下金/灰完全互斥、没有中间地带：
+
+            可以点：金 0.903~0.917、灰 0.000（06 非彩虹已匹配、08 彩虹已准备）
+            不能点：金 0.000、    灰 1.000（01 还没队友、07 彩虹未准备）
+
+        门槛取 0.30，落在这条缝的正中。
+        """
+        left, top, right, bottom = self._regions["挑战按钮"].to_pixels(
+            frame.width, frame.height
+        )
+        patch = np.asarray(frame.crop((left, top, right, bottom)), dtype=int)
+        if patch.size == 0:
+            return False
+        red, green, blue = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        gold = ((red > 180) & (green > 140) & (blue < 150) & (red > blue + 60)).mean()
+        return bool(gold > CHALLENGE_GOLD_RATIO)
 
     def _read_tickets(self, frame: Image.Image) -> int | None:
         """读左上角的拥有票数。读不出时如实返回 ``None``，绝不臆测。
