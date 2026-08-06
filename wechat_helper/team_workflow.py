@@ -132,6 +132,14 @@ ACTION_BULK_INVITE = "一键邀请"
 #: **必须关**：弹窗会盖住组队大厅，不关掉就看不见队友有没有进来——引擎会
 #: 一直停在 `INVITE_DIALOG`，永远等不到 `TEAM_READY`。
 ACTION_CLOSE_INVITE_DIALOG = "邀请弹窗关闭"
+
+#: 组队邀请窗的两个页签。**两页要做的事完全不同**——推荐页发公开招募（发布招募 +
+#: 一键邀请），好友页做工会／好友／指定好友——所以是两个页面状态，不是一个签名
+#: 罩两种版式（那种做法刚在结算页翻过车）。
+#:
+#: 两页共用弹框标题与右边那颗「一键邀请」，唯一的区分度是左边那颗按钮，因此两个
+#: 签名都要求**三个锚点全中**；少一个就会互相罩住。
+INVITE_DIALOG_STATES = frozenset({"INVITE_DIALOG", "INVITE_DIALOG_FRIENDS"})
 #: 队友已加入、票券充足后点击底部"挑战"按钮发起战斗。
 ACTION_START_BATTLE = "挑战按钮"
 #: Boss 宝箱页点击宝箱区域外的空白处关闭——游戏自身的提示就是「点击空白处关闭」。
@@ -670,7 +678,7 @@ class TeamWorkflowEngine:
             return self._make_intent(ACTION_START_CHALLENGE, state, confidence)
         if state == "TEAM_LOBBY_EMPTY":
             return self._decide_team_lobby(state, confidence)
-        if state == "INVITE_DIALOG":
+        if state in INVITE_DIALOG_STATES:
             return self._decide_invite_dialog(state, confidence)
         if state == "TEAM_READY":
             return self._decide_team_ready(state, confidence, lobby)

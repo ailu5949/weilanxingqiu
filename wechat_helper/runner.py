@@ -106,7 +106,15 @@ MERGE_LOG_WINDOW = 8
 #: 画面，照它清零等于每选一次技能就把本局的解锁进度忘光，下界形同虚设。
 #: 也**刻意不包含 `BOSS_CHEST`/`VICTORY_RESULT`**——那两页仍属于本局。
 OUT_OF_BATTLE_STATES = frozenset(
-    {"HOME", "MAIN_CITY", "COOP_IDLE", "TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"}
+    {
+        "HOME",
+        "MAIN_CITY",
+        "COOP_IDLE",
+        "TEAM_LOBBY_EMPTY",
+        "INVITE_DIALOG",
+        "INVITE_DIALOG_FRIENDS",
+        "TEAM_READY",
+    }
 )
 
 #: 参考尺度。**定义在 `vision` 里**——识别器归一化取材截图、runner 缩放画面，

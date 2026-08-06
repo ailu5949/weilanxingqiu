@@ -37,6 +37,10 @@ _EXPECTED_STATE_FILES = (
     ("COOP_IDLE", "Windows图2_合作模式待机.png"),
     ("TEAM_LOBBY_EMPTY", "Windows图3_组队大厅.png"),
     ("INVITE_DIALOG", "Windows图4_邀请列表.png"),
+    # 邀请窗的「好友」页签：与「推荐」页签共用弹框标题与右边那颗「一键邀请」，
+    # 唯一的区分度是左边那颗（发布招募 / 公会招募）。两页要做的事完全不同，
+    # 所以拆成两个状态而不是让一个签名罩两种——结算页那次刚在这上面翻过车。
+    ("INVITE_DIALOG_FRIENDS", "组队当队长邀请公会或者指定好友/03组队邀请掏出床底部切换至好友页签.png"),
     ("TEAM_READY", "Windows图5_匹配成功.png"),
     ("BATTLE", "Windows图6_战斗页面.png"),
     ("UPGRADE_SELECTION", "Windows图7_强化选择.png"),
@@ -247,6 +251,58 @@ class LoadPageSignaturesTests(unittest.TestCase):
             path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             with self.assertRaises(ConfigError):
                 load_page_signatures(path)
+
+
+class 邀请窗两个页签Tests(unittest.TestCase):
+    """「推荐」与「好友」共用弹框标题和右边那颗「一键邀请」，只有左边那颗不同。
+
+    原先 `INVITE_DIALOG` 是三选二，而好友页命中「标题 + 一键邀请」= 2/3，
+    会被判成推荐页——那时程序会去点「发布招募」，而那个位置上是「公会招募」。
+    两边都改成三个全中，左边那颗就成了必需的区分项。
+    """
+
+    _SHOTS = "组队当队长邀请公会或者指定好友/"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.signatures = load_page_signatures()
+        cls.classifier = AnchorPageClassifier(
+            cls.signatures,
+            build_anchor_matcher(cls.signatures, screenshot_root=SCREENSHOT_ROOT),
+        )
+
+    def _state(self, name: str) -> str:
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        frame = Image.open(SCREENSHOT_ROOT / name).convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        return self.classifier.classify(frame).state
+
+    def test_推荐页签(self):
+        self.assertEqual(
+            self._state(self._SHOTS + "02点击邀请的弹出窗.png"), "INVITE_DIALOG"
+        )
+
+    def test_好友页签(self):
+        self.assertEqual(
+            self._state(self._SHOTS + "03组队邀请掏出床底部切换至好友页签.png"),
+            "INVITE_DIALOG_FRIENDS",
+        )
+
+    def test_另一份好友名单也是好友页签(self):
+        """列表内容换了人、顺序也变了，页签判定不该受影响。"""
+        self.assertEqual(
+            self._state(self._SHOTS + "新好友名单.png"), "INVITE_DIALOG_FRIENDS"
+        )
+
+    def test_两边都要求三个锚点全中(self):
+        """少一个就会互相罩住：共用的那两个锚点凑得出 2/3。"""
+        for state in ("INVITE_DIALOG", "INVITE_DIALOG_FRIENDS"):
+            with self.subTest(状态=state):
+                signature = self.signatures[state]
+
+                self.assertEqual(signature.min_anchor_hits, len(signature.anchors))
 
 
 class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
