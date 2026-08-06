@@ -32,17 +32,20 @@ from wechat_helper.team_workflow import (
     ACTION_SWITCH_TO_RECRUIT_TAB,
     ACTION_TICK_DIFFICULTY_LAYER,
     ACTION_SUMMON,
+    JOIN_RETRY_SECONDS,
     MAX_DIFFICULTY_SCROLLS,
+    MAX_JOIN_ATTEMPTS,
     MAX_POINTLESS_SUMMONS,
     TeamWorkflowEngine,
 )
 
 
-def _engine(*, layers=("第10层", "第11层", "第12层")) -> TeamWorkflowEngine:
+def _engine(*, layers=("第10层", "第11层", "第12层"), clock=None) -> TeamWorkflowEngine:
     controller = RuntimeController()
     controller.start()
     return TeamWorkflowEngine(
         controller=controller,
+        **({"clock": clock} if clock is not None else {}),
         team_mode=TeamMode.MEMBER_JOIN,
         min_confidence=0.6,
         difficulty_layers=layers,
@@ -182,6 +185,101 @@ class JoinTeamTests(unittest.TestCase):
 
         self.assertIsNone(intent)
         self.assertEqual(engine._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
+
+
+class 抢队伍要有点击预算Tests(unittest.TestCase):
+    """点了没反应就收手，别把同一颗按钮连点到底。
+
+    实机 2026-08-06 16:56：`加入按钮` 在 17 秒里连点 11 次，每 1.5 秒一下，
+    紧接着 `已暂停：找不到游戏窗口`——**游戏窗口没了**。程序这边的处理是对的
+    （窗口一消失就暂停），但那 11 连点很可能就是诱因，至少是在对一个明显没有
+    反馈的操作死缠。
+
+    这一页原先一个预算都没有：只要这一帧看得见「加入」就点，页面没变化也照点。
+    队伍已满、点空、按钮刚好滚出视野都会让页面停在原地，于是每 1.5 秒一下、
+    永远不停。这与 `MAX_MINE_ACTIONS`、`MAX_ENTER_ATTEMPTS`、
+    `MAX_DIFFICULTY_SCROLLS` 是同一类，理由也与邀请那条支路一字不差：
+    「队伍已满／邀请过期时反复点同一个接受」。
+
+    收手之后**不暂停而是歇一会儿**：招募列表自己在刷新，等一等就有新队伍，
+    而暂停会让整条挂机路线断掉。
+    """
+
+    class _Clock:
+        def __init__(self):
+            self.now = 0.0
+
+        def __call__(self):
+            return self.now
+
+    def _spam(self, engine, times):
+        """连点 N 下「加入」，每下都回填成功。返回最后一次的意图。"""
+        intent = None
+        for _ in range(times):
+            intent = engine.step(
+                "RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(312, 806))
+            )
+            if intent is not None:
+                engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return intent
+
+    def test_点满上限就收手(self):
+        engine = _engine(layers=(), clock=self._Clock())
+
+        self._spam(engine, MAX_JOIN_ATTEMPTS)
+        after = engine.step(
+            "RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(312, 806))
+        )
+
+        self.assertIsNone(after, msg="点满预算之后这一帧不该再点")
+
+    def test_收手时要说清楚为什么(self):
+        """没有这句话，现场只看得到「突然不点了」。"""
+        engine = _engine(layers=(), clock=self._Clock())
+
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
+            self._spam(engine, MAX_JOIN_ATTEMPTS + 1)
+
+        self.assertTrue(
+            any("加入" in line and "秒" in line for line in captured.output),
+            msg=f"收手必须说明原因与歇多久，实际日志：{captured.output}",
+        )
+
+    def test_歇够了再来一轮(self):
+        clock = self._Clock()
+        engine = _engine(layers=(), clock=clock)
+        self._spam(engine, MAX_JOIN_ATTEMPTS)
+
+        clock.now += JOIN_RETRY_SECONDS + 1
+        again = engine.step(
+            "RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(312, 806))
+        )
+
+        self.assertIsNotNone(again, msg="列表一直在刷新，歇够了要接着抢")
+
+    def test_真的进队了就重新计数(self):
+        """抢到队伍 = 这一轮成了，预算不该带进下一轮。"""
+        clock = self._Clock()
+        engine = _engine(layers=(), clock=clock)
+        self._spam(engine, MAX_JOIN_ATTEMPTS - 1)
+
+        engine.step("MEMBER_WAITING", 0.95)
+        engine.step("RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(312, 806)))
+        again = engine.step(
+            "RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(312, 806))
+        )
+
+        self.assertIsNotNone(again)
+
+    def test_被拒的那几下不吃预算(self):
+        """门控拒绝说明那一下根本没发出去，与「点了没反应」是两回事。"""
+        engine = _engine(layers=(), clock=self._Clock())
+        for _ in range(MAX_JOIN_ATTEMPTS + 3):
+            intent = engine.step(
+                "RECRUIT_CHANNEL", 0.95, recruit=_snapshot(join_point=(312, 806))
+            )
+            self.assertIsNotNone(intent)
+            engine.notify_result(intent, ActionOutcome.REJECTED_COOLDOWN)
 
 
 class DifficultyPickerTests(unittest.TestCase):

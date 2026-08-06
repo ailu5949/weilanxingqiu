@@ -260,6 +260,25 @@ MAX_POINTLESS_SUMMONS = 3
 #: 而且正常路径根本走不到：勾上一层就把计数清零，连着三屏没变化会判定拖不动。
 MAX_DIFFICULTY_SCROLLS = 32
 
+#: 招募频道里连点几下「加入」还没进队就收手。
+#:
+#: 挡的是一个**完全没有反馈**的循环：队伍已满、点空、按钮刚好滚出视野，页面都
+#: 停在原地，于是每 1.5 秒点一下、永远不停。实机 2026-08-06 16:56 连点 11 次，
+#: 紧接着 `已暂停：找不到游戏窗口`——游戏窗口没了。程序这边的处理是对的
+#: （窗口一消失就暂停），但对一个明显没有反馈的操作死缠本身就该改。
+#:
+#: 取 5，与 `invite_policy.MAX_INVITE_ATTEMPTS` 同一个数、同一个理由。
+MAX_JOIN_ATTEMPTS = 5
+
+#: 点满之后歇多久再抢。
+#:
+#: **不暂停而是歇一会儿**：招募列表自己在刷新，等一等就有新队伍，而暂停会让
+#: 整条挂机路线断掉（这一页的既定取舍是「读不出来也不暂停」）。
+#:
+#: 比邀请那条支路的 60 秒短，因为这是队员的**主路径**而不是顺手接一下：
+#: 歇太久等于整条路线停摆，而列表几秒就刷新一轮。
+JOIN_RETRY_SECONDS = 20.0
+
 #: 需要三选一选卡的页面状态 → 该面板上**有没有刷新按钮**。
 #:
 #: 两种面板三张卡的位置完全一样，只有标题和刷新按钮不同：
@@ -418,6 +437,9 @@ class TeamWorkflowEngine:
         self._invite_timed_out = False
         #: 已经重来过多少轮邀请，仅用于日志。
         self._invite_rounds = 0
+        #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
+        self._join_attempts = 0
+        self._join_rest_until: float | None = None
         #: 上一次记录过的「在等什么」，用于同一原因不重复刷屏。
         self._last_wait_reason: str | None = None
         #: 宝箱页上一次「进入或尝试关闭」的时刻，用于按间隔重试。
@@ -473,6 +495,7 @@ class TeamWorkflowEngine:
         """
         self._last_difficulty_view = None
         self._difficulty_repeats = 0
+        self._reset_join_budget()
         self.session.reset()
         self._waiting_since = None
         self._invite_timed_out = False
@@ -525,6 +548,11 @@ class TeamWorkflowEngine:
             if state == "FAILURE_RESULT":
                 # 在**进入**时打，因为失败页会停留好几帧，写在决策里会刷屏。
                 logger.info("战斗失败，点「返回」回大厅继续下一局（挑战票在开局时已扣）")
+            if state == "MEMBER_WAITING":
+                # 真的进队了 = 这一轮抢成了，「加入」的点击预算重新开始。
+                # **只认这一个信号**：招募频道 → UNKNOWN → 招募频道 是页面切换
+                # 的常态，拿「离开招募频道」当成功会把预算清成摆设。
+                self._reset_join_budget()
             if self._team_mode is TeamMode.MEMBER_JOIN:
                 self._track_member_kick(state)
             if state == "MAIN_CITY" and self._current_state != "MAIN_CITY":
@@ -766,11 +794,31 @@ class TeamWorkflowEngine:
             self._log_wait_once("这一帧没有可点的「加入」，等新队伍刷出来")
             return None
 
+        if self._join_resting():
+            return None
+
         return replace(
             self._make_intent(ACTION_JOIN_TEAM, state, confidence),
             kind=ActionKind.CLICK_AT,
             point=recruit.join_point,
         )
+
+    def _join_resting(self) -> bool:
+        """这一轮的「加入」点满了没有；点满就歇着，歇够了重新开一轮。
+
+        **不暂停。** 这一页的既定取舍是「读不出来也不暂停」——抢队点空是常态，
+        暂停会让整条挂机路线断掉。列表自己在刷新，等一等就有新队伍。
+        """
+        if self._join_rest_until is None:
+            return False
+        if self._clock() < self._join_rest_until:
+            return True
+        self._reset_join_budget()
+        return False
+
+    def _reset_join_budget(self) -> None:
+        self._join_attempts = 0
+        self._join_rest_until = None
 
     def _decide_difficulty_picker(
         self, state: str, confidence: float, recruit: RecruitSnapshot | None
@@ -1007,6 +1055,19 @@ class TeamWorkflowEngine:
                 self.session.difficulty_ticked.add(layer)
                 # 勾到东西说明方向没错，先前那些拖动不算"白拖"。
                 self.session.difficulty_scrolls = 0
+        elif intent.action == ACTION_JOIN_TEAM:
+            # **跟随执行结果，不跟随意图产生**：门控拒绝那一下根本没发出去，
+            # 与「点了没反应」是两回事，不该吃预算（`rejected_unregistered_action`
+            # 那一课的反面——那种是永久拒绝，才必须吃）。
+            self._join_attempts += 1
+            if self._join_attempts >= MAX_JOIN_ATTEMPTS and self._join_rest_until is None:
+                self._join_rest_until = self._clock() + JOIN_RETRY_SECONDS
+                logger.info(
+                    "这一轮点了 %s 下「加入」还没进队，先放下，%.0f 秒后再抢——"
+                    "多半是队伍已满，或者点在了刚滚走的那一条上",
+                    self._join_attempts,
+                    JOIN_RETRY_SECONDS,
+                )
         elif intent.action == ACTION_SCROLL_DIFFICULTY_LIST:
             self.session.difficulty_scrolls += 1
         elif intent.action == ACTION_CLOSE_DIFFICULTY_PICKER:
