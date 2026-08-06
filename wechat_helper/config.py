@@ -81,6 +81,16 @@ class TeamMode(Enum):
     MEMBER_JOIN = "member_join"
 
 
+def _active_role(team_mode: TeamMode) -> str:
+    """组队路线 → 这一局按哪个角色的方案跑。
+
+    独立成函数是因为**加载期还没有 `RuntimeConfig` 实例**，而
+    `RuntimeConfig.active_role` 又必须给运行期用；两处各写一遍
+    `if team_mode is MEMBER_JOIN` 正是 `merge_rules` 漏接的由来。
+    """
+    return "队员" if team_mode is TeamMode.MEMBER_JOIN else "队长"
+
+
 @dataclass(frozen=True)
 class MineSettings:
     """矿鼠之家：隔一阵去把采完的矿收掉、把空坑重新雇上。
@@ -257,6 +267,18 @@ class RuntimeConfig:
     daily_compass_file: Path
     #: 日常任务（目前只有矿鼠之家）。与合作模式并列，可以只开其中一个。
     daily_tasks: DailyTaskSettings
+
+    @property
+    def active_role(self) -> str:
+        """当前这一局按谁的打法跑：`"队员"` 或 `"队长"`。
+
+        **按角色拆开的配置，每一项都要在装配层逐项接线**，而「哪个角色」这个
+        判据一度散落成三处一模一样的 `if team_mode is MEMBER_JOIN`
+        （`runner.py` 的技能优先级、坐骑波次，以及这里）。漏接一项时校验照过、
+        日志照样安静——`merge_rules` 就是这么漏的：写死成队长，实机上当队员时
+        整局用队长的合成规则，队员方案里逐个英雄的设置统统不生效。判据收成一份。
+        """
+        return _active_role(self.team_mode)
 
     def next_post_action_delay_seconds(self) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
@@ -968,7 +990,12 @@ def load_runtime_config(
         normalize_window_size=normalize_window_size,
         focus_game_window=user["focus_game_window"],
         unknown_grace_seconds=float(unknown_grace_seconds),
-        merge_rules=user["roles"]["队长"].merge_rules,
+        # **跟着当前角色走。** 这里一度写死成队长，注释挂着「队员路线尚未接入」
+        # ——可队员路线早就上线了，于是当队员时整局用的是队长的合成规则，队员
+        # 方案里逐个英雄的设置统统不生效，而日志还照着队长那份印，改了没反应
+        # 也看不出原因（实测 2026-08-06 09:29 的日志里剑仙印着默认的「最少保留=1」，
+        # 队员方案当时配的是 2）。
+        merge_rules=user["roles"][_active_role(team_mode)].merge_rules,
         coop_enabled=user["coop_enabled"],
         play_as_captain=user["play_as_captain"],
         play_as_member=user["play_as_member"],

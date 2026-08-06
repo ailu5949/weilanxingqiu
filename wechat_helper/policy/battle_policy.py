@@ -261,6 +261,29 @@ def _pick_pair(
     return hero, star, first, second
 
 
+#: 盲拖候选的占位星级。真星级未知，用一个不可能出现的值占住 `_pick_pair` 的
+#: 键位；它排在所有真实星级之前，但每个英雄只有一条，排序结果与它无关。
+_UNKNOWN_STAR = -1
+
+
+def _blind_pairs(
+    slots: Sequence[tuple[str, int | None] | None],
+) -> dict[tuple[str, int], list[int]]:
+    """按英雄归拢**星级读不出**的格子，供僵局最后一档盲拖。
+
+    只收星级为 `None` 的格子：星级读得出来的对早在 `mergeable` 那一轮就该
+    被挑走了，混进来只会让「盲拖」变成拖一个已知不能合的组合。
+    """
+    blind: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for index, slot in enumerate(slots):
+        if slot is None:
+            continue
+        hero, star = slot
+        if star is None:
+            blind[(hero, _UNKNOWN_STAR)].append(index)
+    return blind
+
+
 def decide_merge(
     slots: Sequence[tuple[str, int | None] | None],
     rules: MergeRules | None = None,
@@ -387,9 +410,33 @@ def decide_merge(
             )
         picked = _pick_pair(mergeable, rules.merge_priority)
         if picked is None:
+            # 最后一档：星级读不出来的格子，同英雄两个凑一对**盲拖**。
+            #
+            # 常规局面下「星级读不出就不配对」是对的——等下一帧毫无损失。
+            # 但僵局里等不来任何变化：坐满了不能召唤，不合成格子就开不到 12，
+            # 下一帧读到的还是同一盘。实机 09:30:11 就是这么停死的（一整帧
+            # 除美人鱼外星级全掉），日志每帧重复同一句「凑不出任何可合的一对」。
+            #
+            # 盲拖的代价有上限且已经量过：使用者确认两个 4 星拖到一起**什么都
+            # 不发生、原地弹回**。最坏是白拖一次，而不动是这一局彻底报废。
+            # 仍然只在同一个英雄内部配对——不同英雄本来就合不了，那才是纯白点。
+            blind = _blind_pairs(slots)
+            picked = _pick_pair(blind, rules.merge_priority)
+            if picked is None:
+                return MergeDecision(
+                    pair=None,
+                    reason=f"棋盘僵局（坐满 {total}/{unlocked_slots} 格）但凑不出任何可合的一对（4 星不可合成）",
+                    forced=True,
+                    rejected=frozen_rejected,
+                )
+            hero, _star, first, second = picked
             return MergeDecision(
-                pair=None,
-                reason=f"棋盘僵局（坐满 {total}/{unlocked_slots} 格）但凑不出任何可合的一对（4 星不可合成）",
+                pair=(first, second),
+                reason=(
+                    f"棋盘僵局（坐满 {total}/{unlocked_slots} 格）："
+                    f"凑不出一对星级**都**读得出的，盲合两个{hero}以免棋盘锁死"
+                    "（真是两个 4 星则原地弹回，代价只有一次白拖）"
+                ),
                 forced=True,
                 rejected=frozen_rejected,
             )

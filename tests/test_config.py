@@ -478,6 +478,61 @@ class CaptureConfigTests(unittest.TestCase):
 # `tests/test_skill_policy.py`，配置层的报错用例在 `tests/test_user_config.py`。
 
 
+class 合成规则要跟着当前角色走Tests(unittest.TestCase):
+    """`RuntimeConfig.merge_rules` 必须是**当前生效角色**那一套。
+
+    它一度写死成队长（`user["roles"]["队长"].merge_rules`），注释里挂着一句
+    「队员路线尚未接入」——可队员路线早就上线了，而技能优先级与坐骑波次都已经
+    按 `team_mode` 取角色（`runner.py` 那两处），唯独合成规则漏了。
+
+    实机后果：当队员时整局用的是**队长**的合成规则，队员方案里的每个英雄设置
+    统统不生效，而且**日志会照着队长那份印**，配置改了没反应也看不出原因。
+    实测 2026-08-06 09:29 的日志里剑仙写着「最少保留=1」——那是没列出该英雄
+    时的默认值，队员方案当时配的是 2。
+
+    与「`runner.py` 实际读的是全局那份技能优先级、角色各自的从来没生效过」
+    是同一个 bug 的第二次发作：**按角色拆开的配置，装配层必须逐项接线，
+    漏掉一项时校验照过、日志照样安静。**
+    """
+
+    @staticmethod
+    def _config(*, as_member: bool):
+        user = _valid_user_payload()
+        user["合作模式"]["当队长"] = not as_member
+        user["合作模式"]["当队员"] = as_member
+        captain = _valid_preset("队长")
+        captain["英雄合成规则"]["场上英雄数下限"] = 3
+        member = _valid_preset("队员")
+        member["英雄合成规则"]["场上英雄数下限"] = 8
+        return _load_payload(
+            _VALID_RUNTIME_PAYLOAD.copy(),
+            user_payload=user,
+            presets={"队长": captain, "队员": member},
+        )
+
+    def test_member_uses_the_member_preset(self):
+        config = self._config(as_member=True)
+
+        self.assertEqual(config.merge_rules.min_heroes_on_board, 8)
+        self.assertEqual(config.merge_rules, config.roles["队员"].merge_rules)
+
+    def test_captain_uses_the_captain_preset(self):
+        config = self._config(as_member=False)
+
+        self.assertEqual(config.merge_rules.min_heroes_on_board, 3)
+        self.assertEqual(config.merge_rules, config.roles["队长"].merge_rules)
+
+    def test_the_active_role_matches_the_team_mode(self):
+        """角色选择只能有一份权威——三处各写一遍 `if MEMBER_JOIN` 正是漏接的由来。"""
+        for as_member in (True, False):
+            config = self._config(as_member=as_member)
+            with self.subTest(as_member=as_member):
+                self.assertEqual(
+                    config.merge_rules,
+                    config.roles[config.active_role].merge_rules,
+                )
+
+
 class MergeRulesConfigTests(unittest.TestCase):
     """「英雄合成规则」一节：五项设置收成一组，逐个英雄一块。
 
@@ -487,17 +542,22 @@ class MergeRulesConfigTests(unittest.TestCase):
     """
 
     def _rules(self, **overrides):
-        """改队长那份**方案**里的合成规则并加载。
+        """改队长那份**方案**里的合成规则并加载，读回来的也是队长那份。
 
         合成规则先按角色拆开（队长偏辅助、队员偏输出），后来又随角色的打法一起
         搬进 `config/方案/{角色}/{名字}.json`——用户设置里如今只记一个方案名。
         本组用例只验证解析与校验本身，改哪个角色都一样，取队长。
+
+        **取 `roles["队长"]` 而不是 `merge_rules`。** 后者是「当前生效角色」
+        那一套（见 `合成规则要跟着当前角色走Tests`），而当前角色由**使用者真实的
+        用户设置**决定——他现在当队员，于是改队长的方案在那里读不到，本组用例
+        会因为一件与解析毫无关系的事整片变红。
         """
         preset = _valid_preset("队长")
         preset["英雄合成规则"].update(overrides)
         return _load_payload(
             _VALID_RUNTIME_PAYLOAD.copy(), presets={"队长": preset}
-        ).merge_rules
+        ).roles["队长"].merge_rules
 
     @staticmethod
     def _hero(**overrides):

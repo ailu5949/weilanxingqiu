@@ -141,15 +141,12 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
         # `技能/技能选择优先级.txt`，于是配置里两个角色各自的技能优先级
         # 从来没生效过——校验照样通过、日志照样安静，实机用的是另一份表
         # （实测两者顺序完全不同）。技能表搬进用户设置.json 时一并修好。
-        skill_priorities=config.roles[
-            "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
-        ].skill_priorities,
+        skill_priorities=config.roles[config.active_role].skill_priorities,
+        # 难度层筛选只有队员做，所以这一项**恒取队员**，不跟着当前角色走。
         difficulty_layers=config.roles["队员"].difficulty_layers,
         # 坐骑技能的波次表同样**按当前路线对应的角色**取——与技能优先级同一条。
         # 取错角色的表不会报错，只会在「第几波放」上悄悄用错另一套打法。
-        mount_plan=config.roles[
-            "队员" if config.team_mode is TeamMode.MEMBER_JOIN else "队长"
-        ].mount_plan,
+        mount_plan=config.roles[config.active_role].mount_plan,
         slot_point=slot_point,
         daily_progress=daily_progress,
         unknown_grace_seconds=config.unknown_grace_seconds,
@@ -973,7 +970,24 @@ class AutomationRunner:
             if star is None:
                 # 身份认得出就留着（只计数、不配对）；两个都认不出才记空。
                 if identity is not None:
-                    slots.append((identity.hero, None))
+                    # **先查记忆里的星级**。这一支是记忆最该起作用的地方，却
+                    # 一度是唯一不查记忆的一支：星级识别比英雄识别更容易被攻击
+                    # 动画压下去，于是「英雄认得出、星级认不出」是最常见的失败
+                    # 形态。丢掉记忆的后果不止是少合一次——`decide_merge` 的
+                    # 破例通道同样只在星级已知的格子里挑对，一帧星级全掉就等于
+                    # 僵局无解，而坐满时不合成就再也召唤不了，棋盘永久停住
+                    # （实机 09:30:11 就是这么停的）。
+                    #
+                    # **认出来的英雄必须和记忆里的是同一个**：不一样说明这格
+                    # 变过了，旧星级立刻作废，否则会拼出一个凭空的身份拿去配对。
+                    # 沿用同英雄的星级不是猜——星级只会因本程序自己的合成而
+                    # 改变，而那一刻两格的记忆都已经清掉了。
+                    known = remembered.get(index)
+                    if known is not None and known[0] == identity.hero:
+                        slots.append(known)
+                    else:
+                        remembered.pop(index, None)
+                        slots.append((identity.hero, None))
                 else:
                     slots.append(remembered.get(index))
                 continue

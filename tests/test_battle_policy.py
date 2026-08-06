@@ -501,6 +501,82 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
         self.assertIsNone(pair)
 
 
+class 僵局时星级读不出也要有出路Tests(unittest.TestCase):
+    """僵局 + 星级全部读不出 = 现状是**永久停摆**，必须给一条出路。
+
+    实机 09:30:11：`场上 9/9 格：雪姬?星、剑仙?星、美人鱼1星、安妮?星、雪姬?星、
+    安妮?星、剑仙?星`，结论是「凑不出任何可合的一对」。破例通道也只在
+    `mergeable` 里挑，而它按设计跳过星级未知的格子——于是坐满了不能召唤、
+    不合成格子又开不到 12，棋盘就此停死，日志每帧重复同一句。
+
+    根因已在 `runner._board_slots` 修掉（英雄认得出时沿用记忆里的星级）。
+    这里是**第二道**：记忆里也没有东西可沿用时兜底。触发条件是「**凑不出一对
+    星级都读得出的**」，不是「一格都读不出」——场上可以有若干格读得出，只要
+    它们各自找不到同星级的搭档，僵局照样无解。
+
+    盲拖是安全的：使用者确认，两个 4 星拖到一起**什么都不发生、原地弹回**。
+    所以最坏情况只是白拖一次，而不动的代价是这一局彻底报废。**只在僵局的
+    最后一档做**——常规局面下「读不出就不合」仍然成立，那时等下一帧毫无损失。
+    """
+
+    def test_falls_back_to_two_unknown_stars_of_the_same_hero(self):
+        slots = [("雪姬", None), ("剑仙", None), ("雪姬", None)] + [("暴风", 4)] * 4
+
+        decision = decide_merge(
+            slots, MergeRules(), heroes_on_board=7, unlocked_slots=7
+        )
+
+        self.assertEqual(decision.pair, (0, 2))
+        self.assertTrue(decision.forced)
+        self.assertIn("星级", decision.reason)
+
+    def test_a_known_pair_always_wins_over_a_blind_one(self):
+        """盲拖是最后一档：星级读得出来的对存在时，轮不到它。"""
+        slots = [("雪姬", None), ("雪姬", None), ("安妮", 1), ("安妮", 1)] + [
+            ("暴风", 4)
+        ] * 3
+
+        decision = decide_merge(
+            slots, MergeRules(), heroes_on_board=7, unlocked_slots=7
+        )
+
+        self.assertEqual(decision.pair, (2, 3))
+
+    def test_does_not_blind_merge_two_different_heroes(self):
+        """不同英雄本来就合不了，拖它们纯属白点。"""
+        slots = [("雪姬", None), ("安妮", None)] + [("暴风", 4)] * 5
+
+        decision = decide_merge(
+            slots, MergeRules(), heroes_on_board=7, unlocked_slots=7
+        )
+
+        self.assertIsNone(decision.pair)
+
+    def test_does_not_blind_merge_outside_a_deadlock(self):
+        """没坐满时读不出就等下一帧——等是免费的，盲拖不是。"""
+        slots = [("雪姬", None), ("雪姬", None)]
+
+        decision = decide_merge(
+            slots, MergeRules(), heroes_on_board=2, unlocked_slots=7
+        )
+
+        self.assertIsNone(decision.pair)
+
+    def test_blind_merge_follows_the_deadlock_priority(self):
+        slots = [("安妮", None), ("安妮", None), ("河掌柜", None), ("河掌柜", None)] + [
+            ("暴风", 4)
+        ] * 3
+
+        decision = decide_merge(
+            slots,
+            MergeRules(merge_priority=("河掌柜", "安妮")),
+            heroes_on_board=7,
+            unlocked_slots=7,
+        )
+
+        self.assertEqual(decision.pair, (2, 3))
+
+
 class ForcedMergeStillPrefersLegalPairsTests(unittest.TestCase):
     """僵局强制合成要**先试不违反设置的对**，实在没有才破例。
 

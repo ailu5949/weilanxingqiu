@@ -2033,6 +2033,46 @@ class SlotIdentityMemoryTests(unittest.TestCase):
 
         self.assertEqual(slots[:2], [None, None])
 
+    def _mixed(self, runner, heroes, stars):
+        """英雄与星级分别喂——这两个识别器是各自独立地认不出来的。"""
+        runner._hero_detector = self._Heroes(*heroes)  # noqa: SLF001
+        runner._star_detector = self._Stars(*stars)  # noqa: SLF001
+        return runner._board_slots(_frame(), self._Board())  # noqa: SLF001
+
+    def test_a_known_hero_with_an_unreadable_star_keeps_the_remembered_star(self):
+        """**记忆最该起作用的一支，原先恰恰不查记忆。**
+
+        实机 09:30:11：9 格坐满、只开了 9 格，僵局本该强制合成，可那一帧
+        `雪姬?星、剑仙?星、安妮?星…` 除美人鱼外星级全掉。20 秒前的
+        09:29:48 明明认出过「剑仙1星、雪姬1星」——星级记在 `_slot_identities`
+        里，只是「英雄认得出、星级认不出」走的是不查记忆的那一支，记忆被
+        原地丢掉。而 `mergeable` 会跳过星级为 None 的格子，**破例合成也一样
+        跳过**，于是凑不出任何一对：坐满不能召唤、不合成格子开不到 12，
+        棋盘就此永久停住。
+
+        英雄认得出恰恰说明这格没变过；星级只会因本程序自己的合成而改变，
+        那一刻两格的记忆都会被清掉。所以此处沿用记忆里的星级不是猜。
+        """
+        runner = self._runner()
+        self._slots(runner, ("雪姬", 1), ("雪姬", 1))
+
+        slots = self._mixed(runner, [("雪姬", 1), ("雪姬", 1)], [None, None])
+
+        self.assertEqual(slots[:2], [("雪姬", 1), ("雪姬", 1)])
+
+    def test_a_changed_hero_drops_the_remembered_star(self):
+        """认出来的是**另一个**英雄，说明这格变过了——旧星级立刻作废。
+
+        星级留着的话会得到「安妮 + 河掌柜当年的星级」这种凭空拼出来的身份，
+        而它会被拿去配对。记不清就说不知道，宁可少合一次。
+        """
+        runner = self._runner()
+        self._slots(runner, ("河掌柜", 2), None)
+
+        slots = self._mixed(runner, [("安妮", None), None], [None, None])
+
+        self.assertEqual(slots[0], ("安妮", None))
+
 
 class 彩虹层准备按钮的坐标必须换算Tests(unittest.TestCase):
     """「准备」的落点是**从缩放后的画面上量出来的**，不能直接当客户区坐标点出去。
