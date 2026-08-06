@@ -95,6 +95,26 @@ def describe_mine_task(mine: dict) -> str:
     return "开：" + "，".join(parts)
 
 
+def named_friend_gap(modes) -> str | None:
+    """配了指定好友却没有名字图时返回那个名字，否则 ``None``。
+
+    **这不是配置错误**（`config.py` 刻意不报错——报错会让程序起不来），而是
+    一类静默失效：那一项永远轮不到，程序照跑、日志安静。与「配了没有卡片模板
+    的技能」「配了没有字模的难度层」「配了没有图标的坐骑技能」同一套约定，
+    代价就是必须在 `--check` 与配置界面里被点名。
+
+    没开这一项时不算缺口——那是「没配」，不是「配了但用不了」。
+    """
+    from wechat_helper.friend_catalog import has_template
+
+    if modes is None or not modes.named_friend:
+        return None
+    name = (modes.friend_name or "").strip()
+    if not name or has_template(name):
+        return None
+    return name
+
+
 def mount_plan_gaps(plan, skills) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """坐骑技能的两个缺口：`(配了但没图标, 有图标但没配波次)`。
 
@@ -142,6 +162,24 @@ def preflight_check() -> dict:
             "本次按队长跑。只想跑队员的话，把「当队长」改成 false"
         )
     report["merge_rules"] = config.merge_rules
+    # 队长这一轮用哪几种方式招人。**键恒存在**（没配也在），理由与「难度层缺
+    # 字模」同：只在有内容时才建键的话，「这一项没问题」与「这一项根本没查」
+    # 在报告里长得一样。
+    _captain_modes = config.roles["队长"].recruit_modes
+    report["队长招募方式"] = tuple(
+        name
+        for name, on in (
+            ("公开招募", _captain_modes.public if _captain_modes else True),
+            ("工会招募", _captain_modes.guild if _captain_modes else False),
+            ("好友招募", _captain_modes.friends if _captain_modes else False),
+            ("指定好友招募", _captain_modes.named_friend if _captain_modes else False),
+        )
+        if on
+    )
+    report["指定好友"] = (
+        _captain_modes.friend_name if _captain_modes else ""
+    )
+    report["指定好友缺图"] = named_friend_gap(_captain_modes)
     # 配了没有字模的难度层不会报错，只会永远勾不上：招募频道里那一行被判成
     # 「认不出」并跳过（`recruit_detector._row_layer` 刻意不凑最接近的）。配置
     # 界面能把这类层置灰，但控制台入口的使用者看不到界面，这里是唯一说得出这件
@@ -462,6 +500,21 @@ def main(argv: list[str] | None = None) -> int:
                 f"永远放不出去：{'、'.join(missing)}"
             )
             print("    要用它们得先往 坐骑技能/ 里补 技能名.png（从战斗页右侧那个六边形裁）")
+    print("队长招募方式：" + "、".join(report["队长招募方式"]))
+    if report["指定好友缺图"]:
+        print(
+            f"⚠ 配了「指定好友招募 → {report['指定好友缺图']}」，但没有他的名字截图，"
+            "这一项永远轮不到而且不报错"
+        )
+        print(
+            f"    把好友列表里那个名字裁下来存成 好友/{report['指定好友缺图']}.png"
+            "（在参考尺度 598×1116 上裁）"
+        )
+    elif report["指定好友"] and "指定好友招募" not in report["队长招募方式"]:
+        print(
+            f"· 有「{report['指定好友']}」的名字图，但没开「指定好友招募」"
+            "——认得出、不会用（要不要开由你决定）"
+        )
     for role, unused in report["坐骑技能未配波次"].items():
         if unused:
             print(

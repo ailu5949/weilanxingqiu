@@ -501,6 +501,8 @@ class TeamWorkflowEngine:
         self._friend_scroll_misses = 0
         #: 看见队友（「请离」按钮出现）的时刻，用于「不准备就请离」的计时。
         self._teammate_since: float | None = None
+        #: 这一轮的招募方式说过了没有。每轮说一次，不是每帧。
+        self._recruit_modes_logged = False
         #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
         self._join_attempts = 0
         self._join_rest_until: float | None = None
@@ -561,6 +563,7 @@ class TeamWorkflowEngine:
         self._difficulty_repeats = 0
         self._friend_scroll_misses = 0
         self._teammate_since = None
+        self._recruit_modes_logged = False
         self._reset_join_budget()
         self.session.reset()
         self._waiting_since = None
@@ -1246,6 +1249,7 @@ class TeamWorkflowEngine:
         invited = self.session.recruit_published and self.session.bulk_invited
         if not invited:
             self._waiting_since = None
+            self._log_recruit_modes_once()
             return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
 
         now = self._clock()
@@ -1310,6 +1314,38 @@ class TeamWorkflowEngine:
         else:
             self._log_waiting_reason(lobby)
         return None
+
+    def _log_recruit_modes_once(self) -> None:
+        """每轮说一次「这一轮用哪几种方式招人」。
+
+        **必须说**：四个开关不互斥，光看日志里的动作分不出是配置如此、还是漏了
+        一种——「只配了公开招募」和「配了四种但三种没生效」在动作序列上一模一样。
+
+        **每轮只说一次**：这个方法每帧都会被调用，每帧都说会把日志淹掉（与
+        「等待队友」那句同一条）。标记跟着会话走，重新邀请一轮时会再说。
+        """
+        if self._recruit_modes_logged:
+            return
+        self._recruit_modes_logged = True
+        modes = self._recruit_modes
+        chosen = (
+            [
+                name
+                for name, on in (
+                    ("公开招募", modes.public),
+                    ("工会招募", modes.guild),
+                    ("好友招募", modes.friends),
+                    ("指定好友招募", modes.named_friend),
+                )
+                if on
+            ]
+            if modes is not None
+            else ["公开招募"]
+        )
+        extra = ""
+        if modes is not None and modes.named_friend and modes.friend_name:
+            extra = f"（指定好友：{modes.friend_name}）"
+        logger.info("这一轮的招募方式：%s%s", "、".join(chosen), extra)
 
     def _kick_if_not_ready(
         self, state: str, confidence: float, lobby: TeamLobbySnapshot
