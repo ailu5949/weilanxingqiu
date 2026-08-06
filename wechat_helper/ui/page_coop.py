@@ -36,6 +36,7 @@ from wechat_helper.difficulty_catalog import (
     classify_layer,
     load_difficulty_catalog,
 )
+from wechat_helper.friend_catalog import available_friends, has_template
 from wechat_helper.game_catalog import mount_skills
 from wechat_helper.policy.battle_policy import BOARD_SLOT_COUNT
 from wechat_helper.ui.spin import Spin
@@ -51,6 +52,16 @@ _AS_MEMBER = "当队员"
 _ACCEPT_INVITE = "接受战斗邀请"
 _SKILL_ORDER = "技能优先级"
 _MERGE_RULES = "英雄合成规则"
+#: 队长这一轮用哪几种方式招人。住在**用户设置的角色小节**里，不在方案文件里——
+#: 它不是「怎么打」而是「怎么找人」，换打法方案不该换掉招募方式。
+_RECRUIT_MODES = "招募方式"
+_RECRUIT_SWITCHES = (
+    ("公开招募", "邀请窗「推荐」页签：发布招募 + 一键邀请"),
+    ("工会招募", "切到「好友」页签，点底部的『公会招募』"),
+    ("好友招募", "切到「好友」页签，点底部的『一键邀请』"),
+    ("指定好友招募", "在好友列表里找到那个人，点他那一行的『邀请』"),
+)
+_NAMED_FRIEND = "指定好友"
 _DIFFICULTY = "难度层数"
 _MIN_ON_BOARD = "场上英雄数下限"
 _DEADLOCK_ORDER = "僵局合成顺序"
@@ -380,6 +391,9 @@ class RoleSection(QWidget):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(8)
         self._sub_tabs = QTabWidget()
+        if not self._is_member:
+            # 排在最前：招募方式是队长最常改的一项，与队员的「难度层数」对称。
+            self._sub_tabs.addTab(self._build_recruit_tab(), _RECRUIT_MODES)
         if self._is_member:
             # 排在最前：难度层是队员路线最常改的一项。它曾被塞在「英雄合成规则」
             # 子页签的顶部——和合成毫无关系，还要点两层才看得到。
@@ -482,6 +496,119 @@ class RoleSection(QWidget):
 
     def delete_enabled(self) -> bool:
         return self._delete_button.isEnabled()
+
+    # ---------- 招募方式（只有队长有） ----------
+
+    def _build_recruit_tab(self) -> QWidget:
+        """队长这一轮用哪几种方式招人。四个开关不互斥、至少开一个。
+
+        **这一节写进用户设置的角色小节，不进方案文件**：它不是「怎么打」而是
+        「怎么找人」，换打法方案不该换掉招募方式。
+
+        指定好友那一项后面跟一个名字框。**「解灰」和「接线」是两件事**——兑换
+        黄金罗盘那三项就是只去掉了 `setEnabled(False)`、没补 connect，整组三个
+        控件静默失效过。这里两样都做。
+        """
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(10, 10, 10, 10)
+        box.setSpacing(6)
+
+        self._recruit_switches: dict[str, Switch] = {}
+        for key, note in _RECRUIT_SWITCHES:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            label = QLabel(key)
+            label.setFixedWidth(96)
+            row.addWidget(label)
+            switch = Switch()
+            switch.setChecked(bool(self._recruit_entry().get(key, key == "公开招募")))
+            switch.toggled.connect(lambda on, k=key: self._set_recruit(k, on))
+            self._recruit_switches[key] = switch
+            row.addWidget(switch)
+            hint = QLabel(note)
+            hint.setProperty("role", "dim")
+            row.addWidget(hint)
+            row.addStretch(1)
+            box.addLayout(row)
+
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_label = QLabel(_NAMED_FRIEND)
+        name_label.setFixedWidth(96)
+        name_row.addWidget(name_label)
+        # **名单来自公共库**，界面不自己扫 `好友/`——另扫一遍的话，哪天改了取名
+        # 规则就会出现「程序认得出、界面列不出」这种对不上的状态。
+        self._friend_edit = QComboBox()
+        self._friend_edit.setEditable(True)
+        self._friend_edit.addItems(available_friends())
+        self._friend_edit.setCurrentText(str(self._recruit_entry().get(_NAMED_FRIEND, "")))
+        self._friend_edit.currentTextChanged.connect(self._on_friend_name_changed)
+        self._friend_edit.setFixedWidth(200)
+        name_row.addWidget(self._friend_edit)
+        name_row.addStretch(1)
+        box.addLayout(name_row)
+
+        self._recruit_hint = QLabel("")
+        self._recruit_hint.setProperty("role", "dim")
+        self._recruit_hint.setWordWrap(True)
+        box.addWidget(self._recruit_hint)
+        box.addStretch(1)
+
+        self._sync_recruit_hint()
+        return page
+
+    def _recruit_entry(self) -> dict:
+        return self._role_entry().setdefault(_RECRUIT_MODES, {})
+
+    def _set_recruit(self, key: str, on: bool) -> None:
+        if self._loading:
+            return
+        self._recruit_entry()[key] = bool(on)
+        self._sync_recruit_hint()
+        self.changed.emit()
+
+    def _on_friend_name_changed(self, text: str) -> None:
+        if self._loading:
+            return
+        self._recruit_entry()[_NAMED_FRIEND] = text.strip()
+        self._sync_recruit_hint()
+        self.changed.emit()
+
+    def _sync_recruit_hint(self) -> None:
+        """解灰 + 提示。两件事写在一起，改其一必然想到另一件。"""
+        entry = self._recruit_entry()
+        named_on = bool(entry.get("指定好友招募"))
+        self._friend_edit.setEnabled(named_on)
+
+        chosen = [key for key, _note in _RECRUIT_SWITCHES if entry.get(key)]
+        if not chosen:
+            self._recruit_hint.setText(
+                "⚠ 四个开关至少要开一个，否则这一局永远等不到队友——程序起不来。"
+            )
+            return
+        name = str(entry.get(_NAMED_FRIEND, "")).strip()
+        if named_on and not name:
+            self._recruit_hint.setText("⚠ 开了「指定好友招募」就得填名字。")
+            return
+        if named_on and not has_template(name):
+            self._recruit_hint.setText(
+                f"⚠ 没有「{name}」的名字截图，这一项永远轮不到而且不报错。"
+                f"请把名字那一小块裁下来存成 好友/{name}.png（在 598×1116 上裁）。"
+            )
+            return
+        self._recruit_hint.setText("这一轮会用：" + "、".join(chosen))
+
+    # ---------- 供测试用的读法 ----------
+
+    def recruit_switches(self) -> dict:
+        return dict(getattr(self, "_recruit_switches", {}))
+
+    def friend_name_edit(self):
+        return self._friend_edit
+
+    def recruit_hint(self) -> str:
+        return self._recruit_hint.text()
 
     def _build_difficulty_tab(self) -> QWidget:
         page = QWidget()
