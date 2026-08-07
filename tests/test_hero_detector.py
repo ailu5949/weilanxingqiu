@@ -78,3 +78,46 @@ class UnoccupiedSlotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 一星美人鱼要认得出Tests(unittest.TestCase):
+    """1 星美人鱼的精灵图长期是坏的，而它同时毒到两条路。
+
+    使用者 2026-08-07 13:08 那一帧（队员那半边）格 3 与格 8 各站着一个 1 星
+    美人鱼，两格的**身份都认不出**——库里那两张 `美人鱼_1星_朝*.png` 打出来
+    只有 0.161~0.227，而门槛是 0.45。认不出就不算美人鱼，两个凑不成一对，
+    日志只写「没有可合的一对」，使用者看到的是「两个美人鱼为什么不合成」。
+
+    **同一张坏图还毒到了星级**：`star_detector._synthesise_missing` 在缺真实
+    取材时会拿精灵图合成星级模板，1 星美人鱼正是这么来的（`--check` 里写着
+    「由手工精灵图合成」），于是星级也只有 0.423/0.459，门槛 0.60。
+    一张图坏在两个地方，而两处的表现都是「安静地什么都不做」。
+
+    这一帧同时给了**取材**（格 3）与**留出**（格 8）：自比 1.000 什么也证明
+    不了，格 8 才是判据。
+    """
+
+    _SHOT = "用户游戏截图/测试/队员-1星美人鱼两个_格3格8.png"
+
+    def _identities(self):
+        from wechat_helper.board_detector import BoardDetector
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        frame = Image.open(self._SHOT).convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        board = BoardDetector.build().detect(frame, mirrored=True)
+        return HeroDetector.build().identify_board(frame, board, mirrored=True)
+
+    def test_取材格认得出(self):
+        got = self._identities()[3]
+
+        self.assertIsNotNone(got, "格 3 的 1 星美人鱼认不出")
+        self.assertEqual(got.hero, "美人鱼")
+
+    def test_留出格也认得出(self):
+        """格 8 不参与取材——它才证明这套模板不是只认得自己那一帧。"""
+        got = self._identities()[8]
+
+        self.assertIsNotNone(got, "格 8 的 1 星美人鱼认不出")
+        self.assertEqual(got.hero, "美人鱼")

@@ -512,3 +512,38 @@ class ScaleNormalisationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 一星美人鱼的星级也要读得出Tests(unittest.TestCase):
+    """1 星美人鱼的星级模板此前是**拿那张坏精灵图合成的**。
+
+    `_synthesise_missing` 在缺真实取材时会把精灵图贴到空台座上凑一个模板
+    （`--check` 里写着「美人鱼1星 由手工精灵图合成」）。精灵图本身不对，
+    合出来的星级模板自然也不对：使用者 2026-08-07 13:08 那一帧上只有
+    0.423 / 0.459，而门槛是 0.60。
+
+    **认出是美人鱼还不够**：`mergeable` 按设计跳过星级未知的格子，所以星级
+    读不出的话，两个美人鱼照样配不成一对。身份与星级是两道独立的闸，
+    修好一道看不出效果——这正是「美人鱼合不起来」查了两轮的原因。
+
+    格 3 取材、格 8 留出。
+    """
+
+    _SHOT = "用户游戏截图/测试/队员-1星美人鱼两个_格3格8.png"
+
+    def _star(self, slot: int):
+        with Image.open(self._SHOT) as source:
+            frame = source.convert("RGB")
+        return StarDetector.build().detect(frame, slot, "美人鱼", mirrored=True)
+
+    def test_取材格读得出(self):
+        got = self._star(3)
+
+        self.assertIsNotNone(got, "格 3 的 1 星美人鱼星级读不出")
+        self.assertEqual(got.star, 1)
+
+    def test_留出格也读得出(self):
+        got = self._star(8)
+
+        self.assertIsNotNone(got, "格 8 的 1 星美人鱼星级读不出")
+        self.assertEqual(got.star, 1)
