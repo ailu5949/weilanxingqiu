@@ -206,6 +206,13 @@ ACTION_RETURN_TO_LOBBY = "返回按钮"
 #: 胜利结算页点击"双倍奖励"。**默认不点**，由 `config/runtime.json` 的
 #: `claim_double_reward` 开启——它会额外消耗每日次数，是否领取由用户决定。
 ACTION_CLAIM_DOUBLE_REWARD = "双倍奖励按钮"
+#: 点了「双倍奖励」之后弹出的确认框里那颗「确认」。
+#:
+#: 领双倍不是一下点完的：结算页点「双倍奖励」→ 弹「额外消耗 1 张队员双倍券」
+#: 的提示框 → 点「确认」→ 跳到「已获得奖励」那一屏 → 那一屏底部还有一颗
+#: 自己的「返回」。中间这两页此前整个不在签名表里，于是**开了双倍奖励就每局
+#: 停一次**（实机 2026-08-07 04:55：点完双倍 → UNKNOWN → 20 秒后暂停）。
+ACTION_CONFIRM_DOUBLE_REWARD = "双倍确认按钮"
 #: 强化弹窗中三张卡片的点击动作，下标 0/1/2 对应左/中/右。
 #: **卡片位置不代表技能身份**——选哪张由 `policy.skill_policy` 按优先级决定，
 #: 这里只是把「选中第 N 张」翻译成对应位置的点击。
@@ -275,7 +282,16 @@ _STUCK_REPEATS = 2
 #: 但也可能是合作待机页或领地页，取决于当时从哪儿进的队。写死目标页面的话，
 #: 最常见的那条路径反而识别不出来。
 MEMBER_IN_TEAM_STATES = frozenset(
-    {"MEMBER_WAITING", "BATTLE", "BOSS_CHEST", "VICTORY_RESULT", "FAILURE_RESULT"}
+    {
+        "MEMBER_WAITING",
+        "BATTLE",
+        "BOSS_CHEST",
+        "VICTORY_RESULT",
+        "FAILURE_RESULT",
+        # 领双倍奖励那两页也还在队里，漏掉的话「被请离了」会误判成立。
+        "DOUBLE_REWARD_CONFIRM",
+        "DOUBLE_REWARD_CLAIMED",
+    }
 )
 
 #: 一局的两个终点。**胜负在流程上是同一件事**：都点「返回」回大厅、都重置本局
@@ -286,6 +302,18 @@ MEMBER_IN_TEAM_STATES = frozenset(
 #: 只是让程序每输一局就停摆一次。计数跟着翻转也是同一个道理：成本已经付了，
 #: 额度就得记上，而且连输时 `每天最多局数` 是唯一拦得住继续消耗的东西。
 RESULT_STATES = frozenset({"VICTORY_RESULT", "FAILURE_RESULT"})
+
+#: 领双倍奖励要多走的两页：确认框 →「已获得奖励」页。
+DOUBLE_REWARD_STATES = frozenset({"DOUBLE_REWARD_CONFIRM", "DOUBLE_REWARD_CLAIMED"})
+
+#: 一局的**结算段落**：从结算页到领完双倍为止，全都还算这一局。
+#:
+#: 「一局结束」的判据是**离开整个段落**，不是离开某一页。按页算的话，开了双倍
+#: 奖励的一局会被记成三笔（离开胜利页、离开确认框、离开奖励页），`每天最多局数`
+#: 直接缩水成三分之一，而日志上每一笔都写着「本局结束」、看不出重复。
+#: 光靠分组还不够——页面切换途中蹦一帧 UNKNOWN 是常态（实机日志里到处都是），
+#: 那一帧同样是「离开了段落」，所以另有 `_battle_counted` 兜底。
+SETTLEMENT_STATES = RESULT_STATES | DOUBLE_REWARD_STATES
 
 #: 连续召唤多少次而场上英雄数一点没涨，就认定这个「空位」是假的、停止召唤。
 #:
@@ -522,6 +550,9 @@ class TeamWorkflowEngine:
         self._return_attempts = 0
         self._last_return_at: float | None = None
         self._return_warned = False
+        #: 这一局已经记过当日局数了没有。**不随会话重置**——`reset_session` 恰好
+        #: 就在记账那一刻被调用，跟着清掉等于没有这道闸。清掉它的是下一局开打。
+        self._battle_counted = False
         #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
         self._join_attempts = 0
         self._join_rest_until: float | None = None
@@ -565,7 +596,16 @@ class TeamWorkflowEngine:
         return self._state_version
 
     def _record_battle_finished(self) -> None:
-        """一局打完，记一笔当日局数。计数器没接就什么都不做。"""
+        """一局打完，记一笔当日局数。计数器没接就什么都不做。
+
+        **一局只记一笔。** 「离开结算段落」这个判据本身拦不住页面切换途中蹦出
+        的那一帧 UNKNOWN：结算页 → UNKNOWN → 确认框 → UNKNOWN → 奖励页 会
+        触发三次，而日志上三行都写着「本局结束」、看不出是同一局。标记在下一局
+        **开打**（进入 `BATTLE`）时清掉——那是新一局唯一必经的页面。
+        """
+        if self._battle_counted:
+            return
+        self._battle_counted = True
         if self.daily_progress is None:
             return
         self.daily_progress.record_completed()
@@ -626,9 +666,12 @@ class TeamWorkflowEngine:
             if self._current_state == "BOSS_CHEST":
                 # 离开宝箱页：下一次开箱是新的一轮，等待重新计时。
                 self._chest_attempt_at = None
-            if self._current_state in RESULT_STATES:
-                # 离开结算页：返回重试计数重新开始。**只认离开**——停在这一页
-                # 的那几帧本来就该继续数。
+            if self._current_state in SETTLEMENT_STATES and state not in SETTLEMENT_STATES:
+                # 离开整个结算段落：返回重试计数重新开始。**只认离开**——停在
+                # 这一页的那几帧本来就该继续数。
+                #
+                # 判据是「离开整段」而不是「离开这一页」：领双倍要走
+                # 结算页 → 确认框 → 奖励页三页，按页算会把一局记成三笔。
                 self._reset_return_budget()
                 # 结算页结束即一局结束，回到组队大厅就是新的一局：本局的
                 # 幂等标记必须清零，否则下一局不会再发布招募、也不会再挑战。
@@ -637,6 +680,9 @@ class TeamWorkflowEngine:
                 # 那一页好几帧，按帧计会重复计数。
                 # 胜负都记：票在开局时就扣掉了，输赢不影响成本。
                 self._record_battle_finished()
+            if state == "BATTLE":
+                # 新的一局开打：上一局的「已经记过账了」标记清掉。
+                self._battle_counted = False
             if state == "FAILURE_RESULT":
                 # 在**进入**时打，因为失败页会停留好几帧，写在决策里会刷屏。
                 logger.info("战斗失败，点「返回」回大厅继续下一局（挑战票在开局时已扣）")
@@ -781,6 +827,10 @@ class TeamWorkflowEngine:
             return self._decide_victory(state, confidence, result)
         if state == "FAILURE_RESULT":
             return self._decide_failure(state, confidence, result)
+        if state == "DOUBLE_REWARD_CONFIRM":
+            return self._decide_double_reward_confirm(state, confidence)
+        if state == "DOUBLE_REWARD_CLAIMED":
+            return self._return_to_lobby(state, confidence, result)
         return None
 
     def _decide_member_join(
@@ -830,6 +880,10 @@ class TeamWorkflowEngine:
             return self._decide_victory(state, confidence, result)
         if state == "FAILURE_RESULT":
             return self._decide_failure(state, confidence, result)
+        if state == "DOUBLE_REWARD_CONFIRM":
+            return self._decide_double_reward_confirm(state, confidence)
+        if state == "DOUBLE_REWARD_CLAIMED":
+            return self._return_to_lobby(state, confidence, result)
         return None
 
     def _decide_member_waiting(
@@ -1651,6 +1705,21 @@ class TeamWorkflowEngine:
             )
         # 点不动就下一帧重试，重复点击由执行器冷却兜底。
         return self._return_to_lobby(state, confidence, result)
+
+    def _decide_double_reward_confirm(
+        self, state: str, confidence: float
+    ) -> ActionIntent | None:
+        """双倍奖励确认框：点「确认」。
+
+        **认出来就点，不再看配置开关。** 这个框只可能是本程序自己点「双倍奖励」
+        点出来的（那一下已经过了开关这一关），此时点「取消」等于白跑一趟。
+        真正拦住误点的是签名里那个「双倍券文字」锚点——「提示」标题栏加取消／
+        确认这一对按钮是游戏通用的确认框长相，只认它们会把别的确认框也罩进来。
+
+        没有幂等标记：点了没反应就下一帧重试，重复点击由执行器冷却兜底。
+        点成功了页面就变成「已获得奖励」，这一支自然不再进来。
+        """
+        return self._make_intent(ACTION_CONFIRM_DOUBLE_REWARD, state, confidence)
 
     def _return_to_lobby(
         self, state: str, confidence: float, result: ResultSnapshot | None

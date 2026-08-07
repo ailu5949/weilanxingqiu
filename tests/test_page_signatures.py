@@ -51,6 +51,10 @@ _EXPECTED_STATE_FILES = (
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），
     # 必须单独成状态，否则会被判成胜利并点「返回」开下一局。
     ("FAILURE_RESULT", "战斗失败.png"),
+    # 领双倍奖励要多走的两页。缺了它们，开着双倍奖励就每局停一次：点完
+    # 「双倍奖励」弹出确认框 → UNKNOWN → 20 秒宽限过后 pause_unknown_state。
+    ("DOUBLE_REWARD_CONFIRM", "双倍1.png"),
+    ("DOUBLE_REWARD_CLAIMED", "双倍2.png"),
     # 首页：关掉任何子页面都会回到这里，是误操作后的兜底恢复起点。
     ("HOME", "windows图10_游戏主页面.png"),
     # 以下四个是队员路线。MEMBER_WAITING 与 TEAM_READY 版式极像（同位置的

@@ -71,11 +71,20 @@ LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 #: `None`，每次弹出就直接暂停，而引擎自己的单测全是绿的。
 RECRUIT_STATES = frozenset({"RECRUIT_CHANNEL", "RECRUIT_DIFFICULTY_PICKER"})
 
-#: 一局结束时的两个结算页——开启「记录战斗结果」后要留档的就是这一帧。
+#: 一局结束时的结算页——开启「记录战斗结果」后要留档的就是这一帧，
+#: 同时也是需要量「返回」落点的那几页。
 #:
 #: 存结算页而不是战斗过程：一局只有一张，量可控，而且它正好是事后复盘
 #: 「这局赢没赢、掉了什么」唯一有用的那一帧。
-BATTLE_RESULT_STATES = {"VICTORY_RESULT": "胜利", "FAILURE_RESULT": "失败"}
+#:
+#: 领了双倍奖励时终点是「已获得奖励」那一屏，它比结算页更全（双倍那一份也
+#: 在里面）。**一局仍只存一张**：判据是「这一帧决定点返回了」，而领双倍时
+#: 结算页产生的是「点双倍奖励」，走不到点返回那一步，两者天然互斥。
+BATTLE_RESULT_STATES = {
+    "VICTORY_RESULT": "胜利",
+    "FAILURE_RESULT": "失败",
+    "DOUBLE_REWARD_CLAIMED": "胜利",
+}
 
 #: 需要识别三张强化卡片的页面状态。
 #:
@@ -345,6 +354,7 @@ class AutomationRunner:
             ACTION_ENTER_COOP_MODE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
+            ACTION_CONFIRM_DOUBLE_REWARD,
             ACTION_CLOSE_CHEST,
             ACTION_PUBLISH_RECRUIT,
             ACTION_OPEN_UPGRADE,
@@ -401,6 +411,8 @@ class AutomationRunner:
             ACTION_CLOSE_CHEST,
             ACTION_RETURN_TO_LOBBY,
             ACTION_CLAIM_DOUBLE_REWARD,
+            # 领双倍是三页：结算页点双倍 → 确认框点确认 → 奖励页点返回。
+            ACTION_CONFIRM_DOUBLE_REWARD,
             ACTION_REFRESH_UPGRADE,
             ACTION_SUMMON,
             ACTION_OPEN_UPGRADE,

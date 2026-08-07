@@ -1765,6 +1765,26 @@ class BattleResultRecordingTests(unittest.TestCase):
 
             self.assertEqual(len(list(Path(tmp).rglob("*.png"))), 2)
 
+    def test_the_double_reward_page_is_the_one_that_gets_saved(self):
+        """领了双倍时终点是「已获得奖励」那一屏，双倍那一份也在图里。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, state="DOUBLE_REWARD_CLAIMED")
+
+            runner.tick(_frame(), 1000.0)
+
+            saved = sorted(Path(tmp).rglob("*.png"))
+            self.assertEqual(len(saved), 1, msg=f"存下来的是：{saved}")
+            self.assertIn("胜利", saved[0].name)
+
+    def test_the_confirm_dialog_is_not_worth_saving(self):
+        """确认框上什么奖励都还没发，存下来只是一张挡着结算页的弹框。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, state="DOUBLE_REWARD_CONFIRM")
+
+            runner.tick(_frame(), 1000.0)
+
+            self.assertEqual(list(Path(tmp).rglob("*.png")), [])
+
     def test_nothing_is_written_when_the_switch_is_off(self):
         with tempfile.TemporaryDirectory() as tmp:
             runner = self._runner(tmp, record=False)
