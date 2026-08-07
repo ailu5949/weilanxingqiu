@@ -69,12 +69,18 @@ class InviteEngine:
     认不出东西时只是不动，不暂停。暂停的代价是整条挂机断掉，而收益只是一次邀请。
     """
 
-    def __init__(self, *, clock=None, daily_progress=None) -> None:
+    def __init__(self, *, clock=None, daily_progress=None, stamina=None) -> None:
         import time
 
         self._clock = clock or time.monotonic
         #: 当日局数计数器（鸭子类型，只要求 `reached_limit` 与 `describe()`）。
         self._daily_progress = daily_progress
+        #: 体力计数器（`policy.stamina_policy.StaminaTracker`）。`None` = 不设闸。
+        #:
+        #: 接邀请同样进副本、同样扣体力，所以它与「今日局数已满」是**同类**
+        #: 的第二条：都是「这一轮别接了」。漏掉这条的话，「体力不够就不打」
+        #: 会从侧门漏掉——而且邀请限时，接了却进不去等于白点。
+        self._stamina = stamina
         self._attempts = 0
         self._gave_up_at: float | None = None
         self._state_version = 0
@@ -141,9 +147,16 @@ class InviteEngine:
     # ------------------------------------------------------------------ 内部
 
     def _limit_reached(self) -> bool:
+        """这一轮该不该收手。两条并列：今日局数已满，或体力不够开一局。"""
+        return self._daily_limit_reached() or self._stamina_short()
+
+    def _daily_limit_reached(self) -> bool:
         return bool(
             self._daily_progress is not None and self._daily_progress.reached_limit
         )
+
+    def _stamina_short(self) -> bool:
+        return self._stamina is not None and not self._stamina.verdict().can_match
 
     def _resting(self) -> bool:
         if self._gave_up_at is None:
@@ -165,8 +178,17 @@ class InviteEngine:
         )
 
     def _close_reason(self) -> str:
-        if self._limit_reached():
+        # 两条都会让 `_limit_reached` 成立，但要说清楚是**哪一条**——
+        # 「今日打满了」与「体力不够」要采取的行动完全不同（一个等明天、
+        # 一个等几十分钟），共用一句话等于把排查引向错误方向。
+        if self._daily_limit_reached():
             return f"今日已完成 {self._daily_progress.describe()} 局，达到上限"
+        if self._stamina_short():
+            verdict = self._stamina.verdict()
+            return (
+                f"体力只剩 {verdict.points} 点，打一局要 20 点，"
+                f"还差 {verdict.missing} 点（约 {verdict.wait_seconds // 60} 分钟）"
+            )
         if self._attempts >= MAX_INVITE_ATTEMPTS:
             return f"点了 {self._attempts} 下仍停在这一页"
         return "列表里一条邀请都没有"

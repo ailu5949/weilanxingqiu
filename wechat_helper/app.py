@@ -8,6 +8,11 @@ import time
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
 from wechat_helper.loop_assembly import EXECUTED_OUTCOMES, build_capture_step
+from wechat_helper.policy.stamina_policy import (
+    RECOVER_SECONDS_PER_POINT,
+    STAMINA_PER_BATTLE,
+    STAMINA_PER_DOUBLE_REWARD,
+)
 from wechat_helper.runtime import RuntimeController, START_HOTKEY, STOP_HOTKEY
 from wechat_helper.window import enable_dpi_awareness
 
@@ -552,6 +557,15 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"今日局数：{report['daily_progress']}"
         "　← 打满就暂停（票券还有也不打，暂停后不再截图），跨天自动清零"
+    )
+    print(
+        f"体力门槛：打一局 {STAMINA_PER_BATTLE} 点，领双倍再额外 {STAMINA_PER_DOUBLE_REWARD} 点"
+        f"（每 {RECOVER_SECONDS_PER_POINT // 60} 分钟恢复 1 点）"
+    )
+    print(
+        f"　← 不够 {STAMINA_PER_BATTLE} 点就只做日常、合作模式等着；"
+        f"够 {STAMINA_PER_BATTLE} 不够 {STAMINA_PER_BATTLE + STAMINA_PER_DOUBLE_REWARD} 时**照常打**，"
+        "只是这一局跳过双倍。读不出体力时按「够用」处理"
     )
     low, high = report["post_action_delay_range_ms"]
     print(

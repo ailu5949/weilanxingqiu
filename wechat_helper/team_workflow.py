@@ -88,6 +88,10 @@ from wechat_helper.config import TeamMode
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
 from wechat_helper.policy.mount_policy import MountSnapshot, should_release
+from wechat_helper.policy.stamina_policy import (
+    STAMINA_PER_BATTLE,
+    STAMINA_PER_DOUBLE_REWARD,
+)
 from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority, choose_skill
 from wechat_helper.policy.team_policy import (
     ChallengeDecision,
@@ -426,6 +430,11 @@ class TeamSessionVariables:
     named_friend_invited: bool = False
     challenge_started: bool = False
     double_reward_claimed: bool = False
+    #: 这一局的体力够不够领双倍。**在匹配那一刻就定下来**，不留到结算页
+    #: ——那一页读不到体力（实测 0/4），留到那时只能靠推算。
+    #:
+    #: 默认 `True`，所以没接体力计数器时行为完全不变。
+    double_reward_affordable: bool = True
     summon_count: int = 0
     slot_unlocked: bool = False
     upgrade_refresh_used: bool = False
@@ -496,6 +505,7 @@ class TeamWorkflowEngine:
         min_confidence: float = 0.88,
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
         claim_double_reward: bool = False,
+        stamina=None,
         recruit_modes=None,
         skill_priorities: tuple[SkillPriority, ...] = (),
         slot_point: Callable[[int], tuple[int, int] | None] | None = None,
@@ -511,6 +521,11 @@ class TeamWorkflowEngine:
         self._min_confidence = min_confidence
         self._team_mode = team_mode
         self._claim_double_reward = claim_double_reward
+        #: 体力计数器（`policy.stamina_policy.StaminaTracker`）。
+        #:
+        #: **`None` 时这道闸整个不存在**，行为与加它之前一字不差——直接构造
+        #: 引擎的老测试与老调用方不该因为多了个参数就改行为。
+        self._stamina = stamina
         #: 队长这一轮用哪几种方式招人（`config.CaptainRecruitModes`）。
         #: **`None` 等于只开公开招募**——这个功能上线之前的行为。
         self._recruit_modes = recruit_modes
@@ -683,6 +698,12 @@ class TeamWorkflowEngine:
             if state == "BATTLE":
                 # 新的一局开打：上一局的「已经记过账了」标记清掉。
                 self._battle_counted = False
+                # 开局那一下的体力消耗**当场记账**，别等下一次读数。队员进战斗
+                # 后要过好几分钟才会再经过读得到体力的页面（招募频道、战斗页、
+                # 结算页都没有顶栏），中间还按旧读数判断的话，会以为还够、
+                # 又去抢一局。**只在进入这一帧记**，停在战斗页的那几百帧不能重复记。
+                if self._stamina is not None:
+                    self._stamina.spend_battle(claimed_double=False)
             if state == "FAILURE_RESULT":
                 # 在**进入**时打，因为失败页会停留好几帧，写在决策里会刷屏。
                 logger.info("战斗失败，点「返回」回大厅继续下一局（挑战票在开局时已扣）")
@@ -941,6 +962,12 @@ class TeamWorkflowEngine:
 
         if recruit.join_point is None:
             self._log_wait_once("这一帧没有可点的「加入」，等新队伍刷出来")
+            return None
+
+        # 抢进去了却因体力不足打不了，占的是队长和另一个队友的时间。
+        # **闸门只能放在这里**：招募频道读不到体力（顶栏没露出来），用的是
+        # 合作待机页那一帧缓存下来的读数，见 `stamina_policy` 的模块说明。
+        if self._stamina_blocks_match():
             return None
 
         if self._join_resting():
@@ -1207,6 +1234,10 @@ class TeamWorkflowEngine:
             self.session.challenge_started = True
         elif intent.action == ACTION_CLAIM_DOUBLE_REWARD:
             self.session.double_reward_claimed = True
+            # 领双倍额外再扣 20 点，同样当场记账——理由与开局那一笔一样：
+            # 从这里到下一次读得到体力的页面之间隔着整个结算流程。
+            if self._stamina is not None:
+                self._stamina.spend_double_reward()
         elif intent.action == ACTION_REFRESH_UPGRADE:
             # 每局只能刷新一次；与其它幂等标记一样，确认成功后才置位。
             self.session.upgrade_refresh_used = True
@@ -1317,6 +1348,37 @@ class TeamWorkflowEngine:
             return False
         return self._friend_scroll_misses >= MAX_FRIEND_SCROLL_REPEATS
 
+    def _stamina_blocks_match(self) -> bool:
+        """体力够不够开下一局；顺手把「这一局领不领双倍」定下来。
+
+        **等体力是常态不是异常，所以不暂停**——与「等不到队友是重来而不是
+        暂停」同一条：暂停意味着每次都要人工按 F8，而挂机的前提是人不在。
+
+        没接计数器、或一次都没读到过时一律放行（`StaminaTracker.verdict`
+        自己保证）：那四页实测 13/13 都读得出，读不出属罕见，而判成「不够」
+        会让程序彻底不打副本。
+
+        **判定为够时才写 `double_reward_affordable`**：不够的那一帧不该去动
+        上一局留下的结论，何况这一局根本还没开始。
+        """
+        if self._stamina is None:
+            return False
+        verdict = self._stamina.verdict()
+        if verdict.can_match:
+            self.session.double_reward_affordable = verdict.can_claim_double
+            if not verdict.can_claim_double and self._claim_double_reward:
+                self._log_wait_once(
+                    f"体力 {verdict.points} 点，够打这一局但不够再领双倍"
+                    f"（领双倍要额外 {STAMINA_PER_DOUBLE_REWARD} 点）：照常打，这一局跳过双倍"
+                )
+            return False
+        self._log_wait_once(
+            f"体力只剩 {verdict.points} 点，打一局要 {STAMINA_PER_BATTLE} 点，"
+            f"还差 {verdict.missing} 点（约 {verdict.wait_seconds // 60} 分钟）："
+            "合作模式先等着，日常任务照常做"
+        )
+        return True
+
     def _decide_team_lobby(self, state: str, confidence: float) -> ActionIntent | None:
         """空组队大厅：没邀请过就开邀请；已邀请过就等队友，等不到再来一轮。
 
@@ -1327,6 +1389,9 @@ class TeamWorkflowEngine:
         """
         invited = self.session.recruit_published and self.session.bulk_invited
         if not invited:
+            # 招来了队友却打不了，浪费的是别人的时间——所以闸门放在开邀请窗之前。
+            if self._stamina_blocks_match():
+                return None
             self._waiting_since = None
             self._log_recruit_modes_once()
             return self._make_intent(ACTION_OPEN_INVITE_LIST, state, confidence)
@@ -1380,6 +1445,10 @@ class TeamWorkflowEngine:
 
         decision = decide_challenge(lobby)
         if decision is ChallengeDecision.CHALLENGE:
+            # 真正扣体力的就是这一下。上面那道闸拦在开邀请窗之前，但队友
+            # 可能是上一轮招来的，那时体力还够。
+            if self._stamina_blocks_match():
+                return None
             self._teammate_since = None
             return self._make_intent(ACTION_START_BATTLE, state, confidence)
 
@@ -1685,7 +1754,13 @@ class TeamWorkflowEngine:
         拒绝时下一帧会重试。
         """
         action = next_result_action(
-            claim_double_reward=self._claim_double_reward,
+            # 体力不够领双倍时这一局跳过它，但**副本照打**（使用者拍板
+            # 2026-08-07）：20 点就能打一局，凭什么因为领不了双倍而整局放弃。
+            # 结论在匹配那一刻就定好了——这一页读不到体力（实测 0/4），
+            # 留到这时只能靠推算。
+            claim_double_reward=(
+                self._claim_double_reward and self.session.double_reward_affordable
+            ),
             already_claimed=self.session.double_reward_claimed,
             snapshot=result,
         )

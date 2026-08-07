@@ -57,6 +57,7 @@ from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import ACTION_MERGE
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
+from wechat_helper.stamina_detector import STAMINA_STATES
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -137,7 +138,7 @@ OUT_OF_BATTLE_STATES = frozenset(
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
 
-def _build_engine(*, controller, config, slot_point, daily_progress):
+def _build_engine(*, controller, config, slot_point, daily_progress, stamina=None):
     """装出「那个引擎」——底下可能是一条流水线，也可能是两条。
 
     合作模式与日常任务共用同一个窗口、同一个主循环，由 `EngineRouter` 分派；
@@ -170,6 +171,9 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
         mount_plan=config.roles[config.active_role].mount_plan,
         slot_point=slot_point,
         daily_progress=daily_progress,
+        # 体力计数器。三条进副本的路共用**同一个**——各建各的会各估各的，
+        # 而它的价值恰恰在于跨页、跨引擎地记住那一个读数。
+        stamina=stamina,
         unknown_grace_seconds=config.unknown_grace_seconds,
     )
     return EngineRouter(
@@ -194,7 +198,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress):
         daily_progress=daily_progress,
         # 「有人邀请我打副本」那条支路。引擎恒接上，走不走由下面两个开关决定——
         # 条件性装配会长出「两种装配方式」，而那正是最容易漂移的东西。
-        invite_engine=InviteEngine(daily_progress=daily_progress),
+        invite_engine=InviteEngine(daily_progress=daily_progress, stamina=stamina),
         accept_battle_invite=config.accept_battle_invite,
         # 队长优先：「当队长」开着时完全不看邀请，由使用者拍板。
         play_as_captain=config.play_as_captain,
@@ -229,6 +233,8 @@ class AutomationRunner:
         member_waiting_detector=None,
         result_detector=None,
         invite_dialog_detector=None,
+        stamina_detector=None,
+        stamina=None,
         mine_detector=None,
         badge_detector=None,
         shop_detector=None,
@@ -261,6 +267,10 @@ class AutomationRunner:
         #: 结算页底部那一条（双倍奖励在不在、「返回」在哪）。两种版式的按钮
         #: 位置不同，固定坐标点不中，见 `result_detector`。
         self._result_detector = result_detector
+        #: 顶栏那个鸡腿数字的识别器与跨页计数器。**两个都接上才生效**
+        #: ——只接一个的表现是「读了不用」或「用了没数」，两种都安静。
+        self._stamina_detector = stamina_detector
+        self._stamina = stamina
         #: 组队邀请窗（推荐／好友两个页签、指定好友那一行）。
         self._invite_dialog_detector = invite_dialog_detector
         #: 日常任务·矿鼠之家的两个识别器。缺省为 None——直接构造 runner 的测试
@@ -391,7 +401,13 @@ class AutomationRunner:
         from wechat_helper.star_detector import StarDetector
         from wechat_helper.window import drag_client_point
 
+        from wechat_helper.policy.stamina_policy import StaminaTracker
+        from wechat_helper.stamina_detector import StaminaDetector
+
         config = runtime_config if runtime_config is not None else load_runtime_config()
+        # **一个计数器，三条路共用**：各建各的会各估各的，而它的价值恰恰在于
+        # 跨页、跨引擎地记住那唯一一次读数（招募频道、战斗页、结算页都没有顶栏）。
+        stamina = StaminaTracker(clock=time.monotonic)
         regions = regions if regions is not None else load_regions_config()
         width, height = config.client_size
 
@@ -498,7 +514,10 @@ class AutomationRunner:
                 daily_progress=DailyProgress(
                     config.daily_progress_file, limit=config.daily_battle_limit
                 ),
+                stamina=stamina,
             ),
+            stamina_detector=StaminaDetector.build(),
+            stamina=stamina,
             invite_detector=InviteDetector(),
             member_waiting_detector=MemberWaitingDetector(),
             result_detector=ResultDetector(),
@@ -652,6 +671,19 @@ class AutomationRunner:
         # 队员等待页底部那颗大按钮。**坐标要换算回实际客户区**——它是从缩放后的
         # 画面上量出来的，直接当客户区坐标点出去会落在别处（招募频道那几个坐标
         # 踩过同一个坑，见 `_to_client_pixels`）。
+        # 顶栏那个鸡腿数字。**只在露出顶栏的四页上读**，别处读不到是正常的
+        # ——读数由 `StaminaTracker` 跨页记住并按恢复速度补估，因为队员点
+        # 「加入」的那一页（招募频道）根本没有顶栏。
+        if (
+            self._stamina_detector is not None
+            and self._stamina is not None
+            and state in STAMINA_STATES
+        ):
+            points = self._stamina_detector.read(frame)
+            if points is not None:
+                self._stamina.observe(points)
+                logger.debug("体力：%s", points)
+
         member_waiting = None
         if state == MEMBER_WAITING_STATE and self._member_waiting_detector is not None:
             member_waiting = self._scale_snapshot_point(

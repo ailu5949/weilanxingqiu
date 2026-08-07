@@ -1,0 +1,286 @@
+# -*- coding: utf-8 -*-
+"""体力这道闸接进三条进副本的路：当队长、当队员、接受战斗邀请。
+
+三条都消耗体力，都要过这道闸（使用者拍板 2026-08-07）。漏掉任何一条，
+「体力不够就不打」都会从侧门漏掉；邀请那条尤其值得说——它限时，接了却因
+体力不足进不去等于白点。
+
+闸门位置选在**点下去要花体力之前那一下**：
+
+    队长   TEAM_LOBBY_EMPTY  不开邀请窗（免得招来队友却打不了）
+           TEAM_READY        不点挑战
+    队员   RECRUIT_CHANNEL   不点加入
+    邀请   挂件 / 弹框        不去接
+
+**没接体力计数器时一切照旧**——直接构造引擎的老测试与老调用方不该因此改行为。
+"""
+from __future__ import annotations
+
+import unittest
+
+from wechat_helper.actions import ActionOutcome
+from wechat_helper.config import TeamMode
+from wechat_helper.policy.stamina_policy import StaminaTracker
+from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.team_workflow import (
+    ACTION_JOIN_TEAM,
+    ACTION_OPEN_INVITE_LIST,
+    ACTION_START_BATTLE,
+    TeamWorkflowEngine,
+)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def __call__(self) -> float:
+        return self.value
+
+    def advance(self, seconds: float) -> None:
+        self.value += seconds
+
+
+def _tracker(points: int | None, clock=None) -> StaminaTracker:
+    tracker = StaminaTracker(clock=clock or (lambda: 0.0))
+    if points is not None:
+        tracker.observe(points)
+    return tracker
+
+
+def _engine(*, stamina=None, team_mode=TeamMode.CAPTAIN_RECRUIT, clock=None, **kwargs):
+    controller = RuntimeController()
+    controller.start()
+    return TeamWorkflowEngine(
+        controller=controller,
+        clock=clock or _Clock(),
+        team_mode=team_mode,
+        min_confidence=0.88,
+        stamina=stamina,
+        **kwargs,
+    ), controller
+
+
+class 队长路线Tests(unittest.TestCase):
+    def test_体力不够就不开邀请窗(self):
+        """招来了队友却打不了，浪费的是别人的时间。"""
+        engine, _ = _engine(stamina=_tracker(19))
+
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNone(intent)
+
+    def test_体力够就照常开(self):
+        engine, _ = _engine(stamina=_tracker(20))
+
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
+
+    def test_体力不够不暂停(self):
+        """等体力是常态不是异常，暂停等于每次都要人工按 F8。"""
+        engine, controller = _engine(stamina=_tracker(0))
+
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIs(controller.state, RuntimeState.RUNNING)
+
+    def test_攒够了就自己接着打(self):
+        from wechat_helper.policy.stamina_policy import RECOVER_SECONDS_PER_POINT
+
+        clock = _Clock()
+        engine, _ = _engine(stamina=_tracker(19, clock), clock=clock)
+        self.assertIsNone(engine.step("TEAM_LOBBY_EMPTY", confidence=0.95))
+
+        clock.advance(RECOVER_SECONDS_PER_POINT)
+
+        self.assertIsNotNone(engine.step("TEAM_LOBBY_EMPTY", confidence=0.95))
+
+
+class 没接计数器时一切照旧Tests(unittest.TestCase):
+    def test_不传体力就不拦(self):
+        engine, _ = _engine(stamina=None)
+
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNotNone(intent)
+
+    def test_一次都没读到过也不拦(self):
+        engine, _ = _engine(stamina=_tracker(None))
+
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNotNone(intent)
+
+
+class 这一局领不领双倍在匹配那一刻定Tests(unittest.TestCase):
+    """结算页读不到体力（实测 0/4），留到那时只能靠推算。
+
+    使用者拍板：体力在 20~39 之间时**照常打**，只是这一局不领双倍
+    ——20 点就能打一局，凭什么因为领不了双倍而整局放弃。
+    """
+
+    def _play_to_victory(self, points: int):
+        engine, _ = _engine(stamina=_tracker(points), claim_double_reward=True)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+        return engine
+
+    def test_够四十就领(self):
+        engine = self._play_to_victory(40)
+
+        self.assertTrue(engine.session.double_reward_affordable)
+
+    def test_只有二十几就跳过双倍_但照样打(self):
+        engine = self._play_to_victory(25)
+
+        self.assertFalse(engine.session.double_reward_affordable)
+
+    def test_跳过双倍那一局仍然进得去(self):
+        engine, _ = _engine(stamina=_tracker(25), claim_double_reward=True)
+
+        intent = engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        self.assertIsNotNone(intent, "20~39 这一段必须照常打")
+
+
+class 队员路线Tests(unittest.TestCase):
+    def test_体力不够就不点加入(self):
+        from wechat_helper.recruit_detector import RecruitSnapshot
+
+        engine, _ = _engine(
+            stamina=_tracker(19), team_mode=TeamMode.MEMBER_JOIN, difficulty_layers=()
+        )
+        snapshot = RecruitSnapshot(picker_present=False, join_point=(100, 200))
+
+        intent = engine.step("RECRUIT_CHANNEL", confidence=0.95, recruit=snapshot)
+
+        self.assertIsNone(intent)
+
+    def test_体力够就照常抢队(self):
+        from wechat_helper.recruit_detector import RecruitSnapshot
+
+        engine, _ = _engine(
+            stamina=_tracker(20), team_mode=TeamMode.MEMBER_JOIN, difficulty_layers=()
+        )
+        snapshot = RecruitSnapshot(picker_present=False, join_point=(100, 200))
+
+        intent = engine.step("RECRUIT_CHANNEL", confidence=0.95, recruit=snapshot)
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_JOIN_TEAM)
+
+
+class 开局当场记账Tests(unittest.TestCase):
+    """队员进战斗后要过好几分钟才会再经过读得到体力的页面。
+
+    中间还按旧读数判断的话，会以为还够、又去抢一局。
+    """
+
+    def test_进战斗就扣二十(self):
+        tracker = _tracker(45)
+        engine, _ = _engine(stamina=tracker)
+
+        engine.step("BATTLE", confidence=0.95)
+
+        self.assertEqual(tracker.verdict().points, 25)
+
+    def test_同一局停留多帧只扣一次(self):
+        tracker = _tracker(45)
+        engine, _ = _engine(stamina=tracker)
+
+        for _ in range(5):
+            engine.step("BATTLE", confidence=0.95)
+
+        self.assertEqual(tracker.verdict().points, 25)
+
+    def test_领了双倍再扣二十(self):
+        from wechat_helper.team_workflow import ACTION_CLAIM_DOUBLE_REWARD
+
+        tracker = _tracker(45)
+        engine, _ = _engine(stamina=tracker, claim_double_reward=True)
+        engine.step("BATTLE", confidence=0.95)
+        intent = engine._make_intent(ACTION_CLAIM_DOUBLE_REWARD, "VICTORY_RESULT", 0.95)
+
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(tracker.verdict().points, 5)
+
+
+class 结算页跟着匹配时的结论走Tests(unittest.TestCase):
+    """体力不够领双倍时跳过它，但**副本照打**——这是使用者拍板的那一条。"""
+
+    def _victory_intent(self, points: int):
+        from wechat_helper.policy.result_policy import ResultSnapshot
+
+        engine, _ = _engine(stamina=_tracker(points), claim_double_reward=True)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)   # 这一刻定下这一局的打算
+        snapshot = ResultSnapshot(double_reward_point=(174, 1049), back_point=(435, 1048))
+        return engine.step("VICTORY_RESULT", confidence=0.95, result=snapshot)
+
+    def test_够四十就去领双倍(self):
+        from wechat_helper.team_workflow import ACTION_CLAIM_DOUBLE_REWARD
+
+        self.assertEqual(self._victory_intent(40).action, ACTION_CLAIM_DOUBLE_REWARD)
+
+    def test_只有二十几就直接返回(self):
+        from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
+
+        self.assertEqual(self._victory_intent(25).action, ACTION_RETURN_TO_LOBBY)
+
+    def test_没接计数器时照旧领(self):
+        from wechat_helper.team_workflow import ACTION_CLAIM_DOUBLE_REWARD
+        from wechat_helper.policy.result_policy import ResultSnapshot
+
+        engine, _ = _engine(stamina=None, claim_double_reward=True)
+        snapshot = ResultSnapshot(double_reward_point=(174, 1049), back_point=(435, 1048))
+
+        intent = engine.step("VICTORY_RESULT", confidence=0.95, result=snapshot)
+
+        self.assertEqual(intent.action, ACTION_CLAIM_DOUBLE_REWARD)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class 邀请那条路也要过闸Tests(unittest.TestCase):
+    """三条进副本的路一起管（使用者拍板）。
+
+    漏掉邀请这条的话，「体力不够就不打」会从侧门漏掉；而且邀请**限时**，
+    接了却因体力不足进不去等于白点。判据与「今日局数已满」一模一样——
+    那一条早就在这里了，体力只是同类的第二条。
+    """
+
+    def _engine(self, points):
+        from wechat_helper.invite_workflow import InviteEngine
+
+        return InviteEngine(clock=lambda: 0.0, stamina=_tracker(points))
+
+    def _snapshot(self):
+        from wechat_helper.invite_detector import InviteSnapshot
+
+        return InviteSnapshot(widget_present=True, widget_point=(500, 500))
+
+    def test_体力不够就不去接(self):
+        intent = self._engine(19).step(
+            "COOP_IDLE", confidence=0.95, snapshot=self._snapshot()
+        )
+
+        self.assertIsNone(intent)
+
+    def test_体力够就照常接(self):
+        intent = self._engine(20).step(
+            "COOP_IDLE", confidence=0.95, snapshot=self._snapshot()
+        )
+
+        self.assertIsNotNone(intent)
+
+    def test_没接计数器时照旧(self):
+        from wechat_helper.invite_workflow import InviteEngine
+
+        intent = InviteEngine(clock=lambda: 0.0).step(
+            "COOP_IDLE", confidence=0.95, snapshot=self._snapshot()
+        )
+
+        self.assertIsNotNone(intent)
