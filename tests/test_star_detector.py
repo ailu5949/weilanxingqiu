@@ -409,6 +409,37 @@ class MirroredStarTests(unittest.TestCase):
         self.assertNotEqual(stars(True), stars(False))
 
 
+class 美人鱼2星要在非取材帧上认得出Tests(unittest.TestCase):
+    """一份取材撑不住这个星级——而星级读不出，那一格就配不成对。
+
+    实机表现就是使用者说的「美人鱼的合成好像还是有问题」：配置那边四项全开
+    （最高 4 星／保留 0 个／总星级不限／棋盘未满照合），挡住它的是识别——
+    `mergeable` 按设计跳过星级未知的格子，于是两个 2 星美人鱼并排摆着也永远
+    配不成一对，日志上只会写「凑不出任何可合的一对」。
+
+    修复前实测：取材帧自比 1.000，另外两帧 0.550／0.555 —— 门槛 0.60，
+    **差 0.045~0.05**。领先次高星级 0.17~0.19，说明答案本来就是对的，
+    只是绝对分不够。同期别的英雄在非取材帧上是 0.65~0.87，美人鱼是唯一的
+    异类，因为它每个星级只有一份取材。
+
+    这一条盯的是**留出帧**（`右侧队员1号位是4星美人鱼-2.png` 的格 9），
+    它不是任何模板的取材来源——自比 1.000 什么也证明不了。
+    """
+
+    #: 整窗截图，多出顶上 40 像素的 Windows 标题栏，要先裁成客户区。
+    _HELD_OUT = "用户游戏截图/组队当队员/右侧队员1号位是4星美人鱼-2.png"
+    _TITLE_BAR = 40
+
+    def test_留出帧上认得出2星美人鱼(self):
+        with Image.open(self._HELD_OUT) as source:
+            frame = source.convert("RGB").crop((0, self._TITLE_BAR, 561, 1080))
+
+        got = StarDetector.build().detect(frame, 9, "美人鱼", mirrored=True)
+
+        self.assertIsNotNone(got, msg="非取材帧上认不出 2 星美人鱼，这一格就配不成对")
+        self.assertEqual(got.star, 2)
+
+
 class ScaleNormalisationTests(unittest.TestCase):
     """**尺度归一化归模块自己管**，不能靠调用方先缩放好。
 
