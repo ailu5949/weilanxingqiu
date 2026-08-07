@@ -2161,3 +2161,111 @@ class 彩虹层准备按钮的坐标必须换算Tests(unittest.TestCase):
         self.assertEqual(
             intent.point, (REFERENCE_CLIENT_SIZE[0] // 2, REFERENCE_CLIENT_SIZE[1] // 2)
         )
+
+
+class 邀请弹框素材留档Tests(unittest.TestCase):
+    """把「战斗邀请」弹框那一帧存下来，用来攒难度层的字模素材。
+
+    **这是一个有明确终点的临时功能。** 邀请弹框里每行的层数是**第三套**数字
+    （浅底棕字，更粗更圆），战斗页那套白/红字模与商店那套浅底深字模都认不出它
+    ——实测拿现成字模去比，「1」最像「7」0.345、「3」最像「9」−0.048，完全不可用。
+    所以要为它单独做一套 0~9。
+
+    而素材没法像难度弹框那样「滚一遍拍六张」：邀请弹框只显示**别人恰好邀请你
+    去的那些层**，滚不出别的。于是只能挂机时顺手攒——攒齐之前，按难度筛选这件事
+    做不了，做了也只是「配了永远筛不出」的静默失效。
+
+    与 `未识别页面` 共用同一套滚动清理，理由一样：诊断素材不该无限堆盘。
+    """
+
+    def _runner(self, tmp, *, state="BATTLE_INVITE_DIALOG"):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker(state),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.6),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+            invite_capture_dir=Path(tmp),
+        )
+
+    def test_认出邀请弹框就存一帧(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+
+            runner.tick(_frame(), 1000.0)
+
+            self.assertEqual(len(list(Path(tmp).rglob("*.png"))), 1)
+
+    def test_同一个弹框只存一张(self):
+        """弹框会停留好几帧，按帧存就是几十张一模一样的图。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+
+            for index in range(8):
+                runner.tick(_frame(), 1000.0 + index * 150)
+
+            self.assertEqual(len(list(Path(tmp).rglob("*.png"))), 1)
+
+    def test_下一次弹框再存一张(self):
+        """每次弹出来的层数可能不同，那正是要攒的东西。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            runner.tick(_frame(), 1000.0)
+
+            for state, timestamp in (("COOP_IDLE", 2000.0), ("BATTLE_INVITE_DIALOG", 3000.0)):
+                runner._tracker.confirmed_state = state  # noqa: SLF001
+                runner._tracker.last_detection = PageDetectionResult(  # noqa: SLF001
+                    state=state, confidence=0.95, anchor_hits={}
+                )
+                runner.tick(_frame(), timestamp)
+
+            self.assertEqual(len(list(Path(tmp).rglob("*.png"))), 2)
+
+    def test_没配目录就不存(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        runner = AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE_INVITE_DIALOG"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.6),
+            executor=ActionExecutor(
+                controller=controller, click_points={}, window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100, is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None, dry_run=True, min_confidence=0.6,
+            ),
+        )
+
+        runner.tick(_frame(), 1000.0)  # 不该抛异常
+
+    def test_存盘失败不打断流程(self):
+        """攒素材是附带功能，为它把一局打断不值得。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            runner._invite_capture_dir = Path(tmp) / "不存在的盘\x00非法"  # noqa: SLF001
+
+            report = runner.tick(_frame(), 1000.0)
+
+            self.assertEqual(report.state, "BATTLE_INVITE_DIALOG")
+            self.assertEqual(runner._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
+
+    def test_装配时接上目录(self):
+        """开关在装配层，中间这根线漏了不会报错，只会一张都攒不到。"""
+        runner = AutomationRunner.build(_running_controller(), runtime_config=_config())
+
+        self.assertIsNotNone(runner._invite_capture_dir)  # noqa: SLF001

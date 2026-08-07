@@ -248,6 +248,7 @@ class AutomationRunner:
         wave_reader=None,
         point_source=None,
         unknown_capture_dir=None,
+        invite_capture_dir=None,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
         recruit_states: frozenset[str] = RECRUIT_STATES,
@@ -328,6 +329,15 @@ class AutomationRunner:
         self._client_size: tuple[int, int] | None = None
         #: 认不出页面而暂停时，把现场画面存到这里；为 None 则不存。
         self._unknown_capture_dir: Path | None = unknown_capture_dir
+        #: 「战斗邀请」弹框的素材目录。`None` = 不攒。
+        #:
+        #: **有明确终点的临时功能**：邀请弹框里每行的层数是第三套数字（浅底棕字），
+        #: 现成的两套字模都认不出它（实测「1」最像「7」0.345、「3」最像「9」-0.048），
+        #: 要单独做一套 0~9。而素材没法像难度弹框那样滚一遍拍齐——邀请弹框只显示
+        #: **别人恰好邀请你去的那些层**，只能挂机时顺手攒。攒齐之后这一段就可以拆掉。
+        self._invite_capture_dir: Path | None = invite_capture_dir
+        #: 这一次弹框已经存过了没有。弹框会停留好几帧，按帧存就是几十张一样的图。
+        self._captured_this_invite = False
         self._max_unknown_captures = max_unknown_captures
 
     @classmethod
@@ -532,6 +542,7 @@ class AutomationRunner:
             shop_detector=MineShopDetector(),
             badge_detector=MainCityBadgeDetector(),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
+            invite_capture_dir=Path(config.cache_dir) / "战斗邀请素材",
             executor=ActionExecutor.build(
                 controller,
                 point_source(tuple(config.client_size)),
@@ -757,6 +768,11 @@ class AutomationRunner:
             if state == "MAIN_CITY" and self._badge_detector is not None
             else MineBadge.NONE
         )
+
+        # **攒素材放在决策之前**：要的是那张图，与这一帧有没有产生动作无关。
+        # 放在 `intent is None` 之后的话，队长开着时（完全不看邀请）一张都攒不到
+        # ——而那正是最需要素材的配置之一。
+        self._collect_invite_sample(frame, state)
 
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
@@ -1232,6 +1248,43 @@ class AutomationRunner:
             board_full=board_full,
         )
         return self._forced_confirmer.confirm(decision), unlocked
+
+    def _collect_invite_sample(self, frame: Image.Image, state: str) -> None:
+        """认出「战斗邀请」弹框时存一帧，用来攒难度层的字模素材。
+
+        **一次弹框只存一张**：弹框会停留好几帧，按帧存就是几十张一模一样的图。
+        标记在离开弹框时清掉——下一次弹出来的层数可能不同，那正是要攒的东西。
+
+        与 `未识别页面` 共用同一套滚动清理（`_max_unknown_captures`）：诊断素材
+        不该无限堆盘。存盘失败**不打断流程**，攒素材是附带功能。
+        """
+        if self._invite_capture_dir is None:
+            return
+        if state != "BATTLE_INVITE_DIALOG":
+            self._captured_this_invite = False
+            return
+        if self._captured_this_invite:
+            return
+        self._captured_this_invite = True
+        try:
+            directory = Path(self._invite_capture_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            # 同秒撞名就往后加序号，别静默覆盖——素材的价值全在「不同的层」，
+            # 而覆盖掉的那张恰恰可能是唯一一张带着某个层的（与战斗留档同一条）。
+            base = f"{time.strftime('%Y%m%d_%H%M%S')}_战斗邀请"
+            path = directory / f"{base}.png"
+            serial = 2
+            while path.exists():
+                path = directory / f"{base}_{serial}.png"
+                serial += 1
+            frame.save(path)
+            logger.info("已留档一张战斗邀请弹框（攒难度层字模用）：%s", path)
+
+            existing = sorted(directory.glob("*.png"), key=lambda p: p.stat().st_mtime)
+            for stale in existing[: max(0, len(existing) - self._max_unknown_captures)]:
+                stale.unlink(missing_ok=True)
+        except Exception as exc:  # noqa: BLE001 - 攒素材失败不该影响主流程
+            logger.warning("留档战斗邀请弹框失败（不影响本局）：%s", exc)
 
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
         """把导致暂停的那一帧存盘，并按上限滚动清理。绝不因存盘失败而中断流程。"""
