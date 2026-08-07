@@ -140,3 +140,102 @@ class 一星美人鱼要认得出Tests(unittest.TestCase):
 
         self.assertIsNotNone(got, "朝右的 1 星美人鱼认不出")
         self.assertEqual(got.hero, "美人鱼")
+
+
+class 暴风一列要认得住Tests(unittest.TestCase):
+    """使用者逐格确认：这一帧右侧棋盘的格 5/7/9/10 **全是暴风**，没有剑仙。
+
+    加这一条不是因为它现在判错了——四格都判对。加它是因为**余量薄**：
+    绝对分 0.478~0.511，门槛 0.45，只剩 0.03~0.06；领先剑仙 0.055~0.140。
+    这一带正是「换个动画帧就翻」的地方，而翻过去的两种后果都不响：
+    掉到门槛下 = 那一格对程序不存在（`hero_count` 少一个）；
+    翻成剑仙 = 拿别人的合成规则去配对（使用者的方案里剑仙配着「最少保留 4、
+    棋盘未满不合成」，暴风配的是另一套）。
+
+    所以这条守的是**结论**而不是分数：分数会随素材微调而变，判成谁不能变。
+    """
+
+    _SHOT = "用户游戏截图/测试/队员-1星美人鱼朝右_格4_朝左_格11.png"
+    #: 使用者标注（2026-08-07）。星级由 `star_detector` 独立判据复核：
+    #: 格 5 是 2 星，其余三格是 3 星。
+    _STORM_SLOTS = (5, 7, 9, 10)
+
+    def _identities(self):
+        from wechat_helper.board_detector import BoardDetector
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        frame = Image.open(self._SHOT).convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        board = BoardDetector.build().detect(frame, mirrored=True)
+        return HeroDetector.build().identify_board(frame, board, mirrored=True)
+
+    def test_四格都认成暴风(self):
+        identities = self._identities()
+
+        for slot in self._STORM_SLOTS:
+            with self.subTest(格=slot):
+                got = identities[slot]
+
+                self.assertIsNotNone(got, f"格 {slot} 认不出，这一格对程序就不存在了")
+                self.assertEqual(got.hero, "暴风")
+
+    def test_一个都不许认成剑仙(self):
+        """认错人的后果是拿另一套合成规则去配对，而日志上看一切正常。"""
+        identities = self._identities()
+
+        认成剑仙 = [s for s in self._STORM_SLOTS
+                    if identities[s] is not None and identities[s].hero == "剑仙"]
+
+        self.assertEqual(认成剑仙, [])
+
+    def test_三星那三格要认成三星暴风(self):
+        """余量薄的根子在模板：`暴风_3星_朝左` 原先 51x50，把台座一起裁了进去。
+
+        台座每一格都有，共用内容对谁都高——所以它既抬不高自己、又抬高了别人。
+        换成贴着格子上沿的 47x36 之后，两个**留出格**（格 7、格 10，都是 3 星）
+        从 0.478/0.484 升到 0.611/0.974，而非暴风的格子最高只有 0.312。
+        """
+        from wechat_helper.star_detector import StarDetector
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        frame = Image.open(self._SHOT).convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        star = StarDetector.build()
+
+        for slot in (7, 10):
+            with self.subTest(格=slot):
+                got = star.detect(frame, slot, "暴风", mirrored=True)
+
+                self.assertIsNotNone(got)
+                self.assertEqual(got.star, 3)
+
+    def test_三星暴风的留出格分数要够高(self):
+        """守的是**余量**：门槛 0.45，原先只剩 0.03，一个动画帧就能翻掉。"""
+        import cv2
+        import numpy as np
+
+        from wechat_helper.board_detector import slot_region_for
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+
+        frame = Image.open(self._SHOT).convert("RGB")
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        gray = cv2.cvtColor(np.asarray(frame), cv2.COLOR_RGB2GRAY)
+        detector = HeroDetector.build()
+
+        for slot in (7, 10):
+            with self.subTest(格=slot):
+                window = detector._search_window(  # noqa: SLF001
+                    gray, slot_region_for(slot, mirrored=True)
+                )
+                best = max(
+                    float(cv2.matchTemplate(window, t.image, cv2.TM_CCOEFF_NORMED).max())
+                    for t in detector._templates  # noqa: SLF001
+                    if t.hero == "暴风"
+                    and t.image.shape[0] <= window.shape[0]
+                    and t.image.shape[1] <= window.shape[1]
+                )
+
+                self.assertGreaterEqual(best, 0.55, msg="余量太薄，换个动画帧就翻")
