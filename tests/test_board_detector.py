@@ -384,6 +384,52 @@ class MirroredBoardTests(unittest.TestCase):
         )
 
 
+class 空格被下方英雄顶住时仍要判成空Tests(unittest.TestCase):
+    """空台座的图案会被**下面那一格**的英雄顶上来挡住，而挡住不等于没解锁。
+
+    实机 2026-08-07 11:14（`ScreenShot_2026-08-07_111452_127.png`，队员那半边）：
+    格 6 是一个空着的已解锁格，它下面的格 9 站着两只 2 星安妮，熊头伸进格 6 的
+    下半格，把台座图案盖掉了——整格匹配只剩 **0.105**，门槛 0.20，判成「未解锁」。
+
+    后果不是「少一个空位」这么轻：**已解锁格数被低报正是僵局强制合成的触发
+    条件**（`board_full` 成立、已解锁 < 12）。于是那一帧明明能召唤，程序却宣布
+    僵局并强行合成——僵局通道会让所有合成限制统统让路，正是当初误合出两个
+    4 星安妮的那条路。使用者看到的就是「中间明明有个空，为什么不召唤」。
+
+    方向上的不对称决定了怎么改：**拿不准时宁可判「空」**。误判成空只是去点一下
+    召唤、什么也不会发生，而那条「连着召唤场上英雄数一点没涨就停手」的闸接得住；
+    误判成未解锁却会假僵局，代价是一次不可逆的错误合成。
+    """
+
+    _SHOT = "用户游戏截图/ScreenShot_2026-08-07_111452_127.png"
+    #: 使用者那一帧的逐格真值（队员，右侧棋盘）。
+    _LOCKED = frozenset({0, 1, 2, 11})
+    _EMPTY = frozenset({6})
+
+    def test_被顶住的空格判成空(self):
+        snapshot = BoardDetector.build().detect(Image.open(self._SHOT), mirrored=True)
+
+        self.assertIs(snapshot.slots[6], SlotState.EMPTY)
+
+    def test_这一帧十二格全部判对(self):
+        snapshot = BoardDetector.build().detect(Image.open(self._SHOT), mirrored=True)
+
+        for index, state in enumerate(snapshot.slots):
+            expected = (
+                SlotState.LOCKED if index in self._LOCKED
+                else SlotState.EMPTY if index in self._EMPTY
+                else SlotState.OCCUPIED
+            )
+            with self.subTest(格=index):
+                self.assertIs(state, expected)
+
+    def test_这一帧不算坐满(self):
+        """`board_full` 成立正是僵局的前一半，这一条盯的是使用者看得见的结论。"""
+        snapshot = BoardDetector.build().detect(Image.open(self._SHOT), mirrored=True)
+
+        self.assertIn(SlotState.EMPTY, snapshot.slots, msg="没有空位，程序就会宣布僵局")
+
+
 class MirroredSceneryIsNotAHeroTests(unittest.TestCase):
     """队员那半边：**还没解锁的格子直接露出布景，不能算成有英雄**。
 
