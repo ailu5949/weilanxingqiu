@@ -98,12 +98,14 @@ class 一星美人鱼要认得出Tests(unittest.TestCase):
     """
 
     _SHOT = "用户游戏截图/测试/队员-1星美人鱼两个_格3格8.png"
+    #: 另一局的另一帧，同时给出两种朝向：格 4 朝右、格 11 朝左。
+    _OTHER = "用户游戏截图/测试/队员-1星美人鱼朝右_格4_朝左_格11.png"
 
-    def _identities(self):
+    def _identities(self, shot=None):
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 
-        frame = Image.open(self._SHOT).convert("RGB")
+        frame = Image.open(shot or self._SHOT).convert("RGB")
         if frame.size != REFERENCE_CLIENT_SIZE:
             frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
         board = BoardDetector.build().detect(frame, mirrored=True)
@@ -120,4 +122,21 @@ class 一星美人鱼要认得出Tests(unittest.TestCase):
         got = self._identities()[8]
 
         self.assertIsNotNone(got, "格 8 的 1 星美人鱼认不出")
+        self.assertEqual(got.hero, "美人鱼")
+
+    def test_另一局的留出帧也认得出(self):
+        """朝左那张模板只裁自一帧，换一局仍要认得出——实测 0.778。"""
+        got = self._identities(self._OTHER)[11]
+
+        self.assertIsNotNone(got, "另一局的 1 星美人鱼（朝左）认不出")
+        self.assertEqual(got.hero, "美人鱼")
+
+    def test_另一个朝向也认得出(self):
+        """**两种朝向不是镜像关系**：手持的竖琴大小、头发甩向都不同，
+        拿朝左那张翻转过来只有 0.354（门槛 0.45），够不着。所以两个朝向
+        各要一张真素材，而不是「裁一张、镜像一张」。
+        """
+        got = self._identities(self._OTHER)[4]
+
+        self.assertIsNotNone(got, "朝右的 1 星美人鱼认不出")
         self.assertEqual(got.hero, "美人鱼")
