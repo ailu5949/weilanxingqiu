@@ -24,7 +24,7 @@ from wechat_helper.actions import ActionExecutor, ActionOutcome
 from wechat_helper.config import DEFAULT_REGIONS_CONFIG_PATH, load_regions_config
 from wechat_helper.lobby_detector import DEFAULT_SCREENSHOT_ROOT, TeamLobbyDetector
 from wechat_helper.config import load_runtime_config
-from wechat_helper.policy.skill_policy import SkillChoice
+from wechat_helper.policy.skill_policy import SkillChoice, SkillPriority
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import (
     ACTION_BULK_INVITE,
@@ -99,10 +99,15 @@ class UpgradeStateWiringTests(unittest.TestCase):
 
     @staticmethod
     def _engine() -> TeamWorkflowEngine:
+        # 优先级表**写在测试里**，不读使用者的实时配置。这一条要证的是
+        # 「声明了的状态真的走选卡分支」，与谁在用什么方案无关；挂在使用者的
+        # 选择上的话，换一次当前方案就会变红，而那既不是回归也不是配置错误。
         return TeamWorkflowEngine(
             controller=RuntimeController(),
             min_confidence=0.88,
-            skill_priorities=load_runtime_config().roles["队长"].skill_priorities,
+            skill_priorities=(
+                SkillPriority(rank=2, skill_name="风如刀刃", hero_name="暴风"),
+            ),
         )
 
     def test_engine_handles_every_declared_upgrade_state(self):

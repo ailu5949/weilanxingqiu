@@ -177,3 +177,66 @@ class 挑战按钮验收Tests(unittest.TestCase):
 
         self.assertFalse(snapshot.kick_button_visible)
         self.assertFalse(snapshot.challenge_button_enabled)
+
+
+class 牛牛牛牛Tests(unittest.TestCase):
+    """新加的指定好友。取材见 `ScreenShot_2026-08-06_211420_658.png` 第 2 行。
+
+    这张图同时给了**跨截图验证**：第 1 行的「少艾」早就有模板，它在这一张
+    里拿到 0.947——说明行位对得上、这套裁法在别的名单上也成立。自比 1.000
+    什么也证明不了，正是这一条让「根号C」那次的做法成立。
+    """
+
+    _SHOT = "ScreenShot_2026-08-06_211420_658.png"
+
+    def test_在名单里找得到(self):
+        row = InviteDialogDetector(friend_name="牛牛牛牛").detect(
+            _frame(self._SHOT)
+        ).named_friend
+
+        self.assertIsNotNone(row, "「牛牛牛牛」在自己的取材图里都找不到")
+
+    def test_同屏的少艾不会被认成牛牛牛牛(self):
+        """两行都在这一屏上，认错人的后果是邀请了另一个人，而日志一切正常。"""
+        import cv2
+        import numpy as np
+
+        from wechat_helper.friend_catalog import friend_template_path
+
+        frame = _frame(self._SHOT)
+        haystack = cv2.cvtColor(np.asarray(frame), cv2.COLOR_RGB2GRAY)
+        rows = {"少艾": 235, "牛牛牛牛": 353}
+
+        for name, top in rows.items():
+            with self.subTest(好友=name):
+                with Image.open(friend_template_path(name)) as image:
+                    template = cv2.cvtColor(
+                        np.asarray(image.convert("RGB")), cv2.COLOR_RGB2GRAY
+                    )
+                scores = {}
+                for other, other_top in rows.items():
+                    roi = haystack[other_top - 6 : other_top + 34, 165:430]
+                    scores[other] = cv2.minMaxLoc(
+                        cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
+                    )[1]
+                best = scores.pop(name)
+                self.assertGreaterEqual(best, _NAME_THRESHOLD)
+                self.assertGreaterEqual(
+                    best - max(scores.values()), 0.15,
+                    msg=f"「{name}」领先次高不足 0.15：{scores}")
+
+    def test_不在别的名单里(self):
+        """另外两张名单上没有这个人，不能凭空找出来。"""
+        for shot in (_FRIENDS, _FRIENDS_OTHER):
+            with self.subTest(截图=shot):
+                row = InviteDialogDetector(friend_name="牛牛牛牛").detect(
+                    _frame(shot)
+                ).named_friend
+
+                self.assertIsNone(row)
+
+    def test_进得了公共库(self):
+        from wechat_helper.friend_catalog import available_friends, has_template
+
+        self.assertIn("牛牛牛牛", available_friends())
+        self.assertTrue(has_template("牛牛牛牛"))

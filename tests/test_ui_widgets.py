@@ -662,9 +662,19 @@ class SavePresetButtonTests(unittest.TestCase):
         self.assertFalse(self._section.save_preset_enabled())
 
     def test_默认方案照样存得进去(self):
-        """队长出厂就停在默认方案上，这条路不通的话「改了打法存回去」根本做不到。"""
+        """出厂就停在默认方案上，这条路不通的话「改了打法存回去」根本做不到。
+
+        **前提由这条自己搭出来，不指望仓库里那份配置停在默认方案上。** 原先它
+        直接断言 `_preset_names["队长"] == "默认方案"`，于是使用者把队长切到
+        「剑仙穿透主攻」之后这条就红了——红的原因与它想测的东西毫无关系。
+        同一份文件里 `DeleteLastPresetTests` 早就记着这一课。
+        """
+        from wechat_helper.config_presets import DEFAULT_PRESET_NAME
+
         section = self._window.coop_page().role_section("队长")
-        self.assertEqual(self._window._preset_names["队长"], "默认方案")
+        if self._window._preset_names["队长"] != DEFAULT_PRESET_NAME:
+            self._window.switch_preset("队长", DEFAULT_PRESET_NAME)
+        self.assertEqual(self._window._preset_names["队长"], DEFAULT_PRESET_NAME)
         self._window._presets["队长"]["技能优先级"] = list(
             self._window._presets["队长"]["技能优先级"]
         )[::-1]

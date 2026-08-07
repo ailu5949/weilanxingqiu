@@ -4,9 +4,9 @@
 标注来源：`用户游戏截图/Windows图7_强化选择.png` 上三张卡自左至右分别是
 剧毒旋风（暴风）、身强体壮（安妮）、风如刀刃（暴风）。
 
-这张图同时是一个很好的策略验收样本：按 `技能/技能选择优先级.txt`，
-风如刀刃排 02、剧毒旋风排 06、身强体壮不在列表，因此应当选**右侧**那张——
-选出的卡与位置无关，只由优先级决定。
+这张图同时是一个很好的策略验收样本：给一份「风如刀刃排 02、剧毒旋风排 06、
+身强体壮不在列表」的优先级表，就应当选**右侧**那张——选出的卡与位置无关，
+只由优先级决定。那份表**写在测试里**，不读使用者的实时配置（见 `_PRIORITIES`）。
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from pathlib import Path
 from PIL import Image
 
 from wechat_helper.config import load_runtime_config
-from wechat_helper.policy.skill_policy import choose_skill
+from wechat_helper.policy.skill_policy import SkillPriority, choose_skill
 from wechat_helper.runner import REFERENCE_CLIENT_SIZE
 from wechat_helper.upgrade_detector import UpgradeCardDetector
 
@@ -53,23 +53,35 @@ class CardRecognitionTests(unittest.TestCase):
         self.assertEqual([c.card_index for c in cards], [0, 1, 2])
 
 
+#: 这一组测试用的优先级表**写在测试里**，不读使用者的实时配置。
+#:
+#: 原先它读 `load_runtime_config().roles["队长"].skill_priorities`，于是使用者
+#: 换一次当前方案、或往表里加一个技能，这几条就会变红——而那既不是回归也不是
+#: 配置错误。**测试挂在使用者的选择上，真正的回归就会淹在噪声里**：实机 2026-08-07
+#: 换成「剑仙穿透主攻」之后一次红了 6 条，全是这一类。
+#:
+#: 这里要证的是「选哪张只由优先级决定，与卡片位置无关」，与谁在用什么方案无关。
+_PRIORITIES = (
+    SkillPriority(rank=2, skill_name="风如刀刃", hero_name="暴风"),
+    SkillPriority(rank=6, skill_name="剧毒旋风", hero_name="暴风"),
+)
+
+
 class PolicyIntegrationTests(unittest.TestCase):
     """识别 → 策略 全链路：选哪张只由优先级决定，与卡片位置无关。"""
 
     def test_picks_the_highest_priority_card_regardless_of_position(self):
         cards = _detect()
-        priorities = load_runtime_config().roles["队长"].skill_priorities
 
-        decision = choose_skill(cards, priorities, refresh_used=False)
+        decision = choose_skill(cards, _PRIORITIES, refresh_used=False)
 
         self.assertEqual(decision.action, "select")
         self.assertEqual(decision.card_index, 2, msg="风如刀刃排 02，应选右侧那张")
 
     def test_does_not_refresh_when_a_configured_skill_is_present(self):
         cards = _detect()
-        priorities = load_runtime_config().roles["队长"].skill_priorities
 
-        decision = choose_skill(cards, priorities, refresh_used=False)
+        decision = choose_skill(cards, _PRIORITIES, refresh_used=False)
 
         self.assertNotEqual(decision.action, "refresh")
         self.assertFalse(decision.refresh_used, msg="没刷新就不该把刷新标记置位")

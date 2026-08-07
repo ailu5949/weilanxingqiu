@@ -24,10 +24,32 @@ class 招募方式报告Tests(unittest.TestCase):
         return preflight_check()
 
     def test_报告这一轮用哪几种方式(self):
+        """断言**报的与配的一致**，而不是断言配了哪一种。
+
+        原先这里写死「公开招募必须在报告里」，于是使用者把它关掉、改用工会招募
+        之后这条就红了——而那既不是回归也不是配置错误。**测试挂在使用者的选择
+        上，真正的回归就会淹在噪声里**（实机 2026-08-07 一次红了 6 条，全是
+        这一类）。要守的是「报告不会漏掉开着的那几种」这条接线。
+        """
+        from wechat_helper.config import load_runtime_config
+
+        modes = load_runtime_config().roles["队长"].recruit_modes
+        expected = tuple(
+            name
+            for name, on in (
+                ("公开招募", modes.public),
+                ("工会招募", modes.guild),
+                ("好友招募", modes.friends),
+                ("指定好友招募", modes.named_friend),
+            )
+            if on
+        )
+
         report = self._report()
 
         self.assertIn("队长招募方式", report)
-        self.assertIn("公开招募", report["队长招募方式"])
+        self.assertEqual(tuple(report["队长招募方式"]), expected)
+        self.assertTrue(expected, "四个开关至少要开一个，这是 config.py 保证的")
 
     def test_指定好友缺图会被点名(self):
         from wechat_helper.app import named_friend_gap
