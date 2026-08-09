@@ -299,8 +299,21 @@ class DiagnosticsPage(QWidget):
                 from wechat_helper.app import describe_mine_task
 
                 self._line(describe_mine_task(mine), "mono")
+            # 这里原先写着「兑换黄金罗盘属于第二期、还没实现」——**早就实现了**，
+            # 而诊断页说的假话比不说更贵：人会照着它去别处找原因。
             self._line(
-                "兑换黄金罗盘属于第二期、还没实现，配置界面里那一组是灰的", "dim"
+                "兑换黄金罗盘一次只买一个；钻石数或价格任一读不出就一个都不买", "dim"
+            )
+
+        claims = report.get("竞技场与挂机奖励")
+        if claims is not None:
+            from wechat_helper.app import describe_claims
+
+            self._line("", "dim")
+            self._line("日常任务·竞技场与挂机奖励", "group")
+            self._line(describe_claims(claims), "mono")
+            self._line(
+                "上一次领的时刻只记在内存里，重启会多领一次（最多白点两下）", "dim"
             )
 
         self._line("", "dim")
@@ -311,6 +324,14 @@ class DiagnosticsPage(QWidget):
         )
         self._line(f"组队路线 {report.get('team_mode', '')}", "mono")
         self._line(f"今日局数 {report.get('daily_progress', '')}", "mono")
+        if "verbose_log" in report:
+            # 日志少了一大半是个**看得见的变化**，不说的话人会以为程序出了问题。
+            self._line(
+                "详细日志 开　← 页面状态、动作意图、每一帧的合成决策都记"
+                if report["verbose_log"]
+                else "详细日志 关　← 只留结果；查问题时到「基本」页打开它",
+                "mono",
+            )
         if "role_rotation_pending" in report:
             self._line(report["role_rotation_pending"], "error")
 

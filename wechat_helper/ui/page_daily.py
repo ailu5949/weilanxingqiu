@@ -41,6 +41,7 @@ from wechat_helper.ui.switch import Switch
 
 _SECTION = "日常任务"
 _MINE = "矿鼠之家"
+_CLAIMS = "竞技场与挂机奖励"
 _LABEL_WIDTH = 150
 _CONTROL_WIDTH = 190
 
@@ -50,6 +51,15 @@ _COMPASS_NOTE = (
     "每次都拿当前真实价格去核对保留下限。买来的罗盘紧接着给「一键雇佣」用，"
     "所以进矿区是先买后雇。"
     "「钻石保留下限」是这里唯一的刹车——读不出钻石数就一个都不买。"
+)
+
+#: 顺手领的那两样是怎么工作的。同样写成常量，测试要核对它说清楚了两件事：
+#: 挂机奖励在首页（所以要多走一趟），以及上一次领的时刻不落盘。
+_CLAIMS_NOTE = (
+    "隔一阵顺手领两样东西，两条支线都只是进去点一下就走，**不做任何识别判断**："
+    "竞技币点了就领（攒多少领多少），挂机奖励那颗「领取」灰着点下去也什么都不会"
+    "发生。所以不需要认「有没有可领」。"
+    "上一次领的时刻只记在内存里，重启程序会多领一次——那一次最多是白点两下。"
 )
 
 
@@ -109,7 +119,62 @@ class DailyPage(QWidget):
 
         self._sub_tabs = QTabWidget()
         self._sub_tabs.addTab(self._build_mine_tab(), _MINE)
+        self._sub_tabs.addTab(self._build_claims_tab(), _CLAIMS)
         outer.addWidget(self._sub_tabs, 1)
+
+    def _build_claims_tab(self) -> QWidget:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(10)
+
+        how = QLabel(_CLAIMS_NOTE)
+        how.setProperty("role", "dim")
+        how.setWordWrap(True)
+        box.addWidget(how)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        # 三个都必须接信号。少接一个的表现格外难认：控件看着能编辑、也显示着你填
+        # 的数，但值只停在屏幕上——保存按钮一直是灰的，人只会得出「这一页没有
+        # 保存的地方」。兑换罗盘那一组正是这么静默失效过一整组。
+        self._arena_coin = Switch()
+        self._arena_coin.setObjectName("自动领取竞技币")
+        self._arena_coin.toggled.connect(lambda on: self._set_claims("自动领取竞技币", on))
+        self._row(
+            grid, 0, "自动领取竞技币", self._arena_coin,
+            "领地页左上角那座斗兽场 → 左下角那一大块 → 关掉「恭喜获得」→ 返回",
+        )
+
+        self._idle_reward = Switch()
+        self._idle_reward.setObjectName("自动领取挂机奖励")
+        self._idle_reward.toggled.connect(
+            lambda on: self._set_claims("自动领取挂机奖励", on)
+        )
+        self._row(
+            grid, 1, "自动领取挂机奖励", self._idle_reward,
+            "它在**首页**不在领地页，所以这一趟要多走一次来回：底栏第 4 格去首页 → "
+            "左侧那只黄金猪 → 「领取」 → 关掉两个框 → 底栏第 4 格回来",
+        )
+
+        self._claim_interval = Spin()
+        self._claim_interval.setObjectName("领取间隔分钟")
+        self._claim_interval.setRange(1, 1440)
+        self._claim_interval.setSuffix(" 分钟")
+        self._claim_interval.valueChanged.connect(
+            lambda value: self._set_claims("领取间隔分钟", value)
+        )
+        self._row(
+            grid, 2, "领取间隔", self._claim_interval,
+            "两样共用这一个间隔。挂机奖励最多攒 12 小时，竞技币按小时产出，"
+            "两小时一次绰绰有余；它与上一页矿的检查间隔互不相干",
+        )
+        box.addLayout(grid)
+        box.addStretch(1)
+        return page
 
     def _build_mine_tab(self) -> QWidget:
         page = QWidget()
@@ -253,6 +318,11 @@ class DailyPage(QWidget):
             self._auto_buy.setChecked(bool(mine.get("自动兑换黄金罗盘", False)))
             self._buy_quantity.setValue(int(mine.get("每天兑换个数", 0)))
             self._gem_floor.setValue(int(mine.get("钻石保留下限", 0)))
+            # 整节可缺（升级前写好的配置里没有它），缺了就是两样都不领。
+            claims = self._claims_data()
+            self._arena_coin.setChecked(bool(claims.get("自动领取竞技币", False)))
+            self._idle_reward.setChecked(bool(claims.get("自动领取挂机奖励", False)))
+            self._claim_interval.setValue(int(claims.get("领取间隔分钟", 120)))
         finally:
             self._loading = False
         self._refresh_body_enabled()
@@ -263,10 +333,29 @@ class DailyPage(QWidget):
     def _mine(self) -> dict:
         return self._section().setdefault(_MINE, {})
 
+    def _claims_data(self) -> dict:
+        return self._section().setdefault(_CLAIMS, {})
+
     def _set_mine(self, key: str, value) -> None:
         if self._loading:
             return
         self._mine()[key] = value
+        self.changed.emit()
+
+    def _set_claims(self, key: str, value) -> None:
+        """写「竞技场与挂机奖励」那一层。
+
+        **一改就把三项一起补齐。** 校验那边要求「写了这一节就得写全」，而界面上
+        只拨一个开关时另外两项可能根本不在文件里——只写一项的话保存会被试解析
+        挡下来，人看到的是「拨了个开关就存不进去」。
+        """
+        if self._loading:
+            return
+        data = self._claims_data()
+        data[key] = value
+        data.setdefault("自动领取竞技币", self._arena_coin.isChecked())
+        data.setdefault("自动领取挂机奖励", self._idle_reward.isChecked())
+        data.setdefault("领取间隔分钟", self._claim_interval.value())
         self.changed.emit()
 
     def _set_section(self, key: str, value) -> None:
@@ -334,3 +423,20 @@ class DailyPage(QWidget):
 
     def gem_floor_value(self) -> int:
         return self._gem_floor.value()
+
+    # 顺手领的那两样。有 setter 才测得到「改了会不会写回配置」。
+
+    def claims_note(self) -> str:
+        return _CLAIMS_NOTE
+
+    def set_arena_coin(self, on: bool) -> None:
+        self._arena_coin.setChecked(on)
+
+    def set_idle_reward(self, on: bool) -> None:
+        self._idle_reward.setChecked(on)
+
+    def set_claim_interval(self, minutes: int) -> None:
+        self._claim_interval.setValue(minutes)
+
+    def claim_interval_value(self) -> int:
+        return self._claim_interval.value()

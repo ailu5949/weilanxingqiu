@@ -100,6 +100,26 @@ def describe_mine_task(mine: dict) -> str:
     return "开：" + "，".join(parts)
 
 
+def describe_claims(claims: dict) -> str:
+    """`--check` 里那句「竞技币／挂机奖励」说明。
+
+    **两样都关也要说出来。** 静默跳过是本项目一直在防的失效模式；何况这一节是
+    后加的、整节可缺，「配置里根本没这一节」与「配了但关着」看起来一模一样，
+    而前者需要去补一节配置、后者只要拨个开关。
+    """
+    on = [
+        name
+        for name, enabled in (
+            ("竞技币", claims.get("自动领取竞技币")),
+            ("挂机奖励", claims.get("自动领取挂机奖励")),
+        )
+        if enabled
+    ]
+    if not on:
+        return "关（竞技币与挂机奖励都不领）"
+    return f"开：每 {claims.get('领取间隔分钟')} 分钟领一次 " + "、".join(on)
+
+
 def named_friend_gap(modes) -> str | None:
     """配了指定好友却没有名字图时返回那个名字，否则 ``None``。
 
@@ -153,6 +173,7 @@ def preflight_check() -> dict:
     config = load_runtime_config()
     report["client_size"] = tuple(config.client_size)
     report["dry_run"] = config.dry_run
+    report["verbose_log"] = config.verbose_log
     report["window_title"] = config.window_title
     report["team_mode"] = config.team_mode.value
     report["accept_battle_invite"] = config.accept_battle_invite
@@ -203,6 +224,14 @@ def preflight_check() -> dict:
         "自动兑换黄金罗盘": _mine.auto_buy_compass,
         "每天兑换个数": _mine.daily_buy_quantity,
         "钻石保留下限": _mine.gem_floor,
+    }
+    # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
+    # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。
+    _claims = config.daily_tasks.claims
+    report["竞技场与挂机奖励"] = {
+        "自动领取竞技币": _claims.arena_coin,
+        "自动领取挂机奖励": _claims.idle_reward,
+        "领取间隔分钟": _claims.interval_minutes,
     }
     from wechat_helper.daily_progress import DailyProgress as _DP
 
@@ -456,6 +485,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"　　今日已兑换罗盘：{report['今日已兑换罗盘']}"
                 "　← 一次只买一个；钻石读不出就一个都不买"
             )
+        print(
+            "日常任务·竞技场与挂机奖励："
+            f"{describe_claims(report['竞技场与挂机奖励'])}"
+            "　← 上一次领的时刻只记在内存里，重启会多领一次（最多白点两下）"
+        )
     for role, missing in report["难度层缺字模"].items():
         if missing:
             print(
@@ -571,6 +605,14 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"点击后等待：{low}~{high} 毫秒随机"
         + ("（两端相等 = 固定节奏）" if low == high else "　← 避免固定间隔的机械节奏")
+    )
+    # 说出来的理由：日志少了一大半是个**看得见的变化**，不说的话人会以为程序
+    # 出了问题（「怎么只剩几行了」）。反过来开着时也要说，否则又会以为是它自己在刷屏。
+    print(
+        "详细日志：开　← 页面状态、动作意图、每一帧的合成决策都记（一局能有几百行）"
+        if report["verbose_log"]
+        else "详细日志：关　← 只留结果（点成了什么、合成了什么、这一局完了、为什么停手）；"
+        "查问题时打开它。警告与错误不受影响"
     )
     if report["runner_ok"]:
         print("主循环装配：通过（识别、决策、执行三层均可加载）")

@@ -38,6 +38,7 @@ from PIL import Image
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
 from wechat_helper.board_detector import SlotState
 from wechat_helper.config import TeamMode
+from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import (
     BattleSnapshot,
@@ -392,8 +393,14 @@ class AutomationRunner:
         )
         from wechat_helper.daily_workflow import (
             ACTION_BACK_ARROW,
+            ACTION_CLAIM_ARENA_COIN,
+            ACTION_CLAIM_IDLE_REWARD,
+            ACTION_CLOSE_ARENA_REWARD,
+            ACTION_CLOSE_IDLE_REWARD,
             ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_CONFIRM_HIRE,
+            ACTION_ENTER_ARENA,
+            ACTION_ENTER_IDLE_REWARD,
             ACTION_ENTER_MINE,
             ACTION_OPEN_MINE_SHOP,
         )
@@ -459,6 +466,17 @@ class AutomationRunner:
             ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_CONFIRM_HIRE,
             ACTION_BACK_ARROW,
+            # 日常任务顺手领的那两样。它们全是固定坐标——这两条支线上没有任何
+            # 识别，页面认出来之后点的位置是死的。
+            #
+            # 「领地按钮」不在这里：它就是 `ACTION_RETURN_TO_TERRITORY`（同一个
+            # 字符串、同一颗按钮），上面已经登记过一次。
+            ACTION_ENTER_ARENA,
+            ACTION_CLAIM_ARENA_COIN,
+            ACTION_CLOSE_ARENA_REWARD,
+            ACTION_ENTER_IDLE_REWARD,
+            ACTION_CLAIM_IDLE_REWARD,
+            ACTION_CLOSE_IDLE_REWARD,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -1091,6 +1109,10 @@ class AutomationRunner:
         **真正发生的合成永远不省。** 它是唯一会改变棋盘构成的动作，也是事后
         复盘配置对不对的唯一凭据；为了省几行把它压掉，等于把这套日志最有用的
         部分删了。被压掉的只有「这一帧什么也没做」那类。
+
+        **「什么也没做」那一类现在整个走明细**（`log_detail`），出厂看不见。
+        上面那个去重窗口只把同一个理由压成一条，而一局里理由本来就会变来变去，
+        737/827 这个比例它救不回来。要复盘时把「详细日志」打开即可。
         """
         board_text = "、".join(
             f"{hero}{star}星" if star is not None else f"{hero}?星"
@@ -1107,6 +1129,8 @@ class AutomationRunner:
             if key in self._merge_log_window:
                 return
             self._merge_log_window.append(key)
+            detail(message)
+            return
         logger.info(message)
 
     def _board_slots(
@@ -1304,26 +1328,34 @@ class AutomationRunner:
             logger.warning("保存现场画面失败：%s", exc)
 
     def _log_intent(self, intent: ActionIntent, state: str) -> None:
-        """产生动作意图时记一条 INFO；同一意图连续重复时不刷屏。
+        """产生动作意图时记一条明细；同一意图连续重复时不刷屏。
 
         引擎每帧都会产生同一个意图（页面没变，该做的事就没变），执行器再按
         冷却节流。若每帧都记，一秒钟就是四五条同样的话，真正的信息会被淹没。
+
+        **走明细而不是结果**：它后面紧跟着「动作「X」结果：executed」，那一条
+        才是使用者要的。意图发出去了、还没发出去，对看日志的人是同一件事——
+        除非要查「为什么点了没反应」，而那时把「详细日志」打开就有。
         """
         key = (intent.action, state)
         if key == self._last_logged_intent:
             logger.debug("动作意图（重复）：%s", intent.action)
             return
         self._last_logged_intent = key
-        logger.info(
+        detail(
             "产生动作意图：%s（页面 %s，置信度 %.3f）", intent.action, state, intent.confidence
         )
 
     def _log_state_change(self, state: str, confidence: float) -> None:
-        """页面状态发生变化时打一条 INFO；同一状态持续时不刷屏。"""
+        """页面状态发生变化时记一条明细；同一状态持续时不刷屏。
+
+        走明细的理由与上面一条相同：一局里页面切换几十次，而使用者关心的是
+        「这一局怎么样了」，不是「现在停在哪一页」。查识别问题时才需要它。
+        """
         if state == self._last_logged_state:
             return
         self._last_logged_state = state
-        logger.info("页面状态：%s（置信度 %.3f）", state, confidence)
+        detail("页面状态：%s（置信度 %.3f）", state, confidence)
 
     def _log_outcome(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
         if outcome in _SUCCESS_OUTCOMES:

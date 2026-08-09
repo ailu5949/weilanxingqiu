@@ -32,6 +32,24 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 
+class _明细开着(unittest.TestCase):
+    """这一组测的是**明细**日志：页面状态、动作意图、每一帧的合成决策。
+
+    明细出厂是关的（见 `wechat_helper/log_detail.py`），所以这些用例得先把它
+    打开——不打开的话它们测的就变成了「开关生效了没有」，而那件事另有
+    `tests/test_verbose_log.py` 盯着，两边混在一起谁都说不清自己在测什么。
+
+    捕获要盯 `wechat_helper` 这个**父**节点：明细走的是兄弟 logger
+    `wechat_helper.明细`，盯 `wechat_helper.runner` 一条都收不到。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.log_detail import set_verbose
+
+        set_verbose(True)
+        self.addCleanup(set_verbose, False)
+
+
 class _FakeTracker:
     """假页面状态跟踪器：直接给定「已确认状态」与「本帧单帧识别结果」。"""
 
@@ -911,7 +929,7 @@ class BoardFullWiringTests(unittest.TestCase):
         self.assertIsNone(pair, msg="还空着两格，这条规则本身没被削弱")
 
 
-class ForcedMergeConfirmationWiringTests(unittest.TestCase):
+class ForcedMergeConfirmationWiringTests(_明细开着):
     """破例合成必须连续多帧确认。单调下界治不了「连着几帧一起读错」。"""
 
     def _runner(self):
@@ -942,7 +960,7 @@ class ForcedMergeConfirmationWiringTests(unittest.TestCase):
         runner = self._runner()
         UnlockFloorWiringTests._stub(runner)
 
-        with self.assertLogs("wechat_helper.runner", level=logging.INFO) as logs:
+        with self.assertLogs("wechat_helper", level=logging.INFO) as logs:
             runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=9))  # noqa: SLF001
 
         self.assertTrue(
@@ -951,7 +969,7 @@ class ForcedMergeConfirmationWiringTests(unittest.TestCase):
         )
 
 
-class MergeDecisionLoggingTests(unittest.TestCase):
+class MergeDecisionLoggingTests(_明细开着):
     """合成决策必须把「场上什么局面、为什么合这一对」写进日志。
 
     实机上使用者看到两个 3 星暴风被合掉（明明设了最高星级 3），日志里只有
@@ -1178,7 +1196,7 @@ class UnknownPageCaptureTests(unittest.TestCase):
             self.assertLessEqual(len(list(Path(tmp).glob("*.png"))), 3)
 
 
-class LogVolumeTests(unittest.TestCase):
+class LogVolumeTests(_明细开着):
     """日志要能读。实机首次跑通后，一秒钟刷四条重复日志，真正的信息被淹没。
 
     两处噪音，性质不同：
@@ -1242,7 +1260,7 @@ class LogVolumeTests(unittest.TestCase):
         self.assertTrue(any("产生动作意图" in line for line in captured.output))
 
 
-class LoggingTests(unittest.TestCase):
+class LoggingTests(_明细开着):
     """关键环节必须留下日志——否则实机运行时无法判断程序为什么停。"""
 
     def test_pause_reason_is_logged(self):
@@ -1368,7 +1386,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class MergeLogVolumeTests(unittest.TestCase):
+class MergeLogVolumeTests(_明细开着):
     """合成日志必须压得住量——它占了实机日志的 89%。
 
     实测一局 827 行日志里有 **737 行是合成决策**，其余（页面状态、动作意图与
@@ -1417,8 +1435,8 @@ class MergeLogVolumeTests(unittest.TestCase):
 
     def _emit(self, runner, decisions, slots=None):
         slots = slots if slots is not None else [("雪姬", 1)]
-        with self.assertLogs("wechat_helper.runner", level="INFO") as captured:
-            logging.getLogger("wechat_helper.runner").info("（占位，保证至少一条）")
+        with self.assertLogs("wechat_helper", level="INFO") as captured:
+            logging.getLogger("wechat_helper").info("（占位，保证至少一条）")
             for index, decision in enumerate(decisions):
                 # 每帧的逐格局面都略有不同——正是实机上让去重失效的那种抖动。
                 jitter = slots + ([("暴风", None)] if index % 2 else [("暴风", 2)])

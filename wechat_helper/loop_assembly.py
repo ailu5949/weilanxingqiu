@@ -17,6 +17,7 @@ import logging
 from wechat_helper.actions import ActionOutcome
 from wechat_helper.capture_loop import CaptureLoopStep
 from wechat_helper.config import RuntimeConfig, load_runtime_config
+from wechat_helper.log_detail import set_verbose
 from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController
 from wechat_helper.window import (
@@ -86,6 +87,9 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
     """
     runner = AutomationRunner.build(controller)
     runtime_config = load_runtime_config()
+    # **日志开关只在这一处拨。** 两个入口（控制台、配置界面）各拨一次的话，迟早
+    # 出现「界面里安静、命令行里刷屏」——而那种不一致查起来毫无头绪。
+    set_verbose(runtime_config.verbose_log)
 
     size_checked = False
     foreground_keeper = ForegroundKeeper()

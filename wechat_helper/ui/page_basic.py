@@ -144,6 +144,18 @@ class BasicPage(QWidget):
             grid, 3, "领取双倍奖励", self._double_reward,
             "胜利结算是否领双倍。默认关：它会额外消耗每日次数",
         )
+
+        self._verbose_log = Switch()
+        self._verbose_log.setObjectName("详细日志")
+        self._verbose_log.toggled.connect(
+            lambda on: self._set_value("详细日志", on)
+        )
+        self._row(
+            grid, 4, "详细日志", self._verbose_log,
+            "关着时只留「结果」：点成了什么、合成了什么、这一局完了、为什么停手。"
+            "打开再加上「明细」（现在停在哪一页、这一帧为什么没合成）——查问题时才用，"
+            "平时一局能刷出几百行。警告与错误不受这个开关影响",
+        )
         return grid
 
     def _build_timing_group(self) -> QGridLayout:
@@ -250,6 +262,8 @@ class BasicPage(QWidget):
             self._daily_limit.setValue(int(data.get("每天最多局数", 0)))
             self._record_results.setChecked(bool(data.get("记录战斗结果", False)))
             self._double_reward.setChecked(bool(data.get("领取双倍奖励", False)))
+            # 可缺省、默认关：升级前写好的配置里没有这一项，它不该因此变成开着。
+            self._verbose_log.setChecked(bool(data.get("详细日志", False)))
             # 容忍浮点：现有配置里「等待队友超时秒数」是 45.0，而数字框只收
             # 整数。不容忍的话界面根本打不开，而那个值本来就是人随手写的。
             self._invite_timeout.setValue(
@@ -262,6 +276,14 @@ class BasicPage(QWidget):
         finally:
             self._loading = False
         self._refresh_delay_error()
+
+    # ---------- 供测试与主窗口 ----------
+
+    def set_verbose_log(self, on: bool) -> None:
+        self._verbose_log.setChecked(on)
+
+    def verbose_log_checked(self) -> bool:
+        return self._verbose_log.isChecked()
 
     def _set_value(self, key: str, value) -> None:
         if self._loading:

@@ -85,6 +85,7 @@ import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
+from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
 from wechat_helper.policy.mount_policy import MountSnapshot, should_release
@@ -1104,7 +1105,9 @@ class TeamWorkflowEngine:
                 return self._make_intent(
                     ACTION_CLOSE_DIFFICULTY_PICKER, state, confidence
                 )
-            logger.info(
+            # 走明细：一轮筛选能拖十几次，每次一条。**收手那几条仍是 INFO**
+            # （拖到顶了、拖满了次数、一行都读不出来）——那几条才需要人看见。
+            detail(
                 "难度筛选第 %s 次拖动（往%s翻）：还差 %s；这一屏看见 %s",
                 self.session.difficulty_scrolls + 1,
                 "上" if direction == "up" else "下",
@@ -1175,7 +1178,9 @@ class TeamWorkflowEngine:
         if reason == self._last_wait_reason:
             return
         self._last_wait_reason = reason
-        logger.info(reason)
+        # **走明细**：「在等」是常态，一局里能等出几十条。真正要说的是「等超时了、
+        # 重新招一轮」那一条，而它另有自己的 INFO。
+        detail(reason)
 
     def _decide_failure(
         self, state: str, confidence: float, result: ResultSnapshot | None = None

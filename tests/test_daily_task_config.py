@@ -261,5 +261,85 @@ class CoopEnabledReachesTheConfigTests(unittest.TestCase):
         self.assertFalse(config.coop_enabled)
         self.assertTrue(config.play_as_member)
 
+
+def _claims(user: dict) -> dict:
+    return user["日常任务"].setdefault("竞技场与挂机奖励", {})
+
+
+class 竞技场与挂机奖励设置Tests(unittest.TestCase):
+    """顺手领的那两样：竞技币与挂机奖励。共用一个间隔。
+
+    **整节可缺**，与「坐骑技能波次可以整节缺」同一条：设成必填会让升级前写好的
+    用户设置直接起不来。但**节里的三项一旦有这一节就必须写全**——半吊子状态
+    （只写一半、剩下的悄悄取默认）会让「这项到底怎么设的」需要同时记住默认值
+    才拼得出来，与「英雄合成规则」那四项、与矿鼠之家那六项是同一条。
+    """
+
+    def test_整节缺了也起得来_两项都当关(self):
+        user = _valid_user_payload()
+        user["日常任务"].pop("竞技场与挂机奖励", None)
+
+        config = _load_user(user)
+
+        self.assertFalse(config.daily_tasks.claims.arena_coin)
+        self.assertFalse(config.daily_tasks.claims.idle_reward)
+
+    def test_两个开关与间隔读得出来(self):
+        user = _valid_user_payload()
+        _claims(user).update(
+            {"自动领取竞技币": True, "自动领取挂机奖励": False, "领取间隔分钟": 240}
+        )
+
+        config = _load_user(user)
+
+        self.assertTrue(config.daily_tasks.claims.arena_coin)
+        self.assertFalse(config.daily_tasks.claims.idle_reward)
+        self.assertEqual(config.daily_tasks.claims.interval_minutes, 240)
+
+    def test_写了这一节就得写全(self):
+        user = _valid_user_payload()
+        user["日常任务"]["竞技场与挂机奖励"] = {"自动领取竞技币": True}
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+
+        self.assertIn("自动领取挂机奖励", str(caught.exception))
+
+    def test_开关不是布尔就报错(self):
+        user = _valid_user_payload()
+        _claims(user).update(
+            {"自动领取竞技币": "是", "自动领取挂机奖励": True, "领取间隔分钟": 120}
+        )
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+
+        self.assertIn("自动领取竞技币", str(caught.exception))
+
+    def test_间隔必须是正整数(self):
+        """0 会让程序每一轮都去领一次，等于把间隔取消掉。"""
+        user = _valid_user_payload()
+        _claims(user).update(
+            {"自动领取竞技币": True, "自动领取挂机奖励": True, "领取间隔分钟": 0}
+        )
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+
+        self.assertIn("领取间隔分钟", str(caught.exception))
+
+    def test_报错说的是文件里那个中文名(self):
+        """看到「缺少 arena_coin」的人得先知道它对应哪一项才找得到地方改。"""
+        user = _valid_user_payload()
+        user["日常任务"]["竞技场与挂机奖励"] = {}
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+
+        message = str(caught.exception)
+        self.assertIn("日常任务 → 竞技场与挂机奖励", message)
+        self.assertNotIn("arena", message)
+
+
 if __name__ == "__main__":
     unittest.main()

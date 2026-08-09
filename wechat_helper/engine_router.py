@@ -125,7 +125,20 @@ class EngineRouter:
 
     @property
     def _daily_enabled(self) -> bool:
-        return self._settings.enabled and self._settings.mine.auto_mine
+        """日常任务这条流水线要不要跑。
+
+        **不能只看 `自动采矿`。** 采矿、竞技币、挂机奖励是三个互不隶属的开关，
+        只看第一个的话「关掉采矿、只领竞技币和挂机奖励」这个配置会静静地不生效
+        ——整台引擎压根不启动，而日志上一切正常。这与「拿角色开关代替
+        `合作模式 → 启用`」是同一类错误，那次的表现也一模一样。
+        """
+        if not self._settings.enabled:
+            return False
+        claims = getattr(self._settings, "claims", None)
+        return bool(
+            self._settings.mine.auto_mine
+            or (claims is not None and (claims.arena_coin or claims.idle_reward))
+        )
 
     @property
     def _active(self):

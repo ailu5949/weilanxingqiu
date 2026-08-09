@@ -337,6 +337,56 @@ class DifficultyLayersArePlacedSensiblyTests(unittest.TestCase):
         self.assertNotIn("不限难度", page.role_section("队员").difficulty_summary_text())
 
 
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+class BasicPageVerboseLogTests(unittest.TestCase):
+    """基本页那个「详细日志」开关。
+
+    它和别的开关一样只编辑配置、不做任何业务判定——真正拨日志级别的是装配层
+    （`loop_assembly`），那一处另有测试盯着。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.config_io import load_document
+        from wechat_helper.ui.page_basic import BasicPage
+
+        _app()
+        self._doc = load_document(_temp_user_config())
+        self._page = BasicPage(self._doc)
+
+    def tearDown(self) -> None:
+        self._page.deleteLater()
+
+    def _pin(self, value: bool) -> None:
+        """钉到已知值再改：`setChecked` 遇到相同值不发信号，而仓库里那份配置
+        是使用者天天在拨的。这一课这个文件已经上过两回。"""
+        self._doc.data["详细日志"] = value
+        self._page.reload_from_document()
+
+    def test_拨了写回配置(self):
+        self._pin(False)
+
+        self._page.set_verbose_log(True)
+
+        self.assertIs(self._doc.data["详细日志"], True)
+
+    def test_拨了要算未保存(self):
+        self._pin(False)
+        seen = []
+        self._page.changed.connect(lambda: seen.append(1))
+
+        self._page.set_verbose_log(True)
+
+        self.assertEqual(len(seen), 1)
+
+    def test_配置里没有这一项时显示为关(self):
+        """升级前写好的用户设置里没有它，不该因此变成开着。"""
+        self._doc.data.pop("详细日志", None)
+
+        self._page.reload_from_document()
+
+        self.assertFalse(self._page.verbose_log_checked())
+
+
 class EveryControlIsWiredTests(unittest.TestCase):
     """每个 `Switch`／`Spin` 都必须接上信号。同样**不需要 Qt**，纯粹扫源码。
 
@@ -538,6 +588,86 @@ class DailyTaskPageTests(unittest.TestCase):
         self._page.set_check_interval(45)
 
         self.assertTrue(收到)
+
+    # ------------------------------------------------ 竞技场与挂机奖励那一组
+
+    def _claims(self) -> dict:
+        return self._doc.data["日常任务"].setdefault("竞技场与挂机奖励", {})
+
+    def _pin_claims(self, *, arena: bool, idle: bool, interval: int) -> None:
+        """钉到已知值再改。`setChecked`／`setValue` 遇到相同值不发信号，而仓库里
+        那份配置是使用者天天在改的——这一课这一页上过两回了。"""
+        self._doc.data["日常任务"]["竞技场与挂机奖励"] = {
+            "自动领取竞技币": arena,
+            "自动领取挂机奖励": idle,
+            "领取间隔分钟": interval,
+        }
+        self._page.reload_from_document()
+
+    def test_竞技场与挂机奖励是它的第二个子页签(self):
+        tabs = self._page.sub_tabs()
+        titles = [tabs.tabText(i) for i in range(tabs.count())]
+
+        self.assertIn("竞技场与挂机奖励", titles)
+
+    def test_那三项写回配置(self):
+        self._pin_claims(arena=False, idle=False, interval=120)
+
+        self._page.set_arena_coin(True)
+        self._page.set_idle_reward(True)
+        self._page.set_claim_interval(240)
+
+        self.assertIs(self._claims()["自动领取竞技币"], True)
+        self.assertIs(self._claims()["自动领取挂机奖励"], True)
+        self.assertEqual(self._claims()["领取间隔分钟"], 240)
+
+    def test_那三项改了要算未保存(self):
+        self._pin_claims(arena=False, idle=False, interval=120)
+        seen = []
+        self._page.changed.connect(lambda: seen.append(1))
+
+        self._page.set_arena_coin(True)
+        self._page.set_idle_reward(True)
+        self._page.set_claim_interval(240)
+
+        self.assertEqual(len(seen), 3)
+
+    def test_只拨一个开关也把整节补齐(self):
+        """校验那边要求「写了这一节就得写全」。只写一项的话保存会被试解析挡下来，
+        而人看到的是「拨了个开关就存不进去」——那种报错完全指不到这里。"""
+        self._doc.data["日常任务"].pop("竞技场与挂机奖励", None)
+        self._page.reload_from_document()
+
+        self._page.set_arena_coin(True)
+
+        self.assertEqual(
+            sorted(self._claims()),
+            sorted(["自动领取竞技币", "自动领取挂机奖励", "领取间隔分钟"]),
+        )
+
+    def test_整节缺了也打得开_两项都当关(self):
+        """这一节是后加的，升级前写好的配置里没有它。"""
+        self._doc.data["日常任务"].pop("竞技场与挂机奖励", None)
+
+        self._page.reload_from_document()
+
+        self.assertEqual(self._page.claim_interval_value(), 120)
+
+    def test_撤销修改能把间隔刷回来(self):
+        self._pin_claims(arena=True, idle=True, interval=120)
+        self._page.set_claim_interval(600)
+        self._claims()["领取间隔分钟"] = 180
+
+        self._page.reload_from_document()
+
+        self.assertEqual(self._page.claim_interval_value(), 180)
+
+    def test_说明里点出重启会多领一次(self):
+        """上一次领的时刻不落盘，这是个使用者看得见的行为，界面必须说出来——
+        否则「怎么刚重启又领了一次」只能靠猜。"""
+        note = self._page.claims_note()
+
+        self.assertIn("重启", note)
 
     def test_撤销修改能把值刷回来(self):
         self._page.set_check_interval(45)

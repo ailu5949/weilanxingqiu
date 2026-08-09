@@ -116,6 +116,27 @@ class MineSettings:
 
 
 @dataclass(frozen=True)
+class ClaimSettings:
+    """顺手领的那两样：竞技场的竞技币、首页黄金猪的挂机奖励。
+
+    **共用一个间隔**，因为它们是同一类东西：进去点一下就走，没有任何判断，
+    也不消耗任何资源。分成两个间隔要多一份配置、多一处界面、多一处说明，
+    换来的只是「一个 120 一个 240」这种没人会用的自由度。
+
+    两样都**不需要「有没有可领」的识别**：竞技币点了就领（攒了多少领多少），
+    挂机奖励那颗按钮灰着点下去也什么都不会发生。少认一样东西就少一处会坏。
+    """
+
+    #: 竞技场：领地页左上角进去，点左下角那一大块。
+    arena_coin: bool = False
+    #: 挂机奖励：首页左侧那只黄金猪。**它在首页，不在领地页**，所以这一趟要多
+    #: 走一次「领地 ↔ 首页」的来回。
+    idle_reward: bool = False
+    #: 隔多久领一次。挂机奖励最多攒 12 小时，竞技币按小时产出，两小时一次绰绰有余。
+    interval_minutes: int = 120
+
+
+@dataclass(frozen=True)
 class DailyTaskSettings:
     """日常任务。**不分角色**，因此留在用户设置里、不进打法方案。
 
@@ -125,6 +146,8 @@ class DailyTaskSettings:
 
     enabled: bool
     mine: MineSettings
+    #: 竞技币与挂机奖励。**可整节缺**（= 两样都不领），见 `ClaimSettings`。
+    claims: ClaimSettings = ClaimSettings()
     #: 启动后**先把日常任务做一遍**，再去打副本。
     #:
     #: 不加这一项时，绕道要等「距上次检查够久」或「打够几局」，而两个计时器都从
@@ -267,6 +290,15 @@ class RuntimeConfig:
     daily_compass_file: Path
     #: 日常任务（目前只有矿鼠之家）。与合作模式并列，可以只开其中一个。
     daily_tasks: DailyTaskSettings
+    #: 日志要不要带明细（页面状态、动作意图、每一帧的合成决策）。
+    #:
+    #: **可缺省，默认关**：这一项是后加的，设成必填会让升级前写好的用户设置直接
+    #: 起不来，与「坐骑技能波次可以整节缺」同一条。关掉之后剩下的是「结果」那一类
+    #: ——点成了什么、合成了什么、这一局完了、为什么停手，见 `log_detail`。
+    #:
+    #: 摆在最后是 dataclass 的硬要求（带默认值的字段必须排在没默认值的后面），
+    #: 不是按重要性排的。
+    verbose_log: bool = False
 
     @property
     def active_role(self) -> str:
@@ -452,6 +484,45 @@ _MINE_REQUIRED_FIELDS = (
 MAX_DAILY_COMPASS_BUYS = 4
 
 
+#: 「竞技场与挂机奖励」这一节必须写全的项。理由与 `_MINE_REQUIRED_FIELDS` 一字不差。
+_CLAIM_REQUIRED_FIELDS = ("自动领取竞技币", "自动领取挂机奖励", "领取间隔分钟")
+
+_CLAIM_SECTION = "日常任务 → 竞技场与挂机奖励"
+
+
+def _parse_claims(value: object) -> "ClaimSettings":
+    """解析并校验「竞技场与挂机奖励」。
+
+    **整节可缺 = 两样都不领。** 这一项是后加的，设成必填会让升级前写好的用户设置
+    直接起不来——与「坐骑技能波次可以整节缺」同一条。但**写了这一节就得写全**：
+    只写一半、剩下的悄悄取默认，会让「这项到底怎么设的」需要同时记住默认值才拼
+    得出来。缺省与半吊子是两回事，前者是「我没打算用」，后者是漏填。
+    """
+    if value is None:
+        return ClaimSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_CLAIM_SECTION}」必须是对象")
+    for name in _CLAIM_REQUIRED_FIELDS:
+        if name not in value:
+            raise ConfigError(f"用户设置的「{_CLAIM_SECTION}」缺少「{name}」")
+    for name in ("自动领取竞技币", "自动领取挂机奖励"):
+        if not isinstance(value[name], bool):
+            raise ConfigError(
+                f"用户设置的「{_CLAIM_SECTION} → {name}」必须是 true 或 false"
+            )
+    interval = value["领取间隔分钟"]
+    if not _is_positive_int(interval):
+        # 0 会让程序每一轮日常都去领一次——竞技币按小时产出，那样只是白跑路。
+        raise ConfigError(
+            f"用户设置的「{_CLAIM_SECTION} → 领取间隔分钟」必须是正整数"
+        )
+    return ClaimSettings(
+        arena_coin=value["自动领取竞技币"],
+        idle_reward=value["自动领取挂机奖励"],
+        interval_minutes=interval,
+    )
+
+
 def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
     """解析并校验「日常任务」。报错一律用文件里那个中文名。"""
     if not isinstance(value, dict):
@@ -516,6 +587,7 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
     return DailyTaskSettings(
         enabled=value["启用"],
         startup_first=startup_first,
+        claims=_parse_claims(value.get("竞技场与挂机奖励")),
         mine=MineSettings(
             auto_mine=mine["自动采矿"],
             check_interval_minutes=interval,
@@ -922,6 +994,12 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
     if not isinstance(record_results, bool):
         raise ConfigError("用户设置中的「记录战斗结果」必须是 true 或 false")
 
+    # 可缺省、默认关；写了就必须是布尔。缺省是为了让升级前写好的配置照样起得来，
+    # 但**写错类型不能放过**——静默当成假的话，人明明配了却不生效，且没有提示。
+    verbose_log = data.get("详细日志", False)
+    if not isinstance(verbose_log, bool):
+        raise ConfigError("用户设置中的「详细日志」必须是 true 或 false")
+
     timeout = data["等待队友超时秒数"]
     if not _is_number(timeout) or float(timeout) <= 0:
         raise ConfigError("用户设置中的「等待队友超时秒数」必须是正数")
@@ -942,6 +1020,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "dry_run": data["演练模式"],
         "daily_battle_limit": limit,
         "record_battle_results": record_results,
+        "verbose_log": verbose_log,
         "claim_double_reward": data["领取双倍奖励"],
         "invite_timeout_seconds": float(timeout),
         "post_action_delay_min_ms": delay["最短"],
@@ -1087,6 +1166,7 @@ def load_runtime_config(
         roles=user["roles"],
         daily_battle_limit=user["daily_battle_limit"],
         record_battle_results=user["record_battle_results"],
+        verbose_log=user["verbose_log"],
         battle_result_dir=Path(data["battle_result_dir"]),
         daily_progress_file=Path(daily_progress_file),
         daily_compass_file=Path(daily_compass_file),

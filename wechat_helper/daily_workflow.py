@@ -35,9 +35,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import replace
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.config import ClaimSettings
 from wechat_helper.policy.mine_policy import (
     MineAction,
     MineBadge,
@@ -49,6 +51,10 @@ from wechat_helper.policy.mine_policy import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: 「竞技场与挂机奖励」整节缺省时用的那份（两样都不领）。测试里手搓的 settings
+#: 也可能没有这个属性，兜一下比让整条流水线抛异常强。
+_NO_CLAIMS = ClaimSettings()
 
 #: 主城里「矿鼠之家」那个入口。
 ACTION_ENTER_MINE = "矿鼠之家入口"
@@ -68,6 +74,36 @@ ACTION_CONFIRM_HIRE = "弹框一键雇佣"
 #: 用途因此有两种：矿区里点它回领地页（主城）；绕道出发时在合作模式那几页点它，
 #: 一层层退到主城。退几层不预设，落到哪一页由状态机接着判。
 ACTION_BACK_ARROW = "左下返回箭头"
+
+#: 领地页左上角那座斗兽场——**点的是建筑，不是上面那块「竞技场」文字牌**。
+#: 与「矿鼠之家入口」一字不差的坑：点在牌子上时点击发得出去、门控放行、日志写着
+#: executed，只是游戏那边什么都没发生。
+ACTION_ENTER_ARENA = "竞技场入口"
+#: 竞技场页左下角那一大块（带每小时产出与倒计时的那个方块）。点它就把攒着的
+#: 竞技币收进来。
+ACTION_CLAIM_ARENA_COIN = "竞技币领取"
+#: 领完之后那个「恭喜获得」框——点空白处关掉。落点在右侧那块空沙地。
+#:
+#: **不能与矿区那个落点共用**：那个点在竞技场页上正好压着左下角这一大块和
+#: 「大师阶级」横幅，万一弹框已经自己消失，那一下就点在别的东西上了。
+ACTION_CLOSE_ARENA_REWARD = "竞技场奖励弹框空白处"
+
+#: 首页左侧那只黄金猪，点开「挂机奖励」弹框。
+ACTION_ENTER_IDLE_REWARD = "挂机奖励入口"
+#: 「挂机奖励」弹框里那颗「领取」。**不看它是金是灰**——灰着点下去什么都不会发生。
+ACTION_CLAIM_IDLE_REWARD = "挂机奖励领取"
+#: 点空白处。**这一个落点管两件事**：关掉领完弹出的「恭喜获得」，以及关掉
+#: 「挂机奖励」弹框本身。落点在顶部那条天空带——它在两种弹框上都是压暗的空处，
+#: 而万一弹框都不在了，那一下落在首页的雪山背景上，同样什么都没有。
+ACTION_CLOSE_IDLE_REWARD = "挂机奖励弹框空白处"
+
+#: 底栏第 4 格。首页上写着「领地」，领地页上写着「返回」——**同一颗按钮**，
+#: 所以名字与坐标都只有一份（`team_workflow.ACTION_RETURN_TO_TERRITORY` 是同一个
+#: 字符串，`runner.build` 那份清单里也只登记一次）。
+#:
+#: 日常任务两个方向都用它：领地页 → 首页去领挂机奖励，领完再点一次回领地页。
+#: 回领地页是必须的——合作模式的循环从领地页起步，落在首页的话它得先自愈一趟。
+ACTION_NAV_TERRITORY = "领地按钮"
 
 #: 矿区右上角那个「商店」图标，打开兑换商店。
 ACTION_OPEN_MINE_SHOP = "矿区商店入口"
@@ -97,6 +133,19 @@ MAX_MINE_ACTIONS = 12
 #: 每买一个要「点卡片 + 点购买」两下，4 个是 8 下，加上进出各一下。
 MAX_SHOP_ACTIONS = 14
 
+#: 竞技场那条支线一轮里最多点多少下。
+#:
+#: 与商店那份分开计，理由一字不差：混进 `MAX_MINE_ACTIONS` 的话，竞技场入口
+#: 点不中时会把收矿雇佣的额度一起吃光。这条支线正常只要四下（进去、领、关框、
+#: 出来），6 留了一半余量。
+MAX_ARENA_ACTIONS = 6
+
+#: 挂机奖励那条支线一轮里最多点多少下。
+#:
+#: 它比竞技场长：去首页、点猪、领取、关「恭喜获得」、关挂机奖励框、回领地页，
+#: 正常六下。10 留够余量。
+MAX_IDLE_ACTIONS = 10
+
 #: **永久性**的拒绝：重试一万次也过不了，与门控拒绝不是一回事。
 #:
 #: 门控拒绝（窗口失焦、冷却未到）下一帧就可能过，所以不该吃点击预算。而
@@ -113,6 +162,24 @@ _SHOP_ACTIONS = frozenset(
         ACTION_BUY_GOLD_COMPASS,
         ACTION_CLOSE_MINE_SHOP,
         ACTION_CLOSE_PURCHASE_REWARD,
+    }
+)
+
+#: 竞技场支线的动作，走 `_arena_actions` 那份预算。
+#:
+#: **左下返回箭头不在这里**：它是矿区与竞技场共用的一颗按钮，归哪份预算得看
+#: 那一帧站在哪一页（见 `_budget_key`）。
+_ARENA_ACTIONS = frozenset(
+    {ACTION_ENTER_ARENA, ACTION_CLAIM_ARENA_COIN, ACTION_CLOSE_ARENA_REWARD}
+)
+
+#: 挂机奖励支线的动作，走 `_idle_actions` 那份预算。
+_IDLE_ACTIONS = frozenset(
+    {
+        ACTION_ENTER_IDLE_REWARD,
+        ACTION_CLAIM_IDLE_REWARD,
+        ACTION_CLOSE_IDLE_REWARD,
+        ACTION_NAV_TERRITORY,
     }
 )
 
@@ -149,6 +216,13 @@ DAILY_STATES = frozenset(
         "MINE_EXCHANGE_SHOP",
         "MINE_ITEM_PURCHASE",
         "MINE_PURCHASE_REWARD",
+        # 竞技币那一趟。
+        "ARENA",
+        # 挂机奖励那一趟。**首页也归这里**：只有这条支线会离开领地页，回不来的话
+        # 绕道永远结束不了。不领挂机奖励时它就是一颗「走回领地页」的自愈按钮，
+        # 与合作模式引擎在首页上做的事一样。
+        "HOME",
+        "IDLE_REWARD",
     }
 )
 
@@ -163,10 +237,18 @@ class DailyTaskEngine:
         settings,
         min_confidence: float = 0.88,
         compass_progress=None,
+        clock=time.monotonic,
     ) -> None:
         self._controller = controller
         self._settings = settings
         self._min_confidence = min_confidence
+        self._clock = clock
+        #: 竞技币／挂机奖励上一次领的时刻。**只记在内存里，重启就忘。**
+        #:
+        #: 代价是重启之后会多领一次，而那一次最多是白点两下（没攒够就什么都没有）。
+        #: 为它多一个状态文件不划算——那类文件还得管跨天、管损坏兜底，而这里赔得起。
+        self._arena_last_at: float | None = None
+        self._idle_last_at: float | None = None
         #: 当日已兑换的黄金罗盘个数（鸭子类型，同 `daily_progress.DailyProgress`：
         #: 只要求 `completed` 与 `record_completed()`）。为 None 时视作一个都没买，
         #: 于是配额永远不满——**所以装配层必须接上它**，否则每天会买满配额之后
@@ -191,6 +273,33 @@ class DailyTaskEngine:
         #: 每一轮都白跑一趟没有意义，等下一轮（钻石可能涨了）再说。
         self._shop_visited = False
         self._shop_actions = 0
+        #: 这一轮还要不要去矿区。`自动采矿` 关着就是不去，与另外两样互不隶属。
+        self._mine_pending = self._settings.mine.auto_mine
+        # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
+        # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
+        # 这一轮不做竞技场）。
+        claims = self._claims
+        self._arena_pending = claims.arena_coin and self._claim_due(self._arena_last_at)
+        self._idle_pending = claims.idle_reward and self._claim_due(self._idle_last_at)
+        self._arena_collected = False
+        self._arena_actions = 0
+        self._idle_claimed = False
+        self._idle_actions = 0
+        #: 眼下这个「恭喜获得」是谁点出来的。空 = 矿区那条（买罗盘／一键收矿）。
+        #: 三条支线共用同一个页面状态，而**点空白处的落点各不相同**：底下压着的
+        #: 页面不一样，同一个坐标在别的页面上可能正好压着一颗按钮。
+        self._reward_origin = ""
+
+    @property
+    def _claims(self):
+        """竞技币与挂机奖励那一节。老配置里整节可以缺，缺了就是两样都不领。"""
+        return getattr(self._settings, "claims", None) or _NO_CLAIMS
+
+    def _claim_due(self, last_at: float | None) -> bool:
+        """离上一次领够久了没有。没领过（刚开机）就是该领——**空不等于刚领过**。"""
+        if last_at is None:
+            return True
+        return self._clock() - last_at >= self._claims.interval_minutes * 60
 
     @property
     def finished(self) -> bool:
@@ -228,6 +337,12 @@ class DailyTaskEngine:
 
         if state == "MAIN_CITY":
             return self._decide_main_city(state, confidence, badge)
+        if state == "ARENA":
+            return self._decide_arena(state, confidence)
+        if state == "HOME":
+            return self._decide_home(state, confidence)
+        if state == "IDLE_REWARD":
+            return self._decide_idle_reward(state, confidence)
         if state == "MINE_HIRE_DIALOG":
             return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
         if state == "MINE_EXCHANGE_SHOP":
@@ -237,28 +352,149 @@ class DailyTaskEngine:
         if state == "MINE_PURCHASE_REWARD":
             # 弹框自己写着「点击空白处关闭」。**不等它自己消失**：它停留约 2.5~3
             # 秒，与未知页面的宽限同一量级，靠运气躲超时的东西迟早会输。
-            return self._make_intent(ACTION_CLOSE_PURCHASE_REWARD, state, confidence)
+            #
+            # 落点按「这一趟是谁点出来的」选，见 `_reward_origin`。
+            return self._make_intent(self._reward_close_action(), state, confidence)
         return self._decide_mine_home(state, confidence, mine)
+
+    def _reward_close_action(self) -> str:
+        if self._reward_origin == "竞技场":
+            return ACTION_CLOSE_ARENA_REWARD
+        if self._reward_origin == "挂机奖励":
+            return ACTION_CLOSE_IDLE_REWARD
+        return ACTION_CLOSE_PURCHASE_REWARD
+
+    # -------------------------------------------------------------- 领地页
 
     def _decide_main_city(
         self, state: str, confidence: float, badge: MineBadge
     ) -> ActionIntent | None:
+        """一轮的顺序：竞技场 → 矿鼠之家 → 挂机奖励。
+
+        **挂机奖励排最后**，因为只有它要离开领地页（黄金猪在首页）；排在中间的话
+        回来还得再走一次来回。竞技场排最前是因为它和矿在同一页上，顺手先点。
+
+        每一段的写法都是「还挂着就归它管」——`_*_pending` 没落下时，哪怕这一帧
+        不产生动作（比如气泡还没画出来要多等两帧）也不许往下滑到下一段，否则
+        程序会在同一轮里同时开两条支线。
+        """
         if self._finished:
             # 走完那一轮之后落在主城，而气泡可能还没消（收矿动画、缓存）。
             # 没这道闸就会当场再进去一轮，无限循环。
             return None
-        if not self._settings.mine.auto_mine:
-            # 配置说了不采矿。这是**配置**决定的，与看不看得见气泡无关，一帧就够。
-            self._finished = True
-            return None
 
+        if self._arena_pending:
+            intent = self._decide_arena_entry(state, confidence)
+            if intent is not None or self._arena_pending:
+                return intent
+        if self._mine_pending:
+            intent = self._decide_mine_entry(state, confidence, badge)
+            if intent is not None or self._mine_pending:
+                return intent
+        if self._idle_pending:
+            intent = self._decide_idle_entry(state, confidence)
+            if intent is not None or self._idle_pending:
+                return intent
+
+        self._finished = True
+        return None
+
+    def _decide_arena_entry(self, state: str, confidence: float) -> ActionIntent | None:
+        if self._arena_actions >= MAX_ARENA_ACTIONS:
+            logger.warning(
+                "竞技场入口点了 %s 次仍没进去，这一轮放弃领竞技币——多半是那个"
+                "坐标点不中（它点的是那座斗兽场，不是上面那块文字牌）",
+                self._arena_actions,
+            )
+            self._give_up_arena()
+            return None
+        return self._make_intent(ACTION_ENTER_ARENA, state, confidence)
+
+    def _decide_idle_entry(self, state: str, confidence: float) -> ActionIntent | None:
+        if self._idle_actions >= MAX_IDLE_ACTIONS:
+            logger.warning(
+                "挂机奖励那一趟点了 %s 下还没走完，这一轮放弃", self._idle_actions
+            )
+            self._give_up_idle()
+            return None
+        # 领地页底栏第 4 格，这时它写着「返回」，点了去首页。
+        return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
+
+    def _give_up_arena(self) -> None:
+        """这一轮不再碰竞技场。**时刻照记**——不记的话下一轮立刻重来一遍，
+        而失败的原因（坐标点不中）下一轮同样存在，等于每轮都白烧一份预算。"""
+        self._arena_pending = False
+        self._arena_last_at = self._clock()
+
+    def _give_up_idle(self) -> None:
+        self._idle_pending = False
+        self._idle_last_at = self._clock()
+
+    # -------------------------------------------------------------- 竞技场
+
+    def _decide_arena(self, state: str, confidence: float) -> ActionIntent | None:
+        """竞技场页：领一下就走。
+
+        **点过之后不回头看画面。** 这一小时还没攒出币时点下去什么都不会发生，
+        而画面上那个数字每分钟都在变——拿它当「领没领过」的判据只会来回点。
+        与「雇完就走、不回头看按钮」同一条。
+        """
+        if not self._arena_pending:
+            # 这一轮不领（关着，或间隔没到），却站在这一页上——多半是人手动点进
+            # 来的，或者刚领完还没走。**不能顺手点一下**：那一下是有后果的动作，
+            # 而这一轮的判定早就定死了。
+            return self._leave(state, confidence, "这一轮不领竞技币")
+        if self._arena_actions >= MAX_ARENA_ACTIONS:
+            return self._leave(state, confidence, "竞技场点击次数到上限")
+        if not self._arena_collected:
+            return self._make_intent(ACTION_CLAIM_ARENA_COIN, state, confidence)
+        return self._leave(state, confidence, "竞技币已领，离开竞技场")
+
+    # ------------------------------------------------------------ 挂机奖励
+
+    def _decide_home(self, state: str, confidence: float) -> ActionIntent | None:
+        """首页。要领挂机奖励就点黄金猪，否则原路走回领地页。
+
+        **「走回去」这一支不能省。** 误落到首页是常态（点空了、动画中途），而
+        合作模式的循环从领地页起步；停在首页的话绕道永远结束不了。
+        """
+        if self._finished:
+            return None
+        if self._idle_pending:
+            if self._idle_actions >= MAX_IDLE_ACTIONS:
+                logger.warning(
+                    "挂机奖励那一趟点了 %s 下还没走完，这一轮放弃", self._idle_actions
+                )
+                self._give_up_idle()
+            else:
+                return self._make_intent(ACTION_ENTER_IDLE_REWARD, state, confidence)
+        # 底栏第 4 格，这时它写着「领地」。
+        return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
+
+    def _decide_idle_reward(self, state: str, confidence: float) -> ActionIntent | None:
+        """「挂机奖励」弹框：领一下，然后关掉。
+
+        **不看那颗按钮是金是灰。** 没攒出东西时它是灰的，点下去什么都不会发生；
+        多认一样东西就多一处会坏，而这里认错的收益是零。
+        """
+        if not self._idle_pending or self._idle_actions >= MAX_IDLE_ACTIONS:
+            return self._make_intent(ACTION_CLOSE_IDLE_REWARD, state, confidence)
+        if not self._idle_claimed:
+            return self._make_intent(ACTION_CLAIM_IDLE_REWARD, state, confidence)
+        return self._make_intent(ACTION_CLOSE_IDLE_REWARD, state, confidence)
+
+    # ------------------------------------------------------------ 矿鼠之家
+
+    def _decide_mine_entry(
+        self, state: str, confidence: float, badge: MineBadge
+    ) -> ActionIntent | None:
         if not should_visit_mine(badge=badge, auto_mine=True):
             # **别拿一帧下结论。** 刚落到主城的那一帧页面还在过渡，气泡常常还没画
             # 出来；就此收工的话整轮日常白跳过，而下一次要等满一个检查间隔。
             self._missing_badge_frames += 1
             if self._missing_badge_frames < MISSING_BADGE_FRAMES:
                 return None
-            self._finished = True
+            self._mine_pending = False
             # 说出来，而且要说对是哪一种。这两种情况要采取的行动完全相反：
             # 一个要补气泡模板，另一个要改点击坐标。
             if self._enter_attempts:
@@ -284,7 +520,7 @@ class DailyTaskEngine:
                 "所以矿里多半确实有东西，是那个坐标点不中",
                 self._enter_attempts,
             )
-            self._finished = True
+            self._mine_pending = False
             return None
         return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
@@ -465,17 +701,14 @@ class DailyTaskEngine:
             )
             # **只吃预算，不做任何副作用。** 那一下根本没发出去，把它记成
             # 「买到了」「雇上了」比一直重试还糟。
-            if intent.action in _SHOP_ACTIONS:
-                self._shop_actions += 1
-            else:
-                self._actions_taken += 1
+            self._charge_budget(intent)
             return
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
             return
-        if intent.action in _SHOP_ACTIONS:
-            # 商店那几下走**自己的**预算：塞进 `_actions_taken` 的话，买满 4 个
-            # 就把收矿雇佣的额度吃光了。
-            self._shop_actions += 1
+
+        self._charge_budget(intent)
+        budget = self._budget_key(intent)
+        if budget == "shop":
             if intent.action == ACTION_BUY_GOLD_COMPASS and self._compass_progress:
                 self._compass_progress.record_completed()
                 logger.info(
@@ -486,10 +719,89 @@ class DailyTaskEngine:
             elif intent.action == ACTION_CLOSE_MINE_SHOP:
                 self._shop_visited = True
             return
-        self._actions_taken += 1
+        if budget == "arena":
+            self._settle_arena(intent)
+            return
+        if budget == "idle":
+            self._settle_idle(intent)
+            return
         if intent.action == ACTION_ENTER_MINE:
             self._enter_attempts += 1
         if intent.action == ACTION_CONFIRM_HIRE:
             self._hired = True
         elif intent.action == ACTION_BACK_ARROW:
+            # 矿区那一趟走完了。**这不等于整轮做完**——后面可能还有挂机奖励，
+            # 而这一轮做不做在 `reset_round` 那一刻就定下来了。
+            self._mine_pending = False
+            self._finish_if_nothing_left()
+
+    def _finish_if_nothing_left(self) -> None:
+        """三样都不挂着了就当场收工。
+
+        `_decide_main_city` 走到底也会置位，这里**再置一次**是为了不多等一帧：
+        绕道结束得越早，回去打副本就越早。而「一帧」在这里不是小事——那一帧要
+        等页面认成 MAIN_CITY，万一返回箭头落到了别的页面，就要多绕一圈自愈。
+        """
+        if not (self._arena_pending or self._mine_pending or self._idle_pending):
             self._finished = True
+
+    def _settle_arena(self, intent: ActionIntent) -> None:
+        if intent.action == ACTION_CLAIM_ARENA_COIN:
+            # 点了就算领过，不回头看画面。见 `_decide_arena`。
+            self._arena_collected = True
+            self._reward_origin = "竞技场"
+        elif intent.action == ACTION_CLOSE_ARENA_REWARD:
+            self._reward_origin = ""
+        elif intent.action == ACTION_BACK_ARROW:
+            self._arena_pending = False
+            self._arena_last_at = self._clock()
+            logger.info("竞技币这一趟做完了，下一次要等 %s 分钟后",
+                        self._claims.interval_minutes)
+            self._finish_if_nothing_left()
+
+    def _settle_idle(self, intent: ActionIntent) -> None:
+        if intent.action == ACTION_CLAIM_IDLE_REWARD:
+            self._idle_claimed = True
+            self._reward_origin = "挂机奖励"
+        elif intent.action == ACTION_CLOSE_IDLE_REWARD:
+            # **同一个落点管两件事**，靠这一帧站在哪一页分辨：站在挂机奖励弹框上
+            # 就是把它关掉（这一趟到此为止），站在「恭喜获得」上只是关掉那个框。
+            if intent.state == "IDLE_REWARD":
+                self._idle_pending = False
+                self._idle_last_at = self._clock()
+                logger.info(
+                    "挂机奖励这一趟做完了，下一次要等 %s 分钟后",
+                    self._claims.interval_minutes,
+                )
+            else:
+                self._reward_origin = ""
+        elif intent.action == ACTION_NAV_TERRITORY and intent.state == "HOME":
+            # 从首页走回领地页，这一趟到此为止。**从领地页点它是相反方向**
+            # （去首页领奖），那一下当然不能算做完，所以这里要看 `intent.state`。
+            self._finish_if_nothing_left()
+
+    def _budget_key(self, intent: ActionIntent) -> str:
+        """这一下算在哪份预算上。
+
+        **左下返回箭头与「领地按钮」都是共用的**，光看动作名分不出来：前者在矿区
+        与竞技场各有一颗，后者在领地页与首页各写着一个字。所以共用的那几个按
+        **这一帧站在哪一页**归类——页面才是权威。
+        """
+        if intent.action in _SHOP_ACTIONS:
+            return "shop"
+        if intent.action in _ARENA_ACTIONS or intent.state == "ARENA":
+            return "arena"
+        if intent.action in _IDLE_ACTIONS or intent.state in ("HOME", "IDLE_REWARD"):
+            return "idle"
+        return "mine"
+
+    def _charge_budget(self, intent: ActionIntent) -> None:
+        key = self._budget_key(intent)
+        if key == "shop":
+            self._shop_actions += 1
+        elif key == "arena":
+            self._arena_actions += 1
+        elif key == "idle":
+            self._idle_actions += 1
+        else:
+            self._actions_taken += 1
