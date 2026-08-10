@@ -272,12 +272,23 @@ class 接受战斗邀请要在check里说出来Tests(unittest.TestCase):
 
         self.assertIn("关", describe_battle_invite(accept=False, play_as_captain=False))
 
-    def test_开着时要提醒不按难度筛选(self):
+    def test_开着时说清按哪几层筛(self):
         from wechat_helper.app import describe_battle_invite
 
-        text = describe_battle_invite(accept=True, play_as_captain=False)
+        text = describe_battle_invite(
+            accept=True, play_as_captain=False, layers=("第12层", "彩虹1层")
+        )
 
-        self.assertIn("难度", text)
+        self.assertIn("第12层", text)
+        self.assertIn("队员", text, msg=f"要说清名单是复用队员那份：{text}")
+
+    def test_一层都不勾时要提醒会进任意层(self):
+        """空名单不是「没配」而是「不限难度」，这是个有后果的状态。"""
+        from wechat_helper.app import describe_battle_invite
+
+        text = describe_battle_invite(accept=True, play_as_captain=False, layers=())
+
+        self.assertIn("不限难度", text)
 
     def test_当队长开着时说明它不生效(self):
         """队长优先。不说的话表现是「开关开着却从来不接邀请」，看不出为什么。"""

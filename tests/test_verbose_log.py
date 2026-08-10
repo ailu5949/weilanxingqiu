@@ -220,6 +220,52 @@ class 哪几条算明细Tests(_开关):
 
         self.assertTrue(any("挑战按钮" in line for line in captured.output))
 
+    def test_体力不够那句不算明细(self):
+        """**它解释的是整个程序为什么几十分钟一动不动**，不是「这一帧在等」。
+
+        压掉之后的实机表现（2026-08-09 19:52~20:14）：日志一片空白，只剩邀请那条
+        支路每分钟喊一句「多半是队伍已满或邀请过期」——而那句话本身也是错的。
+        真正的原因一个字都没有。
+        """
+        from wechat_helper.policy.stamina_policy import StaminaVerdict
+        from wechat_helper.runtime import RuntimeController
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        class _体力不够:
+            def verdict(self):
+                return StaminaVerdict(
+                    points=8, can_match=False, can_claim_double=False,
+                    missing=12, wait_seconds=4320,
+                )
+
+        set_verbose(False)
+        controller = RuntimeController()
+        controller.start()
+        engine = TeamWorkflowEngine(
+            controller=controller, min_confidence=0.6, stamina=_体力不够()
+        )
+
+        with self.assertLogs(_日志根, level="INFO") as captured:
+            engine._stamina_blocks_match()  # noqa: SLF001
+
+        self.assertTrue(
+            any("体力" in line for line in captured.output), msg=f"{captured.output}"
+        )
+
+    def test_等队长那类还是明细(self):
+        """分界线是「解释的是不是整个程序为什么不动」。等队长开局是这一页的
+        正常节奏，一局能等出几十条——那才是要压掉的。"""
+        from wechat_helper.runtime import RuntimeController
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        set_verbose(False)
+        controller = RuntimeController()
+        controller.start()
+        engine = TeamWorkflowEngine(controller=controller, min_confidence=0.6)
+
+        with self.assertNoLogs(_日志根, level="INFO"):
+            engine._log_wait_once("已加入队伍，等队长点挑战——这一页不点任何东西")  # noqa: SLF001
+
     def test_打开开关之后明细全都回来(self):
         from wechat_helper.policy.battle_policy import MergeDecision
 

@@ -59,6 +59,14 @@ from wechat_helper.team_workflow import ACTION_MERGE
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.stamina_detector import STAMINA_STATES
+from wechat_helper.upgrade_detector import CARD_REGION_NAMES
+from wechat_helper.anomaly_archive import (
+    AnomalyArchive,
+    HERO as ANOMALY_HERO,
+    SKILL_CARD as ANOMALY_SKILL_CARD,
+    STAR as ANOMALY_STAR,
+    TOP_BAR_NUMBER as ANOMALY_TOP_BAR_NUMBER,
+)
 from wechat_helper.team_workflow import TeamWorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -199,7 +207,14 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
         daily_progress=daily_progress,
         # 「有人邀请我打副本」那条支路。引擎恒接上，走不走由下面两个开关决定——
         # 条件性装配会长出「两种装配方式」，而那正是最容易漂移的东西。
-        invite_engine=InviteEngine(daily_progress=daily_progress, stamina=stamina),
+        invite_engine=InviteEngine(
+            daily_progress=daily_progress,
+            stamina=stamina,
+            # **复用队员那份难度层名单**（使用者拍板）：接邀请就是以队员身份开打，
+            # 另配一份的话两份不一致时没有任何提示。漏接这一项的表现是「筛选配了
+            # 没反应」——照样接任意层，而日志与校验都安静。
+            wanted_layers=config.roles["队员"].difficulty_layers,
+        ),
         accept_battle_invite=config.accept_battle_invite,
         # 队长优先：「当队长」开着时完全不看邀请，由使用者拍板。
         play_as_captain=config.play_as_captain,
@@ -250,6 +265,7 @@ class AutomationRunner:
         point_source=None,
         unknown_capture_dir=None,
         invite_capture_dir=None,
+        anomaly_archive=None,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
         recruit_states: frozenset[str] = RECRUIT_STATES,
@@ -340,6 +356,18 @@ class AutomationRunner:
         #: 这一次弹框已经存过了没有。弹框会停留好几帧，按帧存就是几十张一样的图。
         self._captured_this_invite = False
         self._max_unknown_captures = max_unknown_captures
+        #: 识别异常的现场留档（`anomaly_archive.AnomalyArchive`）。`None` = 不留。
+        #:
+        #: 它存在的理由是一次查不下去的排查：日志说得出「认不出」，说不出「当时
+        #: 看见的是什么」，而后者才是唯一能分辨病因的东西（2026-08-10 14:32 的
+        #: 「风如刀刃」——模板库里有、留一法也认得出，剩下的可能全都要看那一帧）。
+        self._archive = anomaly_archive
+        #: 上一帧是不是已经在战斗外。**边沿触发**用，别每帧重置名额。
+        #:
+        #: 「一局」的边界取「回到大厅／主城那一下」，不取「进入 BATTLE 那一下」
+        #: ——一局之内 `BATTLE ↔ 强化选卡 ↔ 宝箱` 来回走，按后者算会一局重置十几
+        #: 次，节流形同虚设（开局体力记账刚栽在同一个坑里，见 `stamina_spent`）。
+        self._archive_outside_battle = False
 
     @classmethod
     def build(cls, controller: RuntimeController, *, regions=None, runtime_config=None):
@@ -411,6 +439,7 @@ class AutomationRunner:
         )
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
+        from wechat_helper.invite_layer_reader import InviteLayerReader
         from wechat_helper.board_detector import BoardDetector
         from wechat_helper.hero_detector import HeroDetector
         from wechat_helper.resource_detector import ResourceDetector
@@ -546,7 +575,9 @@ class AutomationRunner:
             ),
             stamina_detector=StaminaDetector.build(),
             stamina=stamina,
-            invite_detector=InviteDetector(),
+            # 接邀请前先读每一条的层数，只接勾了的层。**读不出的那一条跳过**
+            # （使用者拍板）——筛选的本意就是「只进勾了的层」。
+            invite_detector=InviteDetector(layer_reader=InviteLayerReader.build()),
             member_waiting_detector=MemberWaitingDetector(),
             result_detector=ResultDetector(),
             invite_dialog_detector=InviteDialogDetector(
@@ -561,6 +592,10 @@ class AutomationRunner:
             badge_detector=MainCityBadgeDetector(),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
             invite_capture_dir=Path(config.cache_dir) / "战斗邀请素材",
+            # 识别异常的现场留档。**不进用户配置**——与上面两处一样由装配层给
+            # 目录：它每局最多四张、另有滚动上限，没有代价，而多一个开关就多一处
+            # 能关错，且关掉之后下次出问题照样只剩「认不出」三个字。
+            anomaly_archive=AnomalyArchive(root=Path(config.cache_dir) / "待处理"),
             executor=ActionExecutor.build(
                 controller,
                 point_source(tuple(config.client_size)),
@@ -658,6 +693,7 @@ class AutomationRunner:
             return TickReport(state=state, confidence=detection.confidence, note=note)
 
         self._log_state_change(state, detection.confidence)
+        self._start_archive_round(state)
 
 
         if state in OUT_OF_BATTLE_STATES:
@@ -684,6 +720,18 @@ class AutomationRunner:
         if state in UPGRADE_STATES and self._card_detector is not None:
             cards = self._card_detector.detect(frame)
             logger.debug("强化卡片：%s", [(c.skill_name, c.hero_name) for c in cards])
+            if self._archive is not None and len(cards) < len(CARD_REGION_NAMES):
+                # 认得出的那几张一并记进说明——查的时候要靠它们定位是哪一格，
+                # 而这个信息只存在于产生异常的这一刻。
+                known = "、".join(f"{c.skill_name}_{c.hero_name}" for c in cards) or "无"
+                missing = "、".join(
+                    CARD_REGION_NAMES[index]
+                    for index in range(len(CARD_REGION_NAMES))
+                    if index not in {c.card_index for c in cards}
+                )
+                self._archive.note(
+                    ANOMALY_SKILL_CARD, frame, f"{state}｜认不出：{missing}｜认得出：{known}"
+                )
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
@@ -712,6 +760,10 @@ class AutomationRunner:
             if points is not None:
                 self._stamina.observe(points)
                 logger.debug("体力：%s", points)
+            elif self._archive is not None:
+                # 这四页实测 13/13 都读得出，读不出属罕见——而读不出时程序会退回
+                # 「当作够用」，行为上看不出任何异样，没有现场帧就永远查不了。
+                self._archive.note(ANOMALY_TOP_BAR_NUMBER, frame, f"体力读不出（{state}）")
 
         member_waiting = None
         if state == MEMBER_WAITING_STATE and self._member_waiting_detector is not None:
@@ -1087,13 +1139,16 @@ class AutomationRunner:
         occupied = getattr(board, "occupied_count", None)
         unlocked = getattr(board, "unlocked_count", None)
         slots = self._board_slots(frame, board, mirrored=self._board_is_mirrored())
+        raw_unlocked = unlocked
         decision, unlocked = self._merge_decision_from_slots(
             slots, heroes_on_board=occupied, unlocked_slots=unlocked
         )
-        self._log_merge_decision(slots, decision, occupied, unlocked)
+        self._log_merge_decision(slots, decision, occupied, unlocked, raw_unlocked)
         return decision.pair
 
-    def _log_merge_decision(self, slots, decision, occupied, unlocked) -> None:
+    def _log_merge_decision(
+        self, slots, decision, occupied, unlocked, raw_unlocked=None
+    ) -> None:
         """把「场上什么局面、为什么合／为什么不合」写进日志。
 
         实机上使用者看到两个 3 星暴风被合掉（明明设了最高星级 3），日志里只有
@@ -1118,8 +1173,15 @@ class AutomationRunner:
             f"{hero}{star}星" if star is not None else f"{hero}?星"
             for hero, star in (s for s in slots if s is not None)
         ) or "空"
+        # **本帧读数与纠正后的下界不一致时要说出来。** 不说的话日志印一个数、
+        # 决策按另一个数走，人对着日志复现不出结论——2026-08-10 15:35:33 那次
+        # 「7/10 却按坐满合了暴风」正是卡在这一句上，查了很久才发现有两个数。
+        misread = (
+            "" if raw_unlocked is None or raw_unlocked == unlocked
+            else f"（本帧读成 {raw_unlocked}，格子不会重新锁上，按下界 {unlocked} 算）"
+        )
         message = (
-            f"合成决策｜场上 {occupied}/{unlocked} 格：{board_text}"
+            f"合成决策｜场上 {occupied}/{unlocked} 格{misread}：{board_text}"
             f"｜{'【僵局】' if decision.forced else ''}{decision.reason}"
         )
         if decision.rejected:
@@ -1193,7 +1255,48 @@ class AutomationRunner:
                 slots.append((joint.hero, joint.star))
             else:
                 slots.append(remembered.get(index))
+        self._archive_board_anomalies(frame, board, slots)
         return slots
+
+    def _archive_board_anomalies(self, frame, board, slots) -> None:
+        """棋盘上认不出的格子留一帧现场。
+
+        **星级那一类以「记忆也没救回来」为准**：记忆命中时程序照常合成，不算
+        异常；不加这个条件的话它每局必留一张，全是噪声（星级未知率约 12.5%，
+        被攻击动画压下去是这个游戏的常态）。即便如此，这一类仍然是最常出现的
+        ——翻这些图时要按这个预期看。
+        """
+        if self._archive is None:
+            return
+        states = getattr(board, "slots", ())
+
+        occupied_but_unknown = [
+            index
+            for index, slot in enumerate(slots)
+            if slot is None
+            and index < len(states)
+            and states[index] is SlotState.OCCUPIED
+        ]
+        if occupied_but_unknown:
+            self._archive.note(
+                ANOMALY_HERO,
+                frame,
+                "占用却认不出身份的格："
+                + "、".join(str(index) for index in occupied_but_unknown),
+            )
+
+        star_unknown = [
+            (index, slot[0])
+            for index, slot in enumerate(slots)
+            if slot is not None and slot[1] is None
+        ]
+        if star_unknown:
+            self._archive.note(
+                ANOMALY_STAR,
+                frame,
+                "认出英雄但星级读不出的格："
+                + "、".join(f"{index}（{hero}）" for index, hero in star_unknown),
+            )
 
     def _on_action_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
         """动作真的执行了之后，本层需要跟着更新的东西。
@@ -1257,13 +1360,25 @@ class AutomationRunner:
         曾经各自直接调 `decide_merge`，只在其中一条上加保护，另一条就会悄悄
         绕过去，而两边的测试都是绿的。
         """
-        if board_full is None and unlocked_slots is not None and heroes_on_board is not None:
-            # 用**本帧原始读数**推导，不能用下面抬高后的值：下界抬高已解锁数
-            # 对僵局判定是保守的（少破例），对「棋盘未满不合成」却是有害的
-            # （占用永远够不着历史最高，规则退化成「永不合成」）。同一个数字
-            # 喂给两个方向相反的消费者，就必须分开算。
-            board_full = heroes_on_board >= unlocked_slots
         unlocked = self._unlock_floor.observe(unlocked_slots)
+        if board_full is None and unlocked is not None and heroes_on_board is not None:
+            # **与僵局判定用同一个数**（纠正后的下界），不能各用各的。
+            #
+            # 这里原先用的是本帧原始读数，理由是「下界抬高已解锁数会让占用永远
+            # 够不着历史最高，规则退化成永不合成」（2026-07-29 10:54 的回归）。
+            # 那条理由要求我们相信一个**比历史最大值还小**的读数——而
+            # `BoardUnlockFloor` 的全部前提正是「格子只会解锁、绝不会重新锁上，
+            # 读少了就是读错了」。同一个读数，僵局那边判定为错、这边却当成真，
+            # 两个方向相反的结论出自同一帧，这本身就不自洽。
+            #
+            # 实机 2026-08-10 15:35:33 的代价：那一帧把已解锁低报成 7（下界是
+            # 10），于是「坐满」成立、`merge_only_when_full` 被解除，设了这条
+            # 规则的暴风被合掉；而日志印的是纠正后的 `7/10`——看着明明没坐满。
+            # 低报正是当前识别层已知的失败形态（空台座被下面那一格的英雄挡住）。
+            #
+            # 方向也对得上项目一贯的取舍：合成**不可逆**，而判成「没坐满」最多
+            # 是这个英雄暂时不合，真锁死了还有僵局通道破例（它用的就是这个数）。
+            board_full = heroes_on_board >= unlocked
         decision = decide_merge(
             slots,
             self._merge_rules,
@@ -1345,6 +1460,19 @@ class AutomationRunner:
         detail(
             "产生动作意图：%s（页面 %s，置信度 %.3f）", intent.action, state, intent.confidence
         )
+
+    def _start_archive_round(self, state: str) -> None:
+        """回到大厅／主城那一下 = 上一局结束，留档名额重新开始。
+
+        **边沿触发**：那几页会停留几十帧，每帧重置的话「每局每类一张」就退化成
+        「每帧一张」，而顶栏数字读不出恰恰只发生在那几页上。
+        """
+        if self._archive is None:
+            return
+        outside = state in OUT_OF_BATTLE_STATES
+        if outside and not self._archive_outside_battle:
+            self._archive.new_round()
+        self._archive_outside_battle = outside
 
     def _log_state_change(self, state: str, confidence: float) -> None:
         """页面状态发生变化时记一条明细；同一状态持续时不刷屏。

@@ -19,9 +19,13 @@
 行距是量出来的定值（0.156），一屏最多 3 条。存在的行 0.937~1.000，不存在的行
 0.000——这个差距大到不需要任何技巧。
 
-**不去读每条的层数**：本期不按难度筛选，接第一条。层数是浅底深字，而仓库现有的
-数字字模取自战斗页的白/红数字，掩码会把它整个滤掉；难度弹框那 25 层的字模又是
-深底浅字，深浅相反也不能复用。留作下一期。
+**每条的层数由 `invite_layer_reader` 读**，读出来跟着 `accept_points` 一起交出去，
+两者**长度严格对齐**：下游拿下标去索引坐标，错一位就是接了另一条——而那一条恰恰
+是被筛掉的。所以读不出的那一条填 `None`，不是跳过。
+
+层数曾经整个不读（"本期不按难度筛选、接第一条"），因为它是游戏里的**第三套数字**
+（浅底棕字）：战斗页那套白/红字模的掩码会把它整个滤掉，难度弹框那 25 层的字模又
+是深底浅字且做的是整块层名。现在单独做了一套，见 `invite_layer_reader`。
 """
 from __future__ import annotations
 
@@ -91,9 +95,16 @@ class InviteDetector:
         shot_root: Path | None = None,
         widget_min_score: float = _WIDGET_MIN_SCORE,
         accept_min_score: float = _ACCEPT_MIN_SCORE,
+        layer_reader=None,
     ) -> None:
         self._widget_min_score = widget_min_score
         self._accept_min_score = accept_min_score
+        #: 读每一条的层数（`invite_layer_reader.InviteLayerReader`）。
+        #:
+        #: **`None` = 不读，于是 `layers` 是空的、筛选筛不出任何东西**。这不是
+        #: 「筛选关掉了」而是「这一路没接上」——两者对结果的影响相同，但装配层
+        #: 漏接时必须看得出来，所以空元组与「全是 None」刻意分得开。
+        self._layer_reader = layer_reader
         self._matcher = TemplateMatcher()
         root = shot_root or DEFAULT_SHOT_ROOT
         self._matcher.register("邀请挂件", _crop(root, _WIDGET_SOURCE, WIDGET_REGION))
@@ -109,8 +120,10 @@ class InviteDetector:
             return InviteSnapshot()
 
         if state == DIALOG_STATE:
+            points = self._accept_points(frame)
             return InviteSnapshot(
-                accept_points=self._accept_points(frame),
+                accept_points=points,
+                layers=self._layers(frame, len(points)),
                 close_point=_centre(CLOSE_REGION, frame),
             )
 
@@ -124,6 +137,17 @@ class InviteDetector:
         return InviteSnapshot(
             widget_present=True, widget_point=_centre(WIDGET_CLICK_REGION, frame)
         )
+
+    def _layers(self, frame: Image.Image, rows: int) -> tuple[str | None, ...]:
+        """读每一条的层名，**长度与「接受」按钮数严格对齐**。
+
+        对齐这件事不能交给下游去猜：`pick_invite_row` 拿下标去索引
+        `accept_points`，错一位就是**接了另一条**——而那一条恰恰是被筛掉的。
+        所以这里按行号逐条读，读不出的那一条填 `None` 而不是跳过。
+        """
+        if self._layer_reader is None or rows == 0:
+            return ()
+        return tuple(self._layer_reader.read_row(frame, row) for row in range(rows))
 
     def _accept_points(self, frame: Image.Image) -> tuple[tuple[int, int], ...]:
         points: list[tuple[int, int]] = []

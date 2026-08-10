@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from wechat_helper.config import MERGE_PRIORITY_KEY, MERGE_PRIORITY_LEGACY_KEY
 from wechat_helper.config_io import UserDocument
 from wechat_helper.difficulty_catalog import (
     LayerStatus,
@@ -64,7 +65,11 @@ _RECRUIT_SWITCHES = (
 _NAMED_FRIEND = "指定好友"
 _DIFFICULTY = "难度层数"
 _MIN_ON_BOARD = "场上英雄数下限"
-_DEADLOCK_ORDER = "僵局合成顺序"
+#: 合成优先级那一项的键名。**旧名 `僵局合成顺序` 仍然读得进来**（见
+#: `config.MERGE_PRIORITY_KEY`）；界面这边只认新名去读、保存时也只写新名，
+#: 于是使用者随手保存一次就完成了迁移，不必手工改文件。
+_MERGE_PRIORITY = MERGE_PRIORITY_KEY
+_MERGE_PRIORITY_LEGACY = MERGE_PRIORITY_LEGACY_KEY
 _MOUNT_PLAN = "坐骑技能波次"
 
 _ROLE_CAPTAIN = "队长"
@@ -294,10 +299,10 @@ class CoopPage(QWidget):
             )
 
         if accept_invite:
-            # **必须说出来**：本期不按难度筛选，接的是列表第一条。这是个有后果的
-            # 决定（这一轮可能进到没勾的层），静默跳过正是本项目一直在防的失效模式。
-            # 运行日志与 --check 各说一次，这里是界面上唯一说得出的地方。
-            hint += "　⚠ 接受邀请本期不按难度筛选、接第一条，可能进到你没勾的层。"
+            # **必须说出来**：接邀请按**队员那一页**勾的难度层筛。这条接线不说的话
+            # 「我在队员页勾的层，怎么连接邀请也管着」永远要靠猜；而队员一层都不勾
+            # 时它等于不限难度，那是个有后果的状态（会被拉进任意层）。
+            hint += "　接受邀请按「队员」页勾的难度层筛；那一页一层都不勾 = 不限难度。"
 
         self._role_hint.setText(hint)
         self._role_hint.setProperty(
@@ -849,7 +854,7 @@ class RoleSection(QWidget):
         return box
 
     def _build_deadlock_order(self) -> QHBoxLayout:
-        """僵局合成顺序：左「已排序」、右「未列入」。
+        """合成优先级：左「已排序」、右「未列入」。
 
         做成双栏而不是要求全排列，是为了保住现有语义——`config.py` 允许部分列表，
         表外英雄自动排最后。强制全排列会在游戏出新英雄时启动即失败。
@@ -858,7 +863,7 @@ class RoleSection(QWidget):
         row.setSpacing(10)
 
         left = QVBoxLayout()
-        left_title = QLabel("僵局合成顺序（拖动排序，越靠上越先合）")
+        left_title = QLabel("合成优先级（拖动排序，越靠上越先合；僵局与常规局面都按它）")
         left_title.setProperty("role", "group")
         left.addWidget(left_title)
         self._order_list = QListWidget()
@@ -966,11 +971,10 @@ class RoleSection(QWidget):
         )
 
     def _reload_order(self) -> None:
-        order = [
-            name
-            for name in self._rules().get(_DEADLOCK_ORDER, [])
-            if isinstance(name, str)
-        ]
+        rules = self._rules()
+        # 旧名兜底：这一项刚改过名，使用者手上的方案文件里多半还是旧名。
+        raw = rules.get(_MERGE_PRIORITY, rules.get(_MERGE_PRIORITY_LEGACY, []))
+        order = [name for name in raw if isinstance(name, str)]
         known = list(self._hero_table.hero_names())
         self._order_list.clear()
         self._unlisted_list.clear()
@@ -1059,9 +1063,13 @@ class RoleSection(QWidget):
     def _on_order_changed(self) -> None:
         if self._loading:
             return
-        self._rules()[_DEADLOCK_ORDER] = [
+        rules = self._rules()
+        rules[_MERGE_PRIORITY] = [
             self._order_list.item(i).text() for i in range(self._order_list.count())
         ]
+        # **旧名要删掉**，不然两个键并存，而校验层会警告「旧名那份不生效」——
+        # 那条警告本身没错，但它是我们自己留下的，没道理让使用者去清。
+        rules.pop(_MERGE_PRIORITY_LEGACY, None)
         self.changed.emit()
 
     def _move_out(self) -> None:

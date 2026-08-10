@@ -105,10 +105,10 @@ class 认得出挂件就点它Tests(unittest.TestCase):
 
 
 class 弹框里接第一条Tests(unittest.TestCase):
-    """本期**不按难度筛选**。
+    """**一层都不勾 = 不限难度，接第一条**（这一组的快照都没配 `wanted_layers`）。
 
-    使用者要的「取勾了的层里最高的那条」需要读出每条的层数，而素材不够：弹框里
-    的层数是浅底深字，仓库现有的数字字模取自战斗页的白/红数字，掩码会整个滤掉它。
+    与队员路线「勾了 `[]` 就是我要不限」同一条。按难度筛的那几条在
+    `按难度挑一条Tests` 里。
     """
 
     def test_接列表里第一条(self):
@@ -186,6 +186,67 @@ class 打满局数就不接Tests(unittest.TestCase):
         )
 
         self.assertIs(action, InviteAction.CLOSE)
+
+
+class 按难度挑一条Tests(unittest.TestCase):
+    """`pick_invite_row` 是纯函数，`next_invite_action` 与状态机都调它。
+
+    **两处必须调同一个**：各算各的话，「判定接得了」与「点哪一条」会在筛选真
+    生效的那天悄悄错位，而错位的结果正是「接了一条被筛掉的」。
+    """
+
+    @staticmethod
+    def _弹框(层名):
+        from wechat_helper.policy.invite_policy import InviteSnapshot
+
+        return InviteSnapshot(
+            accept_points=tuple((420, 265 + i * 163) for i in range(len(层名))),
+            layers=tuple(层名),
+            close_point=(520, 145),
+        )
+
+    def test_挑第一条合的(self):
+        from wechat_helper.policy.invite_policy import pick_invite_row
+
+        row = pick_invite_row(
+            snapshot=self._弹框(("第7层", "第12层", "第12层")), wanted=("第12层",)
+        )
+
+        self.assertEqual(row, 1, msg="合的有两条时挑最靠上那条")
+
+    def test_一条都不合返回空(self):
+        from wechat_helper.policy.invite_policy import pick_invite_row
+
+        self.assertIsNone(
+            pick_invite_row(snapshot=self._弹框(("第7层",)), wanted=("第12层",))
+        )
+
+    def test_读不出的那一条跳过(self):
+        from wechat_helper.policy.invite_policy import pick_invite_row
+
+        row = pick_invite_row(snapshot=self._弹框((None, "第12层")), wanted=("第12层",))
+
+        self.assertEqual(row, 1)
+
+    def test_没配层就接第一条(self):
+        from wechat_helper.policy.invite_policy import pick_invite_row
+
+        self.assertEqual(
+            pick_invite_row(snapshot=self._弹框(("第7层", "第12层")), wanted=()), 0
+        )
+
+    def test_层名比按钮多时只看前几条(self):
+        """**以「接受」按钮数为准**：多出来的层名指不到任何一条，拿它去当下标
+        就会点到弹框外面。对不齐本身是装配层的错，但这里不能因此点错地方。"""
+        from wechat_helper.policy.invite_policy import InviteSnapshot, pick_invite_row
+
+        snapshot = InviteSnapshot(
+            accept_points=((420, 265),),
+            layers=("第7层", "第12层"),
+            close_point=(520, 145),
+        )
+
+        self.assertIsNone(pick_invite_row(snapshot=snapshot, wanted=("第12层",)))
 
 
 if __name__ == "__main__":

@@ -204,11 +204,14 @@ class RoleSwitchesSitWhereTheConfigPutsThemTests(unittest.TestCase):
 
         self.assertEqual(self._page.role_hint_role(), "error")
 
-    def test_开着邀请时要说明不按难度筛选(self):
-        """这是个有后果的决定：会被拉进没勾的层。静默是本项目一直在防的失效模式。"""
+    def test_开着邀请时要说明按队员那份难度层筛(self):
+        """这条接线不说的话，「我在队员页勾的层，怎么连接邀请也管着」永远要靠猜；
+        而队员一层都不勾时它等于不限难度，那是个有后果的状态。"""
         self._page.set_accept_invite(True)
 
-        self.assertIn("难度", self._page.role_hint_text())
+        text = self._page.role_hint_text()
+        self.assertIn("难度", text)
+        self.assertIn("队员", text)
 
     def test_role_switch_is_not_inside_the_role_tab(self):
         """它不是队长小节的字段，就不能画在队长页签里。"""

@@ -37,8 +37,17 @@ def _弹框(条数: int = 2) -> InviteSnapshot:
     )
 
 
-def _engine(clock=None) -> InviteEngine:
-    return InviteEngine(clock=clock or _Clock())
+def _弹框带层名(层名: tuple) -> InviteSnapshot:
+    """每一条都带上读出来的层名。`None` 表示那一条读不出来。"""
+    return InviteSnapshot(
+        accept_points=tuple((420, 265 + i * 163) for i in range(len(层名))),
+        layers=tuple(层名),
+        close_point=(520, 145),
+    )
+
+
+def _engine(clock=None, wanted=()) -> InviteEngine:
+    return InviteEngine(clock=clock or _Clock(), wanted_layers=wanted)
 
 
 def _执行(engine: InviteEngine, intent) -> None:
@@ -162,21 +171,205 @@ class 打满局数就不接Tests(unittest.TestCase):
 
 
 class 接了之后要说一句Tests(unittest.TestCase):
-    """本期不按难度筛选，接第一条——**可能被拉进没勾的层**。
+    """**接的是哪一层必须说出来。**
 
-    这是个有后果的决定，必须说出来。静默跳过是本项目一直在防的失效模式。
+    这是个有后果的决定（这一局就打那层），而「筛选到底生没生效」光看动作分不出来
+    ——静默跳过一个有后果的决定，正是本项目一直在防的失效模式。
     """
 
-    def test_接受时日志里说明没做难度筛选(self):
+    def test_不限难度时说清是不限(self):
         engine = _engine()
 
         with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
             engine.step("BATTLE_INVITE_DIALOG", 0.95, snapshot=_弹框())
 
         self.assertTrue(
-            any("难度" in line for line in caught.output),
-            msg=f"日志里要说清本期不按难度筛选：{caught.output}",
+            any("不限难度" in line for line in caught.output),
+            msg=f"一层都没勾时要说清「不限难度」：{caught.output}",
         )
+
+    def test_按难度接时说清接的哪一层(self):
+        engine = _engine(wanted=("第12层",))
+        snapshot = _弹框带层名(("彩虹3层", "第12层"))
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            engine.step("BATTLE_INVITE_DIALOG", 0.95, snapshot=snapshot)
+
+        self.assertTrue(
+            any("第12层" in line for line in caught.output),
+            msg=f"要说清接的是哪一层：{caught.output}",
+        )
+
+
+class 被外部条件挡住时说什么Tests(unittest.TestCase):
+    """实机 2026-08-09 19:52~20:14 连喊了七次：
+
+        INFO 19:52:07 这一轮邀请点了 0 下仍没进队，先放下，60 秒后再看——多半是队伍已满或邀请过期
+        INFO 19:56:21 （同上）
+        …
+
+    **「0 下」就说明这句话是错的**——一下都没点过，何来「队伍已满」。真实原因是
+    体力不够（或今日局数满），而那句固定文案把排查引向了完全无关的方向。
+
+    两件事要分开：
+    - **说法**：一下都没点过时，不许套「点了没反应」那套话；
+    - **频率**：体力要等几十分钟、局数要等到明天，60 秒重试一次只是把同一句话
+      再喊一遍。这类条件说一次就够，等它自己变。
+    """
+
+    class _体力不够:
+        def verdict(self):
+            from wechat_helper.policy.stamina_policy import StaminaVerdict
+
+            return StaminaVerdict(
+                points=8, can_match=False, can_claim_double=False,
+                missing=12, wait_seconds=4320,
+            )
+
+    class _体力够:
+        def verdict(self):
+            from wechat_helper.policy.stamina_policy import StaminaVerdict
+
+            return StaminaVerdict(
+                points=60, can_match=True, can_claim_double=True,
+                missing=0, wait_seconds=0,
+            )
+
+    def _挂件(self):
+        return InviteSnapshot(widget_present=True, widget_point=(520, 700))
+
+    def test_体力不够时说的是体力(self):
+        engine = InviteEngine(clock=_Clock(), stamina=self._体力不够())
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+
+        joined = "\n".join(caught.output)
+        self.assertIn("体力", joined)
+        self.assertNotIn("队伍已满", joined, msg=f"一下都没点过，不能这么说：{joined}")
+
+    def test_同一个原因只说一次(self):
+        """体力要等几十分钟，每分钟喊一遍等于把日志冲掉。"""
+        engine = InviteEngine(clock=_Clock(), stamina=self._体力不够())
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            for _ in range(20):
+                engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+
+        self.assertEqual(len(caught.output), 1, msg=f"说了 {len(caught.output)} 次")
+
+    def test_条件解除再被挡住时重新说(self):
+        """不重新说的话，第二次断供就成了一片空白。"""
+        stamina = self._体力不够()
+        engine = InviteEngine(clock=_Clock(), stamina=stamina)
+        engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+
+        engine._stamina = self._体力够()  # noqa: SLF001 - 体力恢复了
+        engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+        engine._stamina = stamina  # noqa: SLF001 - 又打空了
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+
+        self.assertTrue(any("体力" in line for line in caught.output))
+
+    def test_挡住时不进入六十秒重试(self):
+        """那个计时器是给「点了没反应」用的：列表几秒刷新一轮，值得再试。
+        体力等的是几十分钟，重试只是空转。"""
+        engine = InviteEngine(clock=_Clock(), stamina=self._体力不够())
+
+        engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+
+        self.assertIsNone(engine._gave_up_at)  # noqa: SLF001
+
+    def test_真的点满了才说点了几下(self):
+        """这条路没坏，别在修上面那条时把它一起改掉。"""
+        engine = _engine()
+        for _ in range(MAX_INVITE_ATTEMPTS):
+            intent = engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+            _执行(engine, intent)
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            engine.step("COOP_IDLE", 0.95, snapshot=self._挂件())
+
+        self.assertTrue(
+            any(f"点了 {MAX_INVITE_ATTEMPTS} 下" in line for line in caught.output),
+            msg=f"{caught.output}",
+        )
+
+    def test_关弹框时不重复说两遍(self):
+        """`关掉战斗邀请弹框：…` 已经带着理由了，紧接着再来一句猜出来的更糟。"""
+        engine = InviteEngine(clock=_Clock(), stamina=self._体力不够())
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            engine.step("BATTLE_INVITE_DIALOG", 0.95, snapshot=_弹框())
+
+        self.assertEqual(len(caught.output), 1, msg=f"{caught.output}")
+        self.assertIn("体力", caught.output[0])
+
+
+class 按难度筛选Tests(unittest.TestCase):
+    """**复用队员那份难度层名单**（使用者拍板）：接邀请就是以队员身份开打。"""
+
+    def test_只接勾了的那一层(self):
+        engine = _engine(wanted=("第12层",))
+        snapshot = _弹框带层名(("彩虹3层", "第12层"))
+
+        intent = engine.step("BATTLE_INVITE_DIALOG", 0.95, snapshot=snapshot)
+
+        self.assertEqual(intent.action, ACTION_ACCEPT_INVITE)
+        # **点的必须是第 2 条**。判定与落点各算各的话，会在筛选真生效的那天
+        # 悄悄错位——而错位的结果正是「接了一条被筛掉的」。
+        self.assertEqual(intent.point, snapshot.accept_points[1])
+
+    def test_一条都不合就关掉弹框(self):
+        engine = _engine(wanted=("第12层",))
+
+        intent = engine.step(
+            "BATTLE_INVITE_DIALOG", 0.95, snapshot=_弹框带层名(("彩虹3层", "第7层"))
+        )
+
+        self.assertEqual(intent.action, ACTION_CLOSE_BATTLE_INVITE)
+
+    def test_层数读不出就跳过那一条(self):
+        """筛选的本意就是「只进勾了的层」，读不出还接等于筛选形同虚设。"""
+        engine = _engine(wanted=("第12层",))
+        snapshot = _弹框带层名((None, "第12层"))
+
+        intent = engine.step("BATTLE_INVITE_DIALOG", 0.95, snapshot=snapshot)
+
+        self.assertEqual(intent.point, snapshot.accept_points[1])
+
+    def test_全都读不出就关掉(self):
+        engine = _engine(wanted=("第12层",))
+
+        intent = engine.step(
+            "BATTLE_INVITE_DIALOG", 0.95, snapshot=_弹框带层名((None, None))
+        )
+
+        self.assertEqual(intent.action, ACTION_CLOSE_BATTLE_INVITE)
+
+    def test_一层都不勾就照旧接第一条(self):
+        """与队员路线「勾了 `[]` 就是我要不限」同一条。"""
+        engine = _engine(wanted=())
+        snapshot = _弹框带层名(("彩虹3层", "第7层"))
+
+        intent = engine.step("BATTLE_INVITE_DIALOG", 0.95, snapshot=snapshot)
+
+        self.assertEqual(intent.point, snapshot.accept_points[0])
+
+    def test_筛掉了要与没人邀请分开说(self):
+        """两件事要采取的行动完全相反：一个是放宽勾选，一个是等下一波。"""
+        engine = _engine(wanted=("第12层",))
+
+        with self.assertLogs("wechat_helper.invite_workflow", level="INFO") as caught:
+            engine.step(
+                "BATTLE_INVITE_DIALOG", 0.95, snapshot=_弹框带层名(("彩虹3层", "第7层"))
+            )
+
+        joined = "\n".join(caught.output)
+        self.assertIn("不在勾选的层里", joined)
+        self.assertIn("彩虹3层", joined, msg=f"要说出看见了哪几层：{joined}")
 
 
 if __name__ == "__main__":

@@ -275,9 +275,19 @@ class DifficultyLayerTests(unittest.TestCase):
     """
 
     def test_the_member_role_carries_the_layers(self):
+        """这一项挂在**队员**名下，队长没有——断言的是归属，不是里面有几层。
+
+        原先写的是 `assertTrue(config.roles["队员"].difficulty_layers)`，即要求
+        使用者此刻至少勾了一层。可**一层都不勾 = 不限难度**是明确支持的合法配置
+        （见 CLAUDE.md：键必填、值可为 `[]`，「没写」和「写了空」不能长得一样），
+        使用者 2026-08-10 把层全取消之后这条就红了——而那既不是回归也不是配置
+        错误。「层数真的能读进来」由下面 `test_layers_keep_the_configured_order`
+        用测试自带的输入去证明，那才是不受使用者选择影响的写法。
+        """
         config = load_runtime_config()
 
-        self.assertTrue(config.roles["队员"].difficulty_layers)
+        self.assertIsInstance(config.roles["队员"].difficulty_layers, tuple)
+        self.assertEqual(config.roles["队长"].difficulty_layers, ())
 
     def test_layers_keep_the_configured_order(self):
         preset = _valid_preset("队员")

@@ -368,8 +368,13 @@ class ShippedPresetsTests(unittest.TestCase):
         for role, settings in config.roles.items():
             with self.subTest(role=role):
                 self.assertGreater(len(settings.skill_priorities), 0)
+        # 「难度层数」只属于队员，这是**结构**不是使用者的选择，所以照旧断言。
         self.assertEqual(config.roles["队长"].difficulty_layers, ())
-        self.assertGreater(len(config.roles["队员"].difficulty_layers), 0)
+        # 队员那份**只断言类型，不断言非空**：一层都不勾 = 不限难度，是明确
+        # 支持的合法配置（见 CLAUDE.md）。原先写的是 `assertGreater(len(...), 0)`，
+        # 使用者 2026-08-10 把层全取消之后它就红了——而那既不是回归也不是配置
+        # 错误，正是「测试挂在使用者的选择上」那一类噪声。
+        self.assertIsInstance(config.roles["队员"].difficulty_layers, tuple)
 
 
 if __name__ == "__main__":

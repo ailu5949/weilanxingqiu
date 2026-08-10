@@ -258,8 +258,9 @@ class RuntimeConfig:
     #: 这是**第三条进副本的路**——前两条是主动的（自己开队 / 去招募频道抢队），
     #: 这一条是被动的，所以三者只要开着一个，合作模式就不算「什么都不做」。
     #:
-    #: **本期不按难度筛选、接第一条**，因此开着它可能被拉进没勾的层。这一点在
-    #: 运行日志、`--check` 与配置界面三处都要说出来。
+    #: **按难度筛，用的是队员那份难度层名单**（接邀请就是以队员身份开打，另配
+    #: 一份的话两份不一致时没有任何提示）。队员那边一层都不勾时等于不限难度，
+    #: 那时会被拉进任意层——这一点在运行日志、`--check` 与配置界面三处都要说出来。
     accept_battle_invite: bool
     #: 逐角色的设置：`{"队长": RoleSettings, "队员": RoleSettings}`。
     #:
@@ -673,6 +674,38 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
     )
 
 
+#: 合成优先级那一项现在的名字，以及它的旧名。
+#:
+#: 它原先叫「僵局合成顺序」，因为当时只在棋盘僵局里生效。2026-08-09 起常规局面
+#: 也按它挑英雄（使用者拍板），旧名就成了误导——**一个叫「僵局…」的配置项其实
+#: 管着每一局的每一次合成**，正是这个项目一直在防的那种名字。
+#:
+#: 旧名仍然读得进来：使用者手上已有若干份方案文件，改名不该让程序升级后起不来
+#: （与「坐骑技能波次可以整节缺」同一条）。界面保存时会写成新名。
+MERGE_PRIORITY_KEY = "合成优先级"
+MERGE_PRIORITY_LEGACY_KEY = "僵局合成顺序"
+
+
+def _read_merge_priority(value: dict) -> tuple[str, object]:
+    """取出合成优先级，返回 `(用的是哪个键名, 值)`。
+
+    **两个都写时以新名为准并告警**：静默取一个的话，改了旧名却不生效这件事
+    没有任何提示，而人会以为自己改的那份在跑。
+    """
+    if MERGE_PRIORITY_KEY in value:
+        if MERGE_PRIORITY_LEGACY_KEY in value:
+            logging.getLogger(__name__).warning(
+                "「英雄合成规则」里「%s」与旧名「%s」同时存在，按新名那份跑——"
+                "旧名那份不生效，建议删掉它",
+                MERGE_PRIORITY_KEY,
+                MERGE_PRIORITY_LEGACY_KEY,
+            )
+        return MERGE_PRIORITY_KEY, value[MERGE_PRIORITY_KEY]
+    if MERGE_PRIORITY_LEGACY_KEY in value:
+        return MERGE_PRIORITY_LEGACY_KEY, value[MERGE_PRIORITY_LEGACY_KEY]
+    return MERGE_PRIORITY_KEY, []
+
+
 def _parse_merge_rules(value: object) -> MergeRules:
     """解析配置里的「英雄合成规则」一节。
 
@@ -688,14 +721,14 @@ def _parse_merge_rules(value: object) -> MergeRules:
             f"「英雄合成规则 → 场上英雄数下限」必须是 0~{BOARD_SLOT_COUNT} 的整数（0 表示不限制）"
         )
 
-    order = value.get("僵局合成顺序", [])
+    key, order = _read_merge_priority(value)
     if not isinstance(order, list) or not all(
         isinstance(item, str) and item.strip() for item in order
     ):
-        raise ConfigError("「英雄合成规则 → 僵局合成顺序」必须是英雄名字符串数组")
+        raise ConfigError(f"「英雄合成规则 → {key}」必须是英雄名字符串数组")
     if len(set(order)) != len(order):
         raise ConfigError(
-            "「英雄合成规则 → 僵局合成顺序」存在重复的英雄名——重复项永远轮不到，多半是漏删了"
+            f"「英雄合成规则 → {key}」存在重复的英雄名——重复项永远轮不到，多半是漏删了"
         )
 
     heroes = value.get("英雄", {})

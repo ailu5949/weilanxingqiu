@@ -55,8 +55,12 @@ class MergePairTests(unittest.TestCase):
 
         self.assertIsNone(self._pair(slots))
 
-    def test_prefers_the_lowest_star_pair_when_several_are_available(self):
-        """先合低星：低星合成便宜且能滚雪球，高星留着等更多同伴。"""
+    def test_prefers_the_lowest_star_pair_when_no_priority_is_configured(self):
+        """没配优先级时先合低星：低星合成便宜且能滚雪球，高星留着等更多同伴。
+
+        **配了优先级就以优先级为准**，见 `合成优先级Tests`——使用者拍板
+        （2026-08-09）：「非僵局要看优先级」。
+        """
         slots = [("暴风", 3), ("暴风", 3), ("雪姬", 1), ("雪姬", 1)]
 
         self.assertEqual(self._pair(slots), (2, 3))
@@ -341,6 +345,119 @@ class MergeOnlyWhenBoardIsFullTests(unittest.TestCase):
         slots = [("暴风", 1), ("暴风", 1), ("暴风", 1)]
 
         self.assertIsNone(find_merge_pair(slots, self._rules(暴风=True)))
+
+
+class 合成优先级Tests(unittest.TestCase):
+    """**常规局面也按「合成优先级」挑英雄**（使用者拍板 2026-08-09）。
+
+    起因是实机 21:05 那一局：两个 1 星美人鱼与两个 1 星剑仙同时在场，程序先合了
+    剑仙——而优先级里美人鱼排第 2、剑仙排最后。查下来那一帧确实是僵局（坐满
+    10/10 未开满 12），美人鱼又有一个星级读不出，所以当时的行为符合规则；但顺带
+    暴露了一条：**常规局面原先根本不看这个顺序**，只「先合低星」，同星级时按格位
+    先后。使用者要的是「僵局才不看，非僵局要看优先级」。
+
+    与僵局那条**共用同一套排序**（`_pick_pair`）：优先级第一、同英雄内先合低星、
+    没列进顺序的英雄排最后。两套排序规则各写一份，迟早会漂。
+    """
+
+    def test_同星级时按优先级挑英雄(self):
+        """使用者那一帧的原型：两对都是 1 星，美人鱼排在剑仙前面。"""
+        slots = [("剑仙", 1), ("剑仙", 1), ("美人鱼", 1), ("美人鱼", 1)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                merge_priority=("美人鱼", "剑仙"),
+                heroes={
+                    "美人鱼": HeroMergeRule(min_keep=0),
+                    "剑仙": HeroMergeRule(min_keep=0),
+                },
+            ),
+        )
+
+        self.assertEqual(decision.pair, (2, 3))
+        self.assertIn("美人鱼", decision.reason)
+
+    def test_优先级压过先合低星(self):
+        """**这是这次改动真正的代价，写死它。** 高星的高优先英雄会插到低星前面。"""
+        slots = [("美人鱼", 3), ("美人鱼", 3), ("雪姬", 1), ("雪姬", 1)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                merge_priority=("美人鱼", "雪姬"),
+                heroes={
+                    "美人鱼": HeroMergeRule(min_keep=0),
+                    "雪姬": HeroMergeRule(min_keep=0),
+                },
+            ),
+        )
+
+        self.assertEqual(decision.pair, (0, 1), msg="美人鱼排在前面，先把它拉高")
+
+    def test_同英雄内仍然先合低星(self):
+        slots = [("美人鱼", 2), ("美人鱼", 2), ("美人鱼", 1), ("美人鱼", 1)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                merge_priority=("美人鱼",),
+                heroes={"美人鱼": HeroMergeRule(min_keep=0)},
+            ),
+        )
+
+        self.assertEqual(decision.pair, (2, 3))
+
+    def test_没列进顺序的英雄排最后(self):
+        """否则配了顺序之后，没列出来的英雄就再也合不了了。"""
+        slots = [("安妮", 1), ("安妮", 1), ("美人鱼", 3), ("美人鱼", 3)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                merge_priority=("美人鱼",),
+                heroes={
+                    "美人鱼": HeroMergeRule(min_keep=0),
+                    "安妮": HeroMergeRule(min_keep=0),
+                },
+            ),
+        )
+
+        self.assertEqual(decision.pair, (2, 3))
+
+    def test_没配优先级时退回先合低星(self):
+        """出厂方案都配了顺序，但直接构造 `MergeRules` 的调用方未必——
+        那时不该变成「按格位先后」这种没人预期的行为。"""
+        slots = [("美人鱼", 3), ("美人鱼", 3), ("雪姬", 1), ("雪姬", 1)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                heroes={
+                    "美人鱼": HeroMergeRule(min_keep=0),
+                    "雪姬": HeroMergeRule(min_keep=0),
+                }
+            ),
+        )
+
+        self.assertEqual(decision.pair, (2, 3))
+
+    def test_优先级不能绕过逐英雄的限制(self):
+        """它只管**在合法候选里**挑谁，不是又一条破例通道。"""
+        slots = [("美人鱼", 3), ("美人鱼", 3), ("雪姬", 1), ("雪姬", 1)]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(
+                merge_priority=("美人鱼", "雪姬"),
+                heroes={
+                    "美人鱼": HeroMergeRule(max_star=3, min_keep=0),
+                    "雪姬": HeroMergeRule(min_keep=0),
+                },
+            ),
+        )
+
+        self.assertEqual(decision.pair, (2, 3), msg="美人鱼被最高星级挡下，轮到雪姬")
 
 
 class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
@@ -678,6 +795,47 @@ class MergeDecisionExplanationTests(unittest.TestCase):
         self.assertIn("最高星级", text)
         self.assertIn("暴风2星", text)
         self.assertIn("总星级", text)
+
+    def test_says_when_a_hero_cannot_pair_because_its_star_is_unreadable(self):
+        """**「星级读不出所以配不成对」也必须写进日志。**
+
+        实机 2026-08-09 21:05：棋盘坐满 10/10、未开满 12（僵局），场面上列着
+        `美人鱼1星` 与 `美人鱼?星`，程序却破例去合了排在优先级**最末**的剑仙。
+        日志里只有「剑仙被最少保留挡下」，于是「我明明把美人鱼排在前面」这件事
+        在日志里**无解**——「?星不参与配对」这条规则只写在代码注释里，看日志的
+        人没有理由知道。
+        """
+        slots = [
+            ("美人鱼", 1), ("美人鱼", None),
+            ("剑仙", 1), ("剑仙", 1), ("剑仙", 1), ("剑仙", 2),
+        ]
+
+        decision = decide_merge(
+            slots,
+            MergeRules(heroes={"剑仙": HeroMergeRule(max_star=2, min_keep=4)}),
+            heroes_on_board=6,
+            unlocked_slots=6,
+        )
+
+        text = "；".join(decision.rejected)
+        self.assertIn("美人鱼", text)
+        self.assertIn("星级读不出", text)
+
+    def test_does_not_say_it_when_the_hero_can_pair_anyway(self):
+        """读得出的那部分本来就够配对时，这一句是纯噪声。"""
+        slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", None)]
+
+        decision = decide_merge(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=0)}))
+
+        self.assertNotIn("星级读不出", "；".join(decision.rejected))
+
+    def test_does_not_say_it_for_a_lone_hero(self):
+        """只有一个的英雄本来就配不成对，与星级读不读得出无关。"""
+        slots = [("美人鱼", None), ("雪姬", 1), ("雪姬", 1)]
+
+        decision = decide_merge(slots, MergeRules(heroes={"雪姬": HeroMergeRule(min_keep=0)}))
+
+        self.assertNotIn("美人鱼", "；".join(decision.rejected))
 
     def test_explains_the_board_is_too_thin(self):
         slots = [("雪姬", 1), ("雪姬", 1), ("雪姬", 3)]

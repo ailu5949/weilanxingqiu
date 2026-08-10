@@ -194,6 +194,43 @@ class 开局当场记账Tests(unittest.TestCase):
 
         self.assertEqual(tracker.verdict().points, 25)
 
+    def test_一局之内来回进出战斗页也只扣一次(self):
+        """**这是实机 2026-08-10 那次的病根。**
+
+        一局里的页面本来就在 `BATTLE ↔ 强化选卡 ↔ 宝箱` 之间来回走，每一次
+        **回到**战斗页 `state != self._current_state` 都成立。只防「同一页的
+        连续帧」是不够的：一局强化十几次，就按十几局扣，实测把真实的百来点
+        体力一路夹到 0，程序从此判定「体力不够」，而恢复只有每 6 分钟 1 点
+        ——人补满了体力也没用，下一局照样再夹一次。
+        """
+        tracker = _tracker(200)
+        engine, _ = _engine(stamina=tracker)
+
+        engine.step("BATTLE", confidence=0.95)
+        for _ in range(6):
+            engine.step("UPGRADE_SELECTION", confidence=0.95)
+            engine.step("BATTLE", confidence=0.95)
+            engine.step("BOSS_CHEST", confidence=0.95)
+            engine.step("BATTLE", confidence=0.95)
+
+        self.assertEqual(tracker.verdict().points, 180)
+
+    def test_下一局重新扣(self):
+        """一局只扣一次，但**下一局要重新扣**——不然这道账从第二局起就停了。
+
+        新一局的判据用「离开结算段落」那一刻的 `reset_session`，与
+        「本局已发过招募」那些幂等标记同一个信号。
+        """
+        tracker = _tracker(200)
+        engine, _ = _engine(stamina=tracker)
+
+        engine.step("BATTLE", confidence=0.95)
+        engine.step("VICTORY_RESULT", confidence=0.95)
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+        engine.step("BATTLE", confidence=0.95)
+
+        self.assertEqual(tracker.verdict().points, 160)
+
     def test_领了双倍再扣二十(self):
         from wechat_helper.team_workflow import ACTION_CLAIM_DOUBLE_REWARD
 

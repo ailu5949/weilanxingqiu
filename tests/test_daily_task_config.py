@@ -175,7 +175,13 @@ class CoopCanNowBeTurnedOffTests(unittest.TestCase):
 
         config = _load_user(user)
 
-        self.assertFalse(config.play_as_captain and config.play_as_member)
+        # 断言的是**这条用例自己改的那一项**：合作模式关掉了、日常任务照开。
+        #
+        # 原先这里写的是 `assertFalse(play_as_captain and play_as_member)`——那读的
+        # 是使用者当前把两个角色开关拨成了什么，与本用例要证明的事毫无关系。
+        # 两个同时打开是合法配置（用户设置的「说明」里写着它们不互斥），使用者
+        # 2026-08-10 真把它们都打开之后这条就红了，而那既不是回归也不是配置错误。
+        self.assertFalse(config.coop_enabled)
         self.assertTrue(config.daily_tasks.enabled)
 
     def test_两个都关掉才报错(self):

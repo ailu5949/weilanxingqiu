@@ -860,12 +860,27 @@ class UnlockFloorWiringTests(unittest.TestCase):
 
 
 class BoardFullWiringTests(unittest.TestCase):
-    """「棋盘未满不合成」必须用**本帧**的空格数，不能用被下界抬高的已解锁数。
+    """「棋盘未满不合成」用**纠正后的下界**判断，与僵局判定同一个数。
 
-    实机回归现场（2026-07-29 10:54）：棋盘反复读到 10/12、11/12，占用够不着
-    被抬高的 12，设了「棋盘未满不合成」的安妮一次都合不了；而已解锁已达 12，
-    僵局逃生通道按设计关闭，于是永久卡住——日志里就是那两行
-    「安妮1星被挡（棋盘未满不合成）；暴风3星被挡（最高星级=3）」无限重复。
+    **这条在 2026-08-10 翻转过一次，翻转的理由要留着。**
+
+    原先用的是本帧原始读数，来自实机回归（2026-07-29 10:54）：棋盘反复读到
+    10/12、11/12，占用够不着被抬高的 12，设了这条规则的安妮一次都合不了；
+    而已解锁已达 12 时僵局逃生通道按设计关闭，于是永久卡住。
+
+    翻回来的理由有两条：
+
+    1. **不自洽。** 那条做法要求相信一个比历史最大值还小的读数，而
+       `BoardUnlockFloor` 的全部前提正是「格子只会解锁、绝不会重新锁上，读少了
+       就是读错了」。同一帧同一个数，僵局那边判定为错、这边当成真。
+    2. **代价不对称。** 实机 2026-08-10 15:35:33：一帧把已解锁低报成 7（下界
+       10），「坐满」于是成立，暴风被合掉——**合成不可逆**。反过来判成「没坐满」
+       只是这个英雄暂时不合，真锁死了还有僵局通道破例。而低报正是当前识别层
+       已知的失败形态（空台座被下面那一格的英雄顶上来挡住）。
+
+    **残留风险写在这里**：下界一旦真的达到 12（格子全开），僵局通道按设计关闭，
+    此时若占用被低报，这个英雄就会一直不合——那正是 10:54 的形态。真再遇上，
+    该修的是占用读数或僵局通道的 `< 12` 那条，而不是回到「相信更小的读数」。
     """
 
     def _runner(self):
@@ -908,17 +923,28 @@ class BoardFullWiringTests(unittest.TestCase):
             [_star(1), _star(1)] + [_star(4)] * (count - 2)
         )
 
-    def test_a_board_full_this_frame_merges_even_after_the_floor_saw_more(self):
+    def test_低于下界的读数不再解除这条规则(self):
+        """见过 12 格之后又读成 11——那是读错了，不是格子锁回去了。"""
         runner = self._runner()
         self._stub(runner, 11)
-        # 先见过 12 格，把下界顶上去——正是实机上发生的事。
+        # 先见过 12 格，把下界顶上去。
         runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=12))  # noqa: SLF001
 
         pair = runner._find_merge_pair(_frame(), _board(occupied=11, unlocked=11))  # noqa: SLF001
 
-        self.assertEqual(
-            pair, (0, 1), msg="本帧 11 个英雄坐满 11 格，没有空位，就该合"
+        self.assertIsNone(
+            pair, msg="下界说有 12 格、只坐了 11 个，就是还空着一格"
         )
+
+    def test_占用真的追上下界就合(self):
+        """这条规则本身没被改坏：坐满了照样合。"""
+        runner = self._runner()
+        self._stub(runner, 12)
+        runner._find_merge_pair(_frame(), _board(occupied=9, unlocked=12))  # noqa: SLF001
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=12, unlocked=12))  # noqa: SLF001
+
+        self.assertEqual(pair, (0, 1), msg="12 个英雄坐满 12 格，没有空位，就该合")
 
     def test_room_left_still_holds_the_hero_back(self):
         runner = self._runner()
@@ -927,6 +953,99 @@ class BoardFullWiringTests(unittest.TestCase):
         pair = runner._find_merge_pair(_frame(), _board(occupied=10, unlocked=12))  # noqa: SLF001
 
         self.assertIsNone(pair, msg="还空着两格，这条规则本身没被削弱")
+
+
+class 一帧低报不得解除棋盘未满不合成Tests(unittest.TestCase):
+    """实机 2026-08-10 15:35:33：`场上 7/10 格` 却把设了这条规则的暴风合掉了。
+
+    同一局 40 秒前（15:34:52，`场上 8/9 格`）日志还明明白白写着
+    「暴风2星被挡（棋盘未满不合成）」——配置是对的、也确实生效过。
+
+    **病根是「坐满」有两套算法，各用各的已解锁格数：**
+
+        僵局判定        用**跨帧纠正后**的下界（10）→ 7 >= 10 不成立 → 不是僵局
+        棋盘未满不合成  用**本帧原始读数**          → 读成 7 → 判成坐满 → 规则解除
+
+    于是日志印着 `7/10`（没坐满），决策却按「坐满」走，两者对不上——人对着
+    日志根本查不出它为什么合。而低报正是当前识别层已知的失败形态（空台座被
+    下面那一格的英雄顶上来挡住，见 CLAUDE.md）。
+
+    合成不可逆，而「不合成」有僵局通道兜底，所以两处统一到下界那一套。
+    """
+
+    def _runner(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.88),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            # 实机那份队员方案里暴风的四项，照抄。
+            merge_rules=MergeRules(
+                heroes={
+                    "暴风": HeroMergeRule(
+                        max_star=3,
+                        min_keep=2,
+                        max_total_star=12,
+                        merge_only_when_full=True,
+                    )
+                },
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
+        )
+
+    @staticmethod
+    def _stub(runner):
+        """15:35:33 那一帧认出来的六格，顺序照日志。"""
+        from wechat_helper.hero_detector import HeroIdentity
+
+        heroes = ["暴风", "剑仙", "暴风", "雪姬", "暴风", "暴风"]
+        runner._hero_detector = _StubHeroDetector(  # noqa: SLF001
+            [HeroIdentity(hero=h, score=0.9) for h in heroes]
+        )
+        runner._star_detector = _StubStarDetector(  # noqa: SLF001
+            [_star(2), None, _star(3), _star(1), _star(3), _star(2)]
+        )
+
+    def test_低报的那一帧不合暴风(self):
+        runner = self._runner()
+        self._stub(runner)
+        # 先让下界见过 10 格（实机上它就是这么来的），再喂那一帧低报成 7 的读数。
+        runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=10))  # noqa: SLF001
+
+        pair = runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=7))  # noqa: SLF001
+
+        self.assertIsNone(
+            pair, msg="下界说有 10 格、只坐了 7 个，就是还空着；这一帧读成 7 是低报"
+        )
+
+    def test_理由要说是棋盘未满不合成(self):
+        """挡下来还不够——得说对是哪一条挡的，否则下次照样查不出来。"""
+        runner = self._runner()
+        self._stub(runner)
+        board = _board(occupied=7, unlocked=7)
+        runner._find_merge_pair(_frame(), _board(occupied=7, unlocked=10))  # noqa: SLF001
+
+        decision, _unlocked = runner._merge_decision_from_slots(  # noqa: SLF001
+            runner._board_slots(_frame(), board),  # noqa: SLF001
+            heroes_on_board=7,
+            unlocked_slots=7,
+        )
+
+        self.assertIn("棋盘未满不合成", "；".join(decision.rejected))
 
 
 class ForcedMergeConfirmationWiringTests(_明细开着):

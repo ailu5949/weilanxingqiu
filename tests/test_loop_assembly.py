@@ -177,3 +177,21 @@ class 新功能真的接进生产装配了Tests(unittest.TestCase):
 
         self.assertEqual(router._accept_battle_invite, config.accept_battle_invite)  # noqa: SLF001
         self.assertEqual(router._play_as_captain, config.play_as_captain)  # noqa: SLF001
+
+    def test_层数识别器接到邀请识别器上了(self):
+        """不接的话 `layers` 恒为空——**筛选一条都筛不出、然后关掉弹框**，
+        表现是「开着接受邀请却从来不接」，而所有单测照样绿。"""
+        self.assertIsNotNone(self.runner._invite_detector._layer_reader)  # noqa: SLF001
+
+    def test_队员那份难度层送到邀请引擎手上了(self):
+        """**复用队员那份名单**是使用者拍板的。漏传的表现是「筛选配了没反应」
+        ——照样接任意层，而配置、界面、引擎单测三处都正常。"""
+        from wechat_helper.config import load_runtime_config
+
+        config = load_runtime_config()
+        engine = self.runner._engine.invite_engine  # noqa: SLF001
+
+        self.assertEqual(
+            engine._wanted_layers,  # noqa: SLF001
+            tuple(config.roles["队员"].difficulty_layers),
+        )

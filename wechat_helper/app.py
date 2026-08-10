@@ -55,23 +55,29 @@ def describe_difficulty_filter(layers: tuple[str, ...]) -> str:
     return "、".join(layers)
 
 
-def describe_battle_invite(*, accept: bool, play_as_captain: bool) -> str:
+def describe_battle_invite(
+    *, accept: bool, play_as_captain: bool, layers: tuple = ()
+) -> str:
     """`--check` 里那句「接受战斗邀请」说明。
 
-    单独成纯函数的理由与 `describe_difficulty_filter` 一样：三个分支里只有一个
+    单独成纯函数的理由与 `describe_difficulty_filter` 一样：几个分支里只有一个
     对得上当前配置，只断言命令输出的话其余分支永远跑不到、等于没测。
 
-    两件事都必须说出来：**开着它不按难度筛选**（可能进到没勾的层），以及
-    **当队长开着时它整个不生效**（队长优先）。后者不说的话，表现是「开关开着
-    却从来不接邀请」，而日志上看不出任何原因。
+    三件事都必须说出来：**按不按难度筛**（筛的话筛哪几层）、**一层都不勾等于
+    不限难度**（那时会被拉进任意层），以及 **当队长开着时它整个不生效**（队长
+    优先）。最后一条不说的话，表现是「开关开着却从来不接邀请」，而日志上看不出
+    任何原因。
     """
     if not accept:
         return "关（别人邀请也不接）"
     if play_as_captain:
         return "开，但**本次不生效**——「当队长」也开着，队长优先，完全不看邀请"
-    return (
-        "开：任意非战斗页面上浮出邀请就接，作为队员开打。"
-        "⚠ 本期不按难度筛选、接列表第一条，可能进到没勾的层"
+    head = "开：任意非战斗页面上浮出邀请就接，作为队员开打。"
+    if not layers:
+        return head + "⚠ 队员一层都没勾 = 不限难度，会被拉进任意层"
+    return head + (
+        f"只接 {'、'.join(layers)}（复用队员那份名单）；"
+        "层数读不出的那一条跳过"
     )
 
 
@@ -243,6 +249,14 @@ def preflight_check() -> dict:
     report["难度层数"] = {
         role: settings.difficulty_layers for role, settings in config.roles.items()
     }
+    # 接邀请那条路另有一套字模（浅底棕字，第三套），目前缺 4 与 6。**键恒存在**，
+    # 理由同上：条件性存在的键会让消费方不得不写 `.get()` 并自己猜默认值。
+    from wechat_helper.invite_layer_reader import MISSING_DIGITS, layers_without_glyphs
+
+    report["邀请缺的数字"] = MISSING_DIGITS
+    report["邀请缺字模的层"] = layers_without_glyphs(
+        config.roles["队员"].difficulty_layers
+    )
     report["难度层缺字模"] = {
         role: layers_without_templates(settings.difficulty_layers)
         for role, settings in config.roles.items()
@@ -473,8 +487,16 @@ def main(argv: list[str] | None = None) -> int:
         + describe_battle_invite(
             accept=report["accept_battle_invite"],
             play_as_captain=report.get("play_as_captain", False),
+            layers=tuple(report["难度层数"]["队员"]),
         )
     )
+    if report["邀请缺字模的层"]:
+        print(
+            f"⚠ 这几层的邀请接不了：{'、'.join(report['邀请缺字模的层'])}"
+            "　← 邀请弹框里的层数是第三套字形，还缺数字 "
+            f"{'、'.join(report['邀请缺的数字'])} 的字模。"
+            "碰到带这些数字的邀请截图就能补齐；在那之前这几层的邀请会被跳过（不会报错）"
+        )
     _mine_report = report["矿鼠之家"]
     if not _mine_report["整节启用"]:
         print("日常任务·矿鼠之家：整节关闭")
@@ -572,8 +594,7 @@ def main(argv: list[str] | None = None) -> int:
     print("英雄合成规则（自上而下优先，命中即止）：")
     order = rules.merge_priority
     print(
-        f"  ① 棋盘僵局强制合成，顺序 {' > '.join(order) if order else '未指定'}"
-        "　（坐满且格子未开满 12 时，下面各项全部让路）"
+        f"  ① 棋盘僵局强制合成　（坐满且格子未开满 12 时，下面各项全部让路）"
     )
     print(
         f"  ② 场上英雄数下限：{rules.min_heroes_on_board or '不限制'}"
@@ -587,7 +608,17 @@ def main(argv: list[str] | None = None) -> int:
             f"  总星级{rule.max_total_star or '不限'}"
             f"  棋盘未满{'不合' if rule.merge_only_when_full else '照合'}"
         )
-    print("  ④ 其余候选先合低星")
+    # **顺序要单独印一行、而且要说清它两处都生效**：它原先叫「僵局合成顺序」、
+    # 只在僵局里管用，这一行照旧写在①里的话，改动最大的那件事反而看不出来。
+    print(
+        f"  ④ 其余候选按合成优先级 {' > '.join(order) if order else '未指定 → 退回先合低星'}"
+        "，同一英雄内先合低星"
+    )
+    if order:
+        print(
+            "     ← 这个顺序**僵局与常规局面都生效**；它压过「先合低星」，"
+            "高星的高优先英雄会插到低星前面"
+        )
     print(
         f"今日局数：{report['daily_progress']}"
         "　← 打满就暂停（票券还有也不打，暂停后不再截图），跨天自动清零"

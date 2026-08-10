@@ -454,6 +454,14 @@ class TeamSessionVariables:
     difficulty_direction: str | None = None
     #: 连续「召唤了但场上英雄数没涨」的次数。
     pointless_summons: int = 0
+    #: 这一局的开局体力**已经记过账了**。
+    #:
+    #: 一局里的页面在 `BATTLE ↔ 强化选卡 ↔ 宝箱` 之间来回走，光靠「状态变了」
+    #: 拦不住重复记账——每一次**回到**战斗页都算一次状态变化。实机
+    #: 2026-08-10：一局记了十几笔，把真实的百来点体力夹到 0，此后程序判定
+    #: 「体力不够」，而恢复只有每 6 分钟 1 点；人手动补满也没用，下一局照样
+    #: 再夹一次。所以判据必须是**每局一次**，与「本局已发布招募」同类。
+    stamina_spent: bool = False
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -474,6 +482,7 @@ class TeamSessionVariables:
         self.difficulty_scrolls = 0
         self.difficulty_direction = None
         self.pointless_summons = 0
+        self.stamina_spent = False
 
 
 class TeamWorkflowEngine:
@@ -702,8 +711,14 @@ class TeamWorkflowEngine:
                 # 开局那一下的体力消耗**当场记账**，别等下一次读数。队员进战斗
                 # 后要过好几分钟才会再经过读得到体力的页面（招募频道、战斗页、
                 # 结算页都没有顶栏），中间还按旧读数判断的话，会以为还够、
-                # 又去抢一局。**只在进入这一帧记**，停在战斗页的那几百帧不能重复记。
-                if self._stamina is not None:
+                # 又去抢一局。
+                #
+                # **判据是「这一局记过没有」，不是「刚进战斗页」。** 一局里的页面
+                # 在 `BATTLE ↔ 强化选卡 ↔ 宝箱` 之间来回走，每一次回到战斗页
+                # `state != self._current_state` 都成立——光防「同一页的连续帧」
+                # 拦不住它。见 `TeamSessionVariables.stamina_spent`。
+                if self._stamina is not None and not self.session.stamina_spent:
+                    self.session.stamina_spent = True
                     self._stamina.spend_battle(claimed_double=False)
             if state == "FAILURE_RESULT":
                 # 在**进入**时打，因为失败页会停留好几帧，写在决策里会刷屏。
@@ -1169,17 +1184,28 @@ class TeamWorkflowEngine:
             for row in recruit.visible_layers
         )
 
-    def _log_wait_once(self, reason: str) -> None:
-        """记录"这一帧为什么不动作"，同一原因不重复刷屏。
+    def _log_wait_once(self, reason: str, *, important: bool = False) -> None:
+        """记录「这一帧为什么不动作」，同一原因不重复刷屏。
 
         不动作的时候比动作时更需要解释自己——否则日志里只有一片空白，看的人
-        无从判断是"在正常等待"还是"卡住了"。
+        无从判断是「在正常等待」还是「卡住了」。
+
+        **默认走明细**：「在等」是常态，一局里能等出几十条（等队长、这一帧没
+        读出内容、没有可点的「加入」……）。
+
+        **`important=True` 的走结果通道，精简模式下照样看得见。** 分界线是
+        「它解释的是不是**整个程序**为什么不动」：等队长开局是这一页的正常节奏，
+        而「体力不够，合作模式先等着」解释的是接下来几十分钟里什么都不会发生
+        ——把它压掉之后，人看到的是一片空白外加邀请那条支路每分钟喊一句
+        「多半是队伍已满」，而真正的原因一个字都没有。实机 2026-08-09 19:52~20:14
+        就是这样，那次是这个开关刚上线当天。
         """
         if reason == self._last_wait_reason:
             return
         self._last_wait_reason = reason
-        # **走明细**：「在等」是常态，一局里能等出几十条。真正要说的是「等超时了、
-        # 重新招一轮」那一条，而它另有自己的 INFO。
+        if important:
+            logger.info(reason)
+            return
         detail(reason)
 
     def _decide_failure(
@@ -1372,15 +1398,20 @@ class TeamWorkflowEngine:
         if verdict.can_match:
             self.session.double_reward_affordable = verdict.can_claim_double
             if not verdict.can_claim_double and self._claim_double_reward:
+                # 它改变了这一局的行为（开着双倍却不领），属于「结果」。
                 self._log_wait_once(
                     f"体力 {verdict.points} 点，够打这一局但不够再领双倍"
-                    f"（领双倍要额外 {STAMINA_PER_DOUBLE_REWARD} 点）：照常打，这一局跳过双倍"
+                    f"（领双倍要额外 {STAMINA_PER_DOUBLE_REWARD} 点）：照常打，这一局跳过双倍",
+                    important=True,
                 )
             return False
+        # **这一条必须看得见。** 它解释的是接下来几十分钟里整个合作模式为什么
+        # 一动不动——压掉之后日志是一片空白，人只能得出「程序卡住了」。
         self._log_wait_once(
             f"体力只剩 {verdict.points} 点，打一局要 {STAMINA_PER_BATTLE} 点，"
             f"还差 {verdict.missing} 点（约 {verdict.wait_seconds // 60} 分钟）："
-            "合作模式先等着，日常任务照常做"
+            "合作模式先等着，日常任务照常做",
+            important=True,
         )
         return True
 

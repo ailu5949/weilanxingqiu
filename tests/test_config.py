@@ -622,6 +622,10 @@ class MergeRulesConfigTests(unittest.TestCase):
         会因为一件与解析毫无关系的事整片变红。
         """
         preset = _valid_preset("队长")
+        # `drop=(...)` 先删后加：出厂方案里已经写着「合成优先级」，验旧名与
+        # 「压根没配」这两种情况时必须先把它拿掉，否则新名恒在、永远走不到那一支。
+        for key in overrides.pop("drop", ()):
+            preset["英雄合成规则"].pop(key, None)
         preset["英雄合成规则"].update(overrides)
         return _load_payload(
             _VALID_RUNTIME_PAYLOAD.copy(), presets={"队长": preset}
@@ -670,11 +674,33 @@ class MergeRulesConfigTests(unittest.TestCase):
 
         self.assertEqual(rules.for_hero("没配过的英雄"), HeroMergeRule())
 
-    def test_reads_the_floor_and_the_deadlock_order(self):
-        rules = self._rules(场上英雄数下限=6, 僵局合成顺序=["雪姬", "暴风"])
+    def test_reads_the_floor_and_the_merge_priority(self):
+        rules = self._rules(场上英雄数下限=6, 合成优先级=["雪姬", "暴风"])
 
         self.assertEqual(rules.min_heroes_on_board, 6)
         self.assertEqual(rules.merge_priority, ("雪姬", "暴风"))
+
+    def test_the_old_key_still_loads(self):
+        """它原先叫「僵局合成顺序」（那时只在僵局里生效）。使用者手上已有若干份
+        方案文件，改名不该让程序升级后直接起不来。"""
+        rules = self._rules(drop=("合成优先级",), 僵局合成顺序=["雪姬", "暴风"])
+
+        self.assertEqual(rules.merge_priority, ("雪姬", "暴风"))
+
+    def test_the_new_key_wins_and_says_so(self):
+        """**两个都写时不能静默取一个**：改了旧名却不生效这件事没有任何提示，
+        而人会以为自己改的那份在跑。"""
+        with self.assertLogs("wechat_helper.config", level="WARNING") as caught:
+            rules = self._rules(合成优先级=["暴风"], 僵局合成顺序=["雪姬"])
+
+        self.assertEqual(rules.merge_priority, ("暴风",))
+        self.assertIn("僵局合成顺序", "".join(caught.output))
+
+    def test_missing_key_means_no_priority(self):
+        """没配就是没配——那时退回「先合低星」，不是报错。"""
+        rules = self._rules(drop=("合成优先级", "僵局合成顺序"))
+
+        self.assertEqual(rules.merge_priority, ())
 
     def test_partially_written_hero_is_rejected(self):
         """列了英雄就必须写全四项。
@@ -714,13 +740,20 @@ class MergeRulesConfigTests(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     self._rules(场上英雄数下限=bad)
 
-    def test_duplicate_in_the_deadlock_order_is_rejected(self):
+    def test_duplicate_in_the_merge_priority_is_rejected(self):
         with self.assertRaises(ConfigError):
-            self._rules(僵局合成顺序=["雪姬", "雪姬"])
+            self._rules(合成优先级=["雪姬", "雪姬"])
 
-    def test_non_string_in_the_deadlock_order_is_rejected(self):
+    def test_non_string_in_the_merge_priority_is_rejected(self):
         with self.assertRaises(ConfigError):
-            self._rules(僵局合成顺序=["雪姬", 3])
+            self._rules(合成优先级=["雪姬", 3])
+
+    def test_the_error_names_the_key_the_user_actually_wrote(self):
+        """写旧名的人看到「合成优先级 必须是…」会找不到地方改。"""
+        with self.assertRaises(ConfigError) as caught:
+            self._rules(drop=("合成优先级",), 僵局合成顺序=["雪姬", 3])
+
+        self.assertIn("僵局合成顺序", str(caught.exception))
 
 
 class PostActionDelayRangeTests(unittest.TestCase):

@@ -33,6 +33,7 @@ from wechat_helper.policy.invite_policy import (
     InviteAction,
     InviteSnapshot,
     next_invite_action,
+    pick_invite_row,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,10 +70,17 @@ class InviteEngine:
     认不出东西时只是不动，不暂停。暂停的代价是整条挂机断掉，而收益只是一次邀请。
     """
 
-    def __init__(self, *, clock=None, daily_progress=None, stamina=None) -> None:
+    def __init__(
+        self, *, clock=None, daily_progress=None, stamina=None, wanted_layers=()
+    ) -> None:
         import time
 
         self._clock = clock or time.monotonic
+        #: 只接这几层的邀请。**复用队员那份难度层名单**（使用者拍板）——接邀请
+        #: 就是以队员身份开打，另配一份的话两份不一致时没有任何提示。
+        #:
+        #: 空 = 不限难度，接第一条。与队员路线「勾了 `[]` 就是我要不限」同一条。
+        self._wanted_layers = tuple(wanted_layers)
         #: 当日局数计数器（鸭子类型，只要求 `reached_limit` 与 `describe()`）。
         self._daily_progress = daily_progress
         #: 体力计数器（`policy.stamina_policy.StaminaTracker`）。`None` = 不设闸。
@@ -84,6 +92,11 @@ class InviteEngine:
         self._attempts = 0
         self._gave_up_at: float | None = None
         self._state_version = 0
+        #: 「被外部条件挡着」这件事说过没有，存的是那句理由本身。
+        #:
+        #: 存理由而不是布尔，是为了让**理由变了要重新说**：从「体力不够」变成
+        #: 「今日局数满」是两件事，共用一个已说过标记会把后一条整个吞掉。
+        self._holding_reason: str | None = None
 
     @property
     def attempts(self) -> int:
@@ -95,16 +108,31 @@ class InviteEngine:
         if self._resting():
             return None
 
+        limit_reached = self._limit_reached()
+        if not limit_reached:
+            # 挡住它的条件解除了（体力回满、跨天）。下次再被挡住时重新说一遍。
+            self._holding_reason = None
+
         action = next_invite_action(
             state=state,
             snapshot=snapshot,
             attempts=self._attempts,
-            daily_limit_reached=self._limit_reached(),
+            daily_limit_reached=limit_reached,
+            wanted_layers=self._wanted_layers,
         )
         if action is None:
             if snapshot is not None and snapshot.widget_present:
-                # 有挂件却什么都不做，只可能是次数用完了——记下来并开始歇。
-                self._give_up()
+                # 有挂件却什么都不做，只有两种可能，**说法完全不同**：
+                if limit_reached:
+                    # 一、外部条件挡着（体力不够 / 今日局数满）。这**不是**
+                    # 「点了没反应」——一下都没点过。而且它要等几十分钟甚至
+                    # 到明天，套上「60 秒后再看」那句话等于每分钟喊一次
+                    # 「多半是队伍已满」，而真实原因一个字都没有（实机
+                    # 2026-08-09 19:52~20:14 就是这样，连喊了七次）。
+                    self._hold_once()
+                else:
+                    # 二、这一轮点满了预算还停在原地。那才是「先放下歇一会儿」。
+                    self._give_up()
             return None
 
         point = self._point_for(action, snapshot)
@@ -112,14 +140,14 @@ class InviteEngine:
             return None
 
         if action is InviteAction.ACCEPT:
-            # **必须说出来**：本期不按难度筛选，接的是列表里第一条，所以可能被
-            # 拉进没勾的层。静默跳过一个有后果的决定是本项目一直在防的失效模式。
-            logger.info(
-                "接受战斗邀请（列表第一条）——本期不按难度筛选，可能进到没勾的层"
-            )
+            # **接的是哪一层要说出来。** 这是一个有后果的决定（这一局就打那层），
+            # 而「筛选到底生没生效」光看动作是分不出来的。
+            logger.info("接受战斗邀请：%s", self._accept_reason(snapshot))
         elif action is InviteAction.CLOSE:
-            logger.info("关掉战斗邀请弹框：%s", self._close_reason())
-            self._give_up()
+            filtered = self._no_wanted_layer_reason(snapshot)
+            logger.info("关掉战斗邀请弹框：%s", filtered or self._close_reason())
+            # 理由刚说完，`_give_up` 别再用它自己那句去重复一遍。
+            self._give_up(quiet=True)
 
         self._state_version += 1
         return ActionIntent(
@@ -166,15 +194,36 @@ class InviteEngine:
         self.reset_round()
         return False
 
-    def _give_up(self) -> None:
+    def _hold_once(self) -> None:
+        """外部条件挡着，说一次就够。
+
+        **不设 60 秒重试计时器**：那个计时器是给「点了没反应」用的（列表几秒
+        刷新一轮，值得再试），而体力要几十分钟、局数要到明天，重试只是把同一句
+        话再喊一遍。这里等的是条件自己变，而条件一变 `_holding_reason` 就清掉，
+        下次被挡住会重新说。
+        """
+        reason = self._close_reason()
+        if reason == self._holding_reason:
+            return
+        self._holding_reason = reason
+        logger.info("有人邀请，但这一轮不接：%s", reason)
+
+    def _give_up(self, *, quiet: bool = False) -> None:
+        """这一轮点满了预算，歇一会儿再来。
+
+        `quiet` 给「刚刚已经把理由说过一遍」的调用方用（关弹框那条支路）——
+        同一件事说两遍，第二遍还用的是一句**猜出来的**理由，比不说更糟。
+        """
         if self._gave_up_at is not None:
             return
         self._gave_up_at = self._clock()
+        if quiet:
+            return
         logger.info(
-            "这一轮邀请点了 %s 下仍没进队，先放下，%.0f 秒后再看——"
-            "多半是队伍已满或邀请过期",
+            "这一轮邀请点了 %s 下仍没进队，先放下，%.0f 秒后再看：%s",
             self._attempts,
             INVITE_RETRY_SECONDS,
+            self._close_reason(),
         )
 
     def _close_reason(self) -> str:
@@ -193,12 +242,37 @@ class InviteEngine:
             return f"点了 {self._attempts} 下仍停在这一页"
         return "列表里一条邀请都没有"
 
-    @staticmethod
-    def _point_for(action: InviteAction, snapshot: InviteSnapshot | None):
+    def _no_wanted_layer_reason(self, snapshot: InviteSnapshot | None) -> str | None:
+        """「有邀请，但没有一条是勾了的层」——这一条要单独说。
+
+        与「一条都没有」共用一句话的话，「筛选把它们全筛掉了」会被读成「没人
+        邀请我」，而这两件事要采取的行动完全相反（一个是放宽勾选，一个是等）。
+        """
+        if snapshot is None or not snapshot.accept_points or not self._wanted_layers:
+            return None
+        if pick_invite_row(snapshot=snapshot, wanted=self._wanted_layers) is not None:
+            return None
+        seen = "、".join(layer or "读不出" for layer in snapshot.layers) or "读不出"
+        return f"这一屏 {len(snapshot.accept_points)} 条都不在勾选的层里（看见 {seen}）"
+
+    def _accept_reason(self, snapshot: InviteSnapshot | None) -> str:
+        row = pick_invite_row(snapshot=snapshot, wanted=self._wanted_layers)
+        if not self._wanted_layers:
+            return "一层都没勾 = 不限难度，接列表第一条"
+        layer = snapshot.layers[row] if snapshot and row is not None else None
+        return f"第 {row + 1} 条是「{layer}」，在勾选的层里" if row is not None else "？"
+
+    def _point_for(self, action: InviteAction, snapshot: InviteSnapshot | None):
         if snapshot is None:
             return None
         if action is InviteAction.OPEN_DIALOG:
             return snapshot.widget_point
         if action is InviteAction.ACCEPT:
-            return snapshot.accept_points[0] if snapshot.accept_points else None
+            # **下标必须与 `next_invite_action` 用的是同一个**，所以两边调同一个
+            # 纯函数。各算各的话，「判定接得了」与「点哪一条」会在筛选生效的那天
+            # 悄悄错位——而错位的结果正是「接了一条被筛掉的」。
+            row = pick_invite_row(snapshot=snapshot, wanted=self._wanted_layers)
+            if row is None or row >= len(snapshot.accept_points):
+                return None
+            return snapshot.accept_points[row]
         return snapshot.close_point

@@ -16,15 +16,20 @@
 ## 三条优先级，都由使用者拍板
 
 - **队长优先**：「当队长」开着时完全不看邀请；
-- **邀请压过队员抢队**，且不看难度。代价说清楚：本期不按难度筛选，所以会被拉进
-  没勾的层。理由是邀请限时且当场就有队，而抢队可能空转很久；
+- **邀请压过队员抢队**：邀请限时且当场就有队，而抢队可能空转很久；
 - **邀请压过采矿**：邀请限时，矿的计时器 1~5 小时。
 
-## 接第一条，本期不做层数筛选
+## 按难度筛选，三条规则也都是使用者拍板的
 
-使用者原本要「取勾了的层里最高的那条」，但素材不够：弹框里的层数是**浅底深字**，
-仓库现有的数字字模取自战斗页的白/红数字，掩码会把它整个滤掉；难度弹框里那 25 层
-的字模又是**深底浅字**，深浅相反也不能直接复用。层数筛选留作下一期。
+1. **复用队员那份难度层名单**，不另配一份——接邀请就是以队员身份开打，两份不
+   一致时没有任何提示；
+2. **一层都不勾 = 不限难度，接第一条**，与队员路线「勾了 `[]` 就是我要不限」
+   同一条；
+3. **层数读不出就跳过那一条**——筛选的本意就是「只进勾了的层」，读不出还接
+   等于筛选形同虚设。宁可少接一条，也不进一个不知道是哪层的副本。
+
+挑中的是**最靠上**那条合的：列表自上而下就是游戏给的顺序，没有别的偏好可依据。
+一条都不合就关掉弹框走人，别在这一页耗着。
 """
 from __future__ import annotations
 
@@ -82,6 +87,12 @@ class InviteSnapshot:
     widget_point: tuple[int, int] | None = None
     #: 弹框里每一条的「接受」坐标，自上而下。弹框没开时为空。
     accept_points: tuple[tuple[int, int], ...] = ()
+    #: 每一条的层名（`第N层`／`彩虹N层`），与 `accept_points` **一一对应**。
+    #: 读不出来的那一条是 `None`；整个读不出（没接识别器）时为空元组。
+    #:
+    #: 空元组与「全是 None」不是一回事：前者是「这一路没接上」，后者是「接上了
+    #: 但这一屏都没读出来」。两者对筛选的含义相同（都筛不出），但对排查完全不同。
+    layers: tuple[str | None, ...] = ()
     #: 弹框右上角红叉的坐标。
     close_point: tuple[int, int] | None = None
 
@@ -97,6 +108,34 @@ def invites_apply(
     return accept_enabled and coop_enabled and not play_as_captain
 
 
+def pick_invite_row(
+    *, snapshot: InviteSnapshot | None, wanted: tuple[str, ...] = ()
+) -> int | None:
+    """这一屏里接哪一条（下标），一条都不合就返回 ``None``。
+
+    三条规则，都由使用者拍板：
+
+    1. **一层都不勾 = 不限难度，接第一条。** 与队员路线「配了 `[]` 就是我要不限」
+       同一条——那边空配置整段跳过难度筛选，这边等价于「谁来都接」；
+    2. **层数读不出就跳过那一条。** 筛选的本意就是「只进勾了的层」，读不出还接
+       等于筛选形同虚设。宁可少接一条，也不进一个不知道是哪层的副本；
+    3. 合的挑**最靠上**那条。列表自上而下就是游戏给的顺序，没有别的偏好可依据。
+
+    这里刻意**不看** `accept_points` 的长度：对不齐是装配层的错，而让策略层
+    去容忍它，只会把那个错误藏起来（调用方另有断言守着两者等长）。
+    """
+    if snapshot is None:
+        return None
+    if not snapshot.accept_points:
+        return None
+    if not wanted:
+        return 0
+    for index, layer in enumerate(snapshot.layers[: len(snapshot.accept_points)]):
+        if layer is not None and layer in wanted:
+            return index
+    return None
+
+
 def next_invite_action(
     *,
     state: str,
@@ -104,6 +143,7 @@ def next_invite_action(
     attempts: int,
     max_attempts: int = MAX_INVITE_ATTEMPTS,
     daily_limit_reached: bool = False,
+    wanted_layers: tuple[str, ...] = (),
 ) -> InviteAction | None:
     """这一帧对邀请做什么。``None`` 表示不做。
 
@@ -120,12 +160,14 @@ def next_invite_action(
         return None
 
     if state == "BATTLE_INVITE_DIALOG":
-        # 弹框已经开着。三种情况都该退出去，而不是把它晾在那儿挡住别的流程：
-        # 一条都没有、点满了还在这一页、以及打满了每天局数。
+        # 弹框已经开着。四种情况都该退出去，而不是把它晾在那儿挡住别的流程：
+        # 一条都没有、点满了还在这一页、打满了每天局数，以及**没有一条是勾了
+        # 的层**。最后这一条是难度筛选的落点：筛不出就走人，别在这一页耗着。
         if (
             not snapshot.accept_points
             or attempts >= max_attempts
             or daily_limit_reached
+            or pick_invite_row(snapshot=snapshot, wanted=wanted_layers) is None
         ):
             return InviteAction.CLOSE if snapshot.close_point else None
         return InviteAction.ACCEPT

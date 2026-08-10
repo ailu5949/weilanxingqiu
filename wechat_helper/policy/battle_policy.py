@@ -139,6 +139,11 @@ class MergeDecision:
     #: 是否走了「棋盘僵局」这条会绕过配置的通道。
     forced: bool = False
     #: 被挡下的候选及原因，逐条列出，供人工核对配置是否符合预期。
+    #:
+    #: **两类都在这里**：被配置规则挡下的，以及**因为星级读不出而配不成对的**。
+    #: 后者曾经一个字都不写，于是「明明有两个美人鱼，为什么去合剑仙」在日志里
+    #: 无解——那一帧写着 `美人鱼?星`，可「?星 = 不参与配对」这条规则只写在代码
+    #: 注释里，看日志的人没有理由知道。使用者 2026-08-09 21:05 正是因此来问的。
     rejected: tuple[str, ...] = ()
 
 
@@ -304,7 +309,9 @@ def decide_merge(
       雪姬里有一个星级没认出来就会被当成两个，白白拒掉一次合法合成；
     - ``(英雄, 星级)``——信息齐全，正常参与。
 
-    有多对可选时**先合低星**：低星合成便宜、能滚雪球，高星留着等更多同伴。
+    有多对可选时按 `merge_priority`（配置里的「合成优先级」）挑英雄，**同一英雄
+    内部先合低星**；没配优先级时退化为纯粹的先合低星（低星合成便宜、能滚雪球，
+    高星留着等更多同伴）。僵局与常规局面**共用这一套排序**。
 
     `heroes_on_board` / `unlocked_slots` 供调用方传入**权威**的棋盘数量。棋盘
     格子状态判定（locked/empty/occupied）比英雄身份识别可靠得多，认不出身份的
@@ -322,7 +329,7 @@ def decide_merge(
     3. 逐对筛选每个英雄自己的 :class:`HeroMergeRule`——`max_star`（单个能到
        几星）、`min_keep`（别被合没了）、`max_total_star`（总共占多少星）、
        `merge_only_when_full`（棋盘没坐满就先别合这个英雄）。
-    4. 剩下的候选里先合低星。
+    4. 剩下的候选按「合成优先级」挑英雄，同一英雄内部先合低星。
 
     第 3 步四条规则各管一个维度，互不替代：`max_star` 限制**单个**个体的高度，
     `max_total_star` 限制该英雄的**整体投入**（各个体星级之和，例如 3 个 3 星
@@ -333,6 +340,10 @@ def decide_merge(
 
     # 在场数量按**英雄**统计，与星级无关——星级没认出来的格子也要算进去。
     on_board: dict[str, int] = defaultdict(int)
+    #: 每个英雄有几个「英雄认得出、星级读不出」的个体。只用来解释「为什么它
+    #: 配不成对」——星级识别比英雄识别更容易被攻击动画压下去，而这一句缺席时
+    #: 日志会显得自相矛盾（场面里明明有两个，却说没有可合的）。
+    unknown_star: dict[str, int] = defaultdict(int)
     #: 每个英雄的总星级（各个体星级之和）。星级没认出来的个体只能按 0 计，
     #: 方向上偏保守地**放行**合成——总星级被低估时不会误挡。
     total_star: dict[str, int] = defaultdict(int)
@@ -343,6 +354,8 @@ def decide_merge(
         on_board[hero] += 1
         if star is not None:
             total_star[hero] += star
+        else:
+            unknown_star[hero] += 1
 
     # 所有星级已知、且未达游戏硬上限（4 星）的格子，按 (英雄, 星级) 归类。
     # 这是「理论上可以合的对」，各项配置限制在此基础上再做筛除。
@@ -392,6 +405,22 @@ def decide_merge(
             allowed[(hero, star)] = indexes
         else:
             rejected.append(f"{hero}{star}星被挡（{why}）")
+
+    # **星级读不出而配不成对的，也要说出来。** 不说的话日志自相矛盾：场面上
+    # 明明列着两个美人鱼，结论却是「没有可合的一对」，或者更糟——僵局里绕过它
+    # 去破例合了别的英雄，而使用者以为自己配的优先级没生效。
+    #
+    # 只在**真的因此配不成对**时说：这个英雄有两个以上在场、却凑不出任何一对
+    # 星级都读得出的。星级读得出的那部分本来就够配对时，这一句是纯噪声。
+    for hero, count in sorted(unknown_star.items()):
+        if on_board[hero] < 2:
+            continue
+        if any(h == hero and len(idx) >= 2 for (h, _s), idx in mergeable.items()):
+            continue
+        rejected.append(
+            f"{hero}配不成对（在场 {on_board[hero]} 个，其中 {count} 个星级读不出，"
+            "星级不明的不参与配对）"
+        )
 
     frozen_rejected = tuple(rejected)
 
@@ -460,23 +489,31 @@ def decide_merge(
             rejected=frozen_rejected,
         )
 
-    # 3. 剩下的先合低星。这里不看 merge_priority——它只服务于打破僵局；
-    #    常规局面下「先合低星」是更划算的通用策略。
-    pairs = [
-        (star, indexes[0], indexes[1], hero)
-        for (hero, star), indexes in allowed.items()
-    ]
-    if not pairs:
+    # 3. 剩下的按「合成优先级」挑，**与僵局那条共用同一套排序**（`_pick_pair`）：
+    #    优先级第一、同英雄内先合低星、没列进顺序的英雄排最后。
+    #
+    #    这里原先**不看** `merge_priority`，只「先合低星」，同星级时按格位先后。
+    #    使用者据此报过一次「两个 1 星美人鱼和两个 1 星剑仙，为什么先合剑仙」
+    #    ——那一帧碰巧是僵局，行为其实没错，但顺带暴露了这条：常规局面下那份
+    #    顺序压根不生效，而它在界面上就叫「顺序」，没人会以为它只在僵局里管用。
+    #    使用者拍板（2026-08-09）：「僵局才不看，非僵局要看优先级」。
+    #
+    #    代价写在测试里（`合成优先级Tests::test_优先级压过先合低星`）：高星的
+    #    高优先英雄会插到低星前面，「低星便宜、能滚雪球」那条让位。没配顺序时
+    #    仍然退回先合低星——`_pick_pair` 对空顺序天然就是这个行为。
+    picked = _pick_pair(allowed, rules.merge_priority)
+    if picked is None:
         return MergeDecision(
             pair=None,
             # 被挡下的明细由 `rejected` 单独承载，不在这里重复一遍。
             reason="没有可合的一对",
             rejected=frozen_rejected,
         )
-    star, first, second, hero = min(pairs)
+    hero, star, first, second = picked
+    how = "按合成优先级" if rules.merge_priority else "先合低星"
     return MergeDecision(
         pair=(first, second),
-        reason=f"合 {hero}{star}星（同星级里最低，先合低星）",
+        reason=f"合 {hero}{star}星（{how}，同英雄内先合低星）",
         rejected=frozen_rejected,
     )
 
