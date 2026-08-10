@@ -1,0 +1,124 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller 打包脚本（文件夹版 onedir）。
+
+    python -m PyInstaller 打包/助手.spec --noconfirm
+
+## 为什么是文件夹版而不是单文件
+
+单文件每次启动都要把几十兆素材解到临时目录，慢几秒；而且 `config/` 无论如何都
+得放在外面（界面要就地改写它），所以「单文件」这个卖点本来就不成立——发出去的
+仍然是一个文件夹。文件夹版还有个实际好处：朋友要放「指定好友的名字截图」时，
+`好友/` 就在眼前。
+
+## 两个根，别混
+
+- **素材**（`英雄/`、`技能/` 等）打进 `_internal/`。各识别器写的是
+  `Path(__file__).resolve().parents[1] / "英雄"`，冻结后正好指向 `_internal`，
+  **代码一个字都不用改**。
+- **配置**（`config/`）不打进包，而是以 `config出厂/` 的名字放进 `_internal`，
+  首次启动时由 `first_run.ensure_user_config()` 复制到 exe 旁边。
+  详见 `wechat_helper/paths.py` 的模块说明。
+
+## 素材清单是算出来的
+
+`datas` 从 `打包/素材清单.txt` 读，那份清单由
+`python -m tools.asset_manifest --写清单` 生成，记录的是「跑一遍
+`AutomationRunner.build()` 实际读过哪些文件」。**别手改清单**，也别在这里手写
+素材列表——有一条测试（`tests/test_packaging_assets.py`）盯着清单的完整性，
+手写的东西它管不着。
+"""
+from pathlib import Path
+
+SPEC_DIR = Path(SPECPATH).resolve()
+PROJECT_ROOT = SPEC_DIR.parent
+
+import sys
+
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from tools.asset_manifest import DIRECTORY_RULES, MANIFEST_PATH, load_manifest
+
+
+def _datas():
+    """(源路径, 包内目标目录) 列表。"""
+    items = []
+
+    # 逐个列出的素材：保持原有的相对目录结构，否则 `parents[1] / "用户游戏截图"`
+    # 那套路径会找不到东西。
+    for relative in sorted(load_manifest()):
+        source = PROJECT_ROOT / relative
+        if source.is_file():
+            items.append((str(source), str(Path(relative).parent)))
+
+    # 整份带走的目录。
+    for rule in DIRECTORY_RULES:
+        source = PROJECT_ROOT / rule
+        if source.is_dir():
+            items.append((str(source), rule))
+
+    # config/ 要打**两份**，因为那个目录里混着两类东西：
+    #
+    #   config出厂/  首次启动时整份复制到 exe 旁边，之后使用者改的是那一份
+    #                （用户设置、方案、runtime.json、难度层清单）
+    #   config/      留在包内给**程序数据**用：星级模板取材.json 与
+    #                page_signatures.json。这两份由 `__file__` 定位，而且它们的
+    #                父目录还被用来找 `用户游戏截图/`——挪到 exe 旁边的话，
+    #                star_detector 会去 `<exe>/用户游戏截图/` 找取材图，找不到。
+    #
+    # 打两份看着重复，但它表达的是两件不同的事。合成一份必然有一半是错的。
+    items.append((str(PROJECT_ROOT / "config"), "config出厂"))
+    items.append((str(PROJECT_ROOT / "config"), "config"))
+    return items
+
+
+if not MANIFEST_PATH.exists():
+    raise SystemExit(
+        f"素材清单不存在：{MANIFEST_PATH}\n"
+        "先跑一次：python -m tools.asset_manifest --写清单"
+    )
+
+
+a = Analysis(
+    [str(PROJECT_ROOT / "打包" / "启动.py")],
+    pathex=[str(PROJECT_ROOT)],
+    binaries=[],
+    datas=_datas(),
+    hiddenimports=[],
+    hookspath=[],
+    runtime_hooks=[],
+    # 压体积。**不要排除 PySide6 的任何东西**——界面就是入口。
+    excludes=[
+        "tkinter",
+        "matplotlib",
+        "scipy",
+        "pandas",
+        "pytest",
+        "tests",
+        "tools",
+    ],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    exclude_binaries=True,
+    name="蔚蓝助手",
+    debug=False,
+    strip=False,
+    upx=False,  # UPX 压缩会显著提高杀软误报率，而这个程序本来就已经很像被误报的样子
+    # **先出带控制台的版本。** windowed 模式下 print 与未捕获异常全部消失，
+    # 朋友遇到问题只会说「双击没反应」——那是最难查的形态。实机验收干净之后
+    # 再改成 False。
+    console=True,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="蔚蓝助手",
+)

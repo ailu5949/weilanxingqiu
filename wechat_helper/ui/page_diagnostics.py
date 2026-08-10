@@ -13,6 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 import logging
 
+from wechat_helper.paths import runtime_root
+
 from PySide6.QtCore import QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
@@ -32,7 +34,9 @@ logger = logging.getLogger(__name__)
 _ROLE_ORDER = ("队长", "队员")
 
 #: 现场帧目录，与 `runner.py` 里 `unknown_capture_dir` 的算法一致。
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+#: 可写数据（`cache/` 那些现场帧）的根。**不是素材根**——冻结后两者分家：
+#: 素材在包内，而这些是运行时产物，跟着 exe 走。见 `wechat_helper.paths`。
+_PROJECT_ROOT = runtime_root()
 
 #: 预览图的最大边长。原图是整窗截图（约 598x1116），按这个高度缩放后仍看得清页面轮廓。
 _PREVIEW_HEIGHT = 420

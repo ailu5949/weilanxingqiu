@@ -18,6 +18,8 @@ from wechat_helper.policy.stamina_policy import (
     STAMINA_PER_DOUBLE_REWARD,
 )
 from wechat_helper.runtime import RuntimeController, START_HOTKEY, STOP_HOTKEY
+from wechat_helper.console import use_utf8_output
+from wechat_helper.first_run import ensure_user_config
 from wechat_helper.window import enable_dpi_awareness
 
 
@@ -458,6 +460,13 @@ def main(argv: list[str] | None = None) -> int:
         help="打开配置界面（它同时也是运行入口；等同于 python -m wechat_helper.ui）",
     )
     args = parser.parse_args(argv)
+    # **第一件事**：把输出切到 UTF-8。整份报告都是中文，而简中 Windows 控制台
+    # 默认 GBK——报告里那个「⚠」会让 print 直接抛 UnicodeEncodeError，程序以
+    # 退出码 1 结束在最后一行上。见 `wechat_helper.console`。
+    use_utf8_output()
+    # 打包版首次启动时，exe 旁边还没有 config/。**三条支路都要在读配置之前铺**
+    # ——`--check` 与常驻入口同样会读配置。源码模式下这一句什么都不做。
+    ensure_user_config()
     if args.gui:
         # 界面入口延后导入：它会拉起 PySide6，而控制台入口不该因为没装 Qt 就起不来。
         from wechat_helper.ui.__main__ import main as gui_main

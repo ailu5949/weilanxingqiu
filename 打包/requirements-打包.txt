@@ -1,0 +1,12 @@
+﻿# 打包用的额外依赖。**与运行无关**——只有要生成 exe 时才需要装。
+#
+# 这个文件存成 **UTF-8 with BOM**，别改成无 BOM：pip 读 requirements 时用的是
+# `auto_decode`，没有 BOM 就退回系统本地编码（简中 Windows 上是 GBK），于是这些
+# 中文注释会让 pip 直接抛 UnicodeDecodeError，而报错信息完全指不到注释上。
+#
+# 故意与 requirements.txt 分开：那份是「跑这个程序要什么」，装错了程序就起不来；
+# 这份是「做发行版要什么」，朋友拿到的 exe 里一个字节都没有它。
+#
+# 安装：python -m pip install -r 打包/requirements-打包.txt
+# 打包：python -m PyInstaller 打包/助手.spec --noconfirm
+pyinstaller

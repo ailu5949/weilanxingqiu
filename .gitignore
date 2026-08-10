@@ -9,5 +9,7 @@ cache/
 dist/
 build/
 *.spec
+# 打包规格文件是**手写的源码**，不是 PyInstaller 生成的那种，要进版本库。
+!打包/*.spec
 docs/logs.txt
 战斗记录/

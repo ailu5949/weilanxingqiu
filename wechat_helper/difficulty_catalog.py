@@ -24,6 +24,7 @@ from pathlib import Path
 import json
 import logging
 
+from wechat_helper.paths import runtime_root
 from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS
 
 logger = logging.getLogger(__name__)
@@ -31,9 +32,14 @@ logger = logging.getLogger(__name__)
 #: 清单文件里层名数组的键。`说明` 是写给人看的注释块（JSON 没有注释语法），跳过。
 _FIELD_LAYERS = "层数"
 
-DEFAULT_DIFFICULTY_CATALOG_PATH = (
-    Path(__file__).resolve().parents[1] / "config" / "难度层清单.json"
-)
+#: **跟着使用者走，不跟着程序走**（`runtime_root()`，源码模式下与从前逐字相同）。
+#:
+#: 这份清单是「由使用者维护」的（游戏加层时他自己补），所以打包后必须落在 exe
+#: 旁边那份 `config/` 里——放在包内的话，人改了它、界面却纹丝不动，而且没有任何
+#: 报错。同目录的 `星级模板取材.json` 与 `page_signatures.json` 正相反：那两份是
+#: 程序数据，且它们的父目录还被用来定位 `用户游戏截图/`，所以跟着素材走。
+#: 两类东西恰好混在同一个 `config/` 目录名下，是这次打包最容易踩的坑。
+DEFAULT_DIFFICULTY_CATALOG_PATH = runtime_root() / "config" / "难度层清单.json"
 
 
 class LayerStatus(Enum):

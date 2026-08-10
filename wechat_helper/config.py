@@ -34,6 +34,7 @@ from wechat_helper.policy.battle_policy import (
     MergeRules,
 )
 from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorities
+from wechat_helper.paths import runtime_root, writable_path
 from wechat_helper.vision import Region
 
 
@@ -42,8 +43,14 @@ class ConfigError(Exception):
 
 
 def _project_root() -> Path:
-    """返回项目根目录（`wechat_helper` 包所在目录的上一级）。"""
-    return Path(__file__).resolve().parents[1]
+    """配置文件的根。
+
+    源码运行时就是项目根（`wechat_helper` 包所在目录的上一级），与改动之前
+    逐字相同；打包成 exe 之后是 **exe 所在目录**——配置必须留在包外面，否则
+    界面上改了、保存了、也没报错，重启却全部复原（写进了下次启动就重建的解包
+    目录）。判据只有 `paths.runtime_root()` 一处。
+    """
+    return runtime_root()
 
 
 # 默认配置文件路径，均相对于项目根目录，调用方也可传入自定义路径覆盖。
@@ -1177,7 +1184,10 @@ def load_runtime_config(
         stop_hotkey=stop_hotkey,
         capture_interval_ms=capture_interval_ms,
         min_state_confidence=float(min_state_confidence),
-        cache_dir=Path(cache_dir),
+        # 四条**要写入**的路径统一在这里落实（`writable_path`）：源码模式原样
+        # 不动，冻结后挂到 exe 旁边。放在解析这一处而不是各消费点，理由与本项目
+        # 反复吃亏的那几次一样——同一个判据散成几处，迟早漏掉一处而且不报错。
+        cache_dir=writable_path(cache_dir),
         save_error_screenshots=save_error_screenshots,
         max_error_screenshots=max_error_screenshots,
         dry_run=user["dry_run"],
@@ -1200,9 +1210,9 @@ def load_runtime_config(
         daily_battle_limit=user["daily_battle_limit"],
         record_battle_results=user["record_battle_results"],
         verbose_log=user["verbose_log"],
-        battle_result_dir=Path(data["battle_result_dir"]),
-        daily_progress_file=Path(daily_progress_file),
-        daily_compass_file=Path(daily_compass_file),
+        battle_result_dir=writable_path(data["battle_result_dir"]),
+        daily_progress_file=writable_path(daily_progress_file),
+        daily_compass_file=writable_path(daily_compass_file),
         daily_tasks=user["daily_tasks"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],

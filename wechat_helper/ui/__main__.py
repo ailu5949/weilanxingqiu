@@ -22,11 +22,23 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     """打开配置界面。返回值即进程退出码。"""
+    # **在 basicConfig 之前**：日志同样是中文，而简中 Windows 控制台默认 GBK。
+    # 这里的 `encoding="utf-8"` 只管文件 handler，管不到 stderr。
+    from wechat_helper.console import use_utf8_output
+
+    use_utf8_output()
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
         encoding="utf-8",
     )
+
+    # 打包版首次启动时，exe 旁边还没有 config/。**必须在读配置之前铺**，
+    # 否则界面一起来就是「配置文件不存在」。源码模式下这一句什么都不做。
+    from wechat_helper.first_run import ensure_user_config
+
+    ensure_user_config()
 
     # 必须在 QApplication 之前，见模块说明。**不要**把这个 import 提到顶部。
     from wechat_helper.window import enable_dpi_awareness
