@@ -955,6 +955,143 @@ class BoardFullWiringTests(unittest.TestCase):
         self.assertIsNone(pair, msg="还空着两格，这条规则本身没被削弱")
 
 
+class 队长票不够就改当队员Tests(unittest.TestCase):
+    """合作券（队长票）不够时，本次运行不再当队长（使用者拍板 2026-08-10）。
+
+    **降级不是翻一个开关，是整套换角色。** `merge_rules`/`skill_priorities`/
+    `mount_plan` 都是**加载期**按 `team_mode` 解析好的（`config.py` 的
+    `_active_role`）；只把路线切成队员，就会「走队员路线、却整局用队长的合成
+    规则与技能顺序」——那正是 CLAUDE.md 里记着的那次实机故障，当时 `--check`
+    与运行日志还都照着队长那份印，「改了配置没反应」连个线索都没有。
+
+    所以这里的用例**从配置推导期望再比对**，而不是写死某个角色的数值：写死的话
+    使用者一改方案就红，而那既不是回归也不是配置错误。
+    """
+
+    @staticmethod
+    def _config():
+        from wechat_helper.config import load_runtime_config
+
+        return load_runtime_config()
+
+    def _runner(self, *, readings, member_enabled=True):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.config import TeamMode
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        config = self._config()
+        controller = _running_controller()
+        engine = TeamWorkflowEngine(
+            controller=controller,
+            min_confidence=0.88,
+            team_mode=TeamMode.CAPTAIN_RECRUIT,
+            skill_priorities=config.roles["队长"].skill_priorities,
+            mount_plan=config.roles["队长"].mount_plan,
+        )
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("COOP_IDLE"),
+            detector=_FakeDetector(),
+            engine=engine,
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_title="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.88,
+            ),
+            merge_rules=config.roles["队长"].merge_rules,
+            ticket_detector=_StubTicketDetector(readings),
+            role_settings=config.roles,
+            can_demote_to_member=member_enabled,
+        ), engine
+
+    def _run(self, runner, frames):
+        for index in range(frames):
+            runner.tick(_frame(), timestamp_ms=index * 150.0)
+
+    def test_票足时照旧当队长(self):
+        runner, engine = self._runner(readings=[29, 29, 29])
+
+        self._run(runner, 3)
+
+        from wechat_helper.config import TeamMode
+
+        self.assertIs(engine.team_mode, TeamMode.CAPTAIN_RECRUIT)
+
+    def test_连着两帧没票就改当队员(self):
+        runner, engine = self._runner(readings=[0, 0])
+
+        self._run(runner, 2)
+
+        from wechat_helper.config import TeamMode
+
+        self.assertIs(engine.team_mode, TeamMode.MEMBER_JOIN)
+
+    def test_换的是整套角色设置一样都不能漏(self):
+        """漏接一项时校验照过、日志照样安静——那是这个项目栽过的坑。"""
+        runner, engine = self._runner(readings=[0, 0])
+        expected = self._config().roles["队员"]
+
+        self._run(runner, 2)
+
+        self.assertEqual(runner._merge_rules, expected.merge_rules)  # noqa: SLF001
+        self.assertEqual(engine._skill_priorities, expected.skill_priorities)  # noqa: SLF001
+        self.assertEqual(engine._mount_plan, expected.mount_plan)  # noqa: SLF001
+
+    def test_一帧没票还不换(self):
+        """一次误读不该把整晚锁死在队员模式。"""
+        runner, engine = self._runner(readings=[0])
+
+        self._run(runner, 1)
+
+        from wechat_helper.config import TeamMode
+
+        self.assertIs(engine.team_mode, TeamMode.CAPTAIN_RECRUIT)
+
+    def test_只当队长时不换而是停手(self):
+        """没处可降就安静等着，日常任务照做——与体力不够那条同一种处置。"""
+        runner, engine = self._runner(readings=[0, 0], member_enabled=False)
+
+        self._run(runner, 2)
+
+        from wechat_helper.config import TeamMode
+
+        self.assertIs(engine.team_mode, TeamMode.CAPTAIN_RECRUIT)
+        self.assertTrue(engine.captain_barred)
+
+    def test_停手但不暂停(self):
+        """等票是常态不是异常，暂停等于每次都要人工按 F8。"""
+        runner, engine = self._runner(readings=[0, 0], member_enabled=False)
+
+        self._run(runner, 2)
+
+        self.assertIs(runner._controller.state, RuntimeState.RUNNING)  # noqa: SLF001
+
+    def test_被拦下之后不再产生开始挑战(self):
+        runner, engine = self._runner(readings=[0, 0], member_enabled=False)
+        self._run(runner, 2)
+
+        intent = engine.step("COOP_IDLE", confidence=0.95)
+
+        self.assertIsNone(intent)
+
+
+class _StubTicketDetector:
+    def __init__(self, readings):
+        self._readings = list(readings)
+        self.calls = 0
+
+    def read(self, frame):
+        self.calls += 1
+        if not self._readings:
+            return None
+        return self._readings.pop(0)
+
+
 class 一帧低报不得解除棋盘未满不合成Tests(unittest.TestCase):
     """实机 2026-08-10 15:35:33：`场上 7/10 格` 却把设了这条规则的暴风合掉了。
 

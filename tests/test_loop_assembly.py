@@ -195,3 +195,44 @@ class 新功能真的接进生产装配了Tests(unittest.TestCase):
             engine._wanted_layers,  # noqa: SLF001
             tuple(config.roles["队员"].difficulty_layers),
         )
+
+    def test_队长票那道闸三样都接上了(self):
+        """识别器、两个角色的整套设置、能不能降级——**缺一样都不报错**。
+
+        缺识别器 = 这道闸整个不存在；缺角色设置 = 换了路线却没换打法（那正是
+        `merge_rules` 写死队长的那次实机故障）；`can_demote_to_member` 漏传则
+        默认 False，表现是「明明开着当队员，票不够时却停手不降级」。
+        """
+        from wechat_helper.config import load_runtime_config
+
+        config = load_runtime_config()
+
+        self.assertIsNotNone(self.runner._ticket_detector)  # noqa: SLF001
+        self.assertEqual(
+            sorted(self.runner._role_settings), sorted(config.roles)  # noqa: SLF001
+        )
+        self.assertEqual(
+            self.runner._can_demote_to_member, config.play_as_member  # noqa: SLF001
+        )
+
+    def test_降级用的是队员那份方案(self):
+        """从配置推导期望再比对——写死数值的话使用者一换方案就红。
+
+        **自己建一台 runner**：`apply_role` 会改状态，用 `setUpClass` 那台共享的
+        会给同类里后跑的用例埋一颗雷（而且是按方法名排序决定谁先谁后这种雷）。
+        """
+        from wechat_helper.config import TeamMode, load_runtime_config
+        from wechat_helper.runner import AutomationRunner
+        from wechat_helper.runtime import RuntimeController
+
+        config = load_runtime_config()
+        expected = config.roles["队员"]
+        runner = AutomationRunner.build(RuntimeController())
+
+        runner.apply_role(TeamMode.MEMBER_JOIN)
+
+        engine = runner._engine.team_engine  # noqa: SLF001
+        self.assertEqual(runner._merge_rules, expected.merge_rules)  # noqa: SLF001
+        self.assertEqual(engine._skill_priorities, expected.skill_priorities)  # noqa: SLF001
+        self.assertEqual(engine._mount_plan, dict(expected.mount_plan or {}))  # noqa: SLF001
+        self.assertIs(engine.team_mode, TeamMode.MEMBER_JOIN)

@@ -59,6 +59,8 @@ from wechat_helper.team_workflow import ACTION_MERGE
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.stamina_detector import STAMINA_STATES
+from wechat_helper.ticket_detector import TICKET_STATES, TicketDetector
+from wechat_helper.policy.ticket_policy import CaptainTicketGate
 from wechat_helper.upgrade_detector import CARD_REGION_NAMES
 from wechat_helper.anomaly_archive import (
     AnomalyArchive,
@@ -266,6 +268,9 @@ class AutomationRunner:
         unknown_capture_dir=None,
         invite_capture_dir=None,
         anomaly_archive=None,
+        ticket_detector=None,
+        role_settings=None,
+        can_demote_to_member: bool = False,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
         recruit_states: frozenset[str] = RECRUIT_STATES,
@@ -368,6 +373,18 @@ class AutomationRunner:
         #: ——一局之内 `BATTLE ↔ 强化选卡 ↔ 宝箱` 来回走，按后者算会一局重置十几
         #: 次，节流形同虚设（开局体力记账刚栽在同一个坑里，见 `stamina_spent`）。
         self._archive_outside_battle = False
+        #: 顶栏那个「29/30」左边的数（合作券／队长票）。**三样要一起接上**：
+        #: 识别器、两个角色的设置、能不能降级——只接一部分的表现是「读了不用」
+        #: 或「换了路线没换打法」，两种都安静。
+        self._ticket_detector = ticket_detector
+        #: 角色 -> 那个角色的整套设置（`config.roles`）。换角色时从这里取。
+        self._role_settings = dict(role_settings or {})
+        #: 配置里开着「当队员」吗——没开就无处可降，只能就地停手。
+        self._can_demote_to_member = can_demote_to_member
+        self._ticket_gate = CaptainTicketGate() if ticket_detector is not None else None
+        #: 已经降过一次就别再降（`apply_role` 会 `reset_session`，反复调用等于
+        #: 每帧把会话清一遍，招募的幂等标记全部作废）。
+        self._role_switched = False
 
     @classmethod
     def build(cls, controller: RuntimeController, *, regions=None, runtime_config=None):
@@ -596,6 +613,12 @@ class AutomationRunner:
             # 目录：它每局最多四张、另有滚动上限，没有代价，而多一个开关就多一处
             # 能关错，且关掉之后下次出问题照样只剩「认不出」三个字。
             anomaly_archive=AnomalyArchive(root=Path(config.cache_dir) / "待处理"),
+            # 合作券（队长票）那道闸。**三样必须一起给**：识别器、两个角色的
+            # 整套设置、能不能降级——只给一部分的表现是「读了不用」或「换了
+            # 路线没换打法」，两种都不报错。
+            ticket_detector=TicketDetector.build(regions=regions),
+            role_settings=config.roles,
+            can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
                 controller,
                 point_source(tuple(config.client_size)),
@@ -694,6 +717,7 @@ class AutomationRunner:
 
         self._log_state_change(state, detection.confidence)
         self._start_archive_round(state)
+        self._check_captain_tickets(frame, state)
 
 
         if state in OUT_OF_BATTLE_STATES:
@@ -1459,6 +1483,67 @@ class AutomationRunner:
         self._last_logged_intent = key
         detail(
             "产生动作意图：%s（页面 %s，置信度 %.3f）", intent.action, state, intent.confidence
+        )
+
+    def _check_captain_tickets(self, frame: Image.Image, state: str) -> None:
+        """合作券（队长票）不够就别再当队长了。
+
+        **只在当队长时查**：队员不花这个（`MEMBER_WAITING` 那页写着「合作券由
+        队长提供」），对队员而言这个数是别人的账本。
+
+        读数只在 `TICKET_STATES` 那四页读得出，而那四页恰好覆盖了队长开局前的
+        必经之路（`COOP_IDLE`/`TEAM_LOBBY_EMPTY`）——闸门因此放得进「这一局还
+        没投入任何东西」的位置。
+        """
+        if (
+            self._ticket_detector is None
+            or self._ticket_gate is None
+            or self._role_switched
+            or state not in TICKET_STATES
+        ):
+            return
+        engine = self._team_engine()
+        if engine is None or engine.team_mode is not TeamMode.CAPTAIN_RECRUIT:
+            return
+        if not self._ticket_gate.observe(self._ticket_detector.read(frame)):
+            return
+
+        self._role_switched = True
+        if self._can_demote_to_member:
+            self.apply_role(TeamMode.MEMBER_JOIN)
+            logger.info(
+                "合作券（队长票）不够了：本次运行不再当队长，改当队员去蹭别人的队"
+                "（队员不花这个，票券恢复后重启即可再当队长）"
+            )
+            return
+        engine.bar_captain(
+            "合作券（队长票）不够了，而配置里没开「当队员」：合作模式先停手，"
+            "日常任务照常做（票券恢复后重启即可再当队长）"
+        )
+
+    def _team_engine(self):
+        """底下那台合作模式引擎。生产环境隔着一层 `EngineRouter`。"""
+        return getattr(self._engine, "team_engine", self._engine)
+
+    def apply_role(self, team_mode: TeamMode) -> None:
+        """整套换角色：合成规则 + 技能优先级 + 坐骑波次 + 路线。
+
+        **换角色只能走这一个入口。** 这几样都是加载期按 `team_mode` 解析好的
+        （`config._active_role`），漏接任何一项都不会报错——`merge_rules` 就这么
+        漏过一次：实机上当队员时整局用队长的合成规则，而 `--check` 与运行日志
+        还都照着队长那份印，「改了配置没反应」连个能看的线索都没有。
+        """
+        role = "队员" if team_mode is TeamMode.MEMBER_JOIN else "队长"
+        settings = self._role_settings.get(role)
+        engine = self._team_engine()
+        if settings is None or engine is None:
+            logger.warning("换角色到「%s」失败：没拿到那个角色的设置，维持原样", role)
+            return
+        self._merge_rules = settings.merge_rules
+        engine.apply_role(
+            team_mode,
+            skill_priorities=settings.skill_priorities,
+            mount_plan=settings.mount_plan,
         )
 
     def _start_archive_round(self, state: str) -> None:

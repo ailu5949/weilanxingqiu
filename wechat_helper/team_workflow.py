@@ -546,6 +546,10 @@ class TeamWorkflowEngine:
         self._unknown_grace_seconds = unknown_grace_seconds
         #: 队员路线要在招募频道勾上的难度层，来自「角色配置 → 队员 → 难度层数」。
         self._difficulty_layers = tuple(difficulty_layers)
+        #: 合作券不够、又没处可降（配置里没开「当队员」）时落这个闩：队长路线
+        #: 就地停手。**不暂停**——等票是常态，与体力不够那条同一种处置。
+        self._captain_barred = False
+        self._captain_bar_reason = ""
 
         self.session = TeamSessionVariables()
         #: 当日局数计数器（`daily_progress.DailyProgress` 或等价对象）。
@@ -605,6 +609,45 @@ class TeamWorkflowEngine:
     def team_mode(self) -> TeamMode:
         """本引擎当前在跑的组队路线（来自 `config/runtime.json` 的 `team_mode`）。"""
         return self._team_mode
+
+    @property
+    def captain_barred(self) -> bool:
+        """队长路线是不是已经被拦下（合作券不够、又没开「当队员」）。"""
+        return self._captain_barred
+
+    def bar_captain(self, reason: str) -> None:
+        """拦下队长路线：就地停手，但**不暂停**。
+
+        用在「票不够而配置里没开『当队员』」这一种——没处可降，只能安静等着，
+        日常任务照它自己的节奏跑（与体力不够那条一字不差的取舍：等票是常态，
+        暂停等于每次都要人工按 F8，而挂机的前提是人不在电脑前）。
+        """
+        self._captain_barred = True
+        self._captain_bar_reason = reason
+
+    def apply_role(
+        self,
+        team_mode: TeamMode,
+        *,
+        skill_priorities: tuple[SkillPriority, ...],
+        mount_plan: Mapping[str, int] | None,
+    ) -> None:
+        """整套换角色：路线 + 技能优先级 + 坐骑波次。
+
+        **一样都不能漏。** 这三样（外加 runner 那边的 `merge_rules`）都是加载期
+        按 `team_mode` 解析好的，只换路线就会「走队员路线、却整局用队长的打法」
+        ——那正是 `merge_rules` 写死队长的那次实机故障，校验照过、日志照样安静。
+        所以换角色只能走这一个入口，别在调用点各改各的。
+
+        棋盘镜像不必在这里管：它读的就是 `team_mode`（`_board_is_mirrored`），
+        换了路线自动跟着换——这也正是当初把镜像判据统一到 `team_mode` 的收益。
+        """
+        self._team_mode = team_mode
+        self._skill_priorities = tuple(skill_priorities)
+        self._mount_plan = dict(mount_plan or {})
+        # 换路线等于换了一套打法，上一条会话里的幂等标记（发过招募没有、
+        # 勾过哪些难度层）属于旧路线，留着会让新路线以为自己已经做过那些事。
+        self.reset_session()
 
     @property
     def current_state(self) -> str:
@@ -845,8 +888,12 @@ class TeamWorkflowEngine:
         if state == "MAIN_CITY":
             return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
         if state == "COOP_IDLE":
+            if self._captain_stops_here():
+                return None
             return self._make_intent(ACTION_START_CHALLENGE, state, confidence)
         if state == "TEAM_LOBBY_EMPTY":
+            if self._captain_stops_here():
+                return None
             return self._decide_team_lobby(state, confidence)
         if state in INVITE_DIALOG_STATES:
             return self._decide_invite_dialog(state, confidence, invite_dialog)
@@ -1378,6 +1425,20 @@ class TeamWorkflowEngine:
             self._friend_scroll_misses = 0
             return False
         return self._friend_scroll_misses >= MAX_FRIEND_SCROLL_REPEATS
+
+    def _captain_stops_here(self) -> bool:
+        """队长路线被拦下了吗（合作券不够、又没处可降）。
+
+        闸门放在这两页（`COOP_IDLE` 与 `TEAM_LOBBY_EMPTY`）而不是点「挑战」
+        之前：那两页正是「这一局还没投入任何东西」的点，而招来了队友再发现
+        开不了局，浪费的是别人的时间——与体力那道闸同一个位置、同一个理由。
+        """
+        if not self._captain_barred:
+            return False
+        # **必须走结果通道。** 它解释的是接下来整个运行里合作模式为什么不再
+        # 当队长——压进明细的话日志一片空白，人只能得出「程序不动了」。
+        self._log_wait_once(self._captain_bar_reason, important=True)
+        return True
 
     def _stamina_blocks_match(self) -> bool:
         """体力够不够开下一局；顺手把「这一局领不领双倍」定下来。

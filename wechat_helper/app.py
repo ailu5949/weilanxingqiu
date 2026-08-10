@@ -8,6 +8,10 @@ import time
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
 from wechat_helper.loop_assembly import EXECUTED_OUTCOMES, build_capture_step
+from wechat_helper.policy.ticket_policy import (
+    CAPTAIN_TICKET_COST,
+    DEMOTE_CONFIRM_FRAMES,
+)
 from wechat_helper.policy.stamina_policy import (
     RECOVER_SECONDS_PER_POINT,
     STAMINA_PER_BATTLE,
@@ -185,13 +189,17 @@ def preflight_check() -> dict:
     report["accept_battle_invite"] = config.accept_battle_invite
     report["record_battle_results"] = config.record_battle_results
     report["play_as_captain"] = config.play_as_captain
+    report["can_demote_to_member"] = config.play_as_member
     if config.play_as_captain and config.play_as_member:
-        # 使用者两个开关都开了，既定设计是按票券驱动轮换（有票当队长、票用完
-        # 转当队员）。轮换还没实现，**必须在这里说出来**：不说的话表现是票打完
-        # 就停住，而日志上看不出任何异常，人会以为是别的地方坏了。
+        # 两个开关都开时的既定设计是「票券驱动轮换」。**现在只实现了单向的
+        # 一半**：有票当队长，票用完转当队员；转过去之后本次运行内不再转回来。
+        # 这一句必须说清楚是单向的——说成「轮换」的话，人会以为票券恢复后它
+        # 自己会转回队长，然后对着「怎么一整晚都在当队员」找不到原因。
         report["role_rotation_pending"] = (
-            "「当队长」「当队员」都开着，但票券驱动的轮换还没实现——"
-            "本次按队长跑。只想跑队员的话，把「当队长」改成 false"
+            "「当队长」「当队员」都开着：本次按队长起跑，"
+            f"合作券不足 {CAPTAIN_TICKET_COST} 张时自动改当队员。"
+            "**转过去就不再转回来**（重启才恢复当队长）；"
+            "只想跑队员的话，把「当队长」改成 false"
         )
     report["merge_rules"] = config.merge_rules
     # 队长这一轮用哪几种方式招人。**键恒存在**（没配也在），理由与「难度层缺
@@ -631,6 +639,20 @@ def main(argv: list[str] | None = None) -> int:
         f"　← 不够 {STAMINA_PER_BATTLE} 点就只做日常、合作模式等着；"
         f"够 {STAMINA_PER_BATTLE} 不够 {STAMINA_PER_BATTLE + STAMINA_PER_DOUBLE_REWARD} 时**照常打**，"
         "只是这一局跳过双倍。读不出体力时按「够用」处理"
+    )
+    # 这道闸不说出来的话是台安静的机器：它只在票用光那一刻改变行为，而那一刻
+    # 人多半不在电脑前，事后只会看到「怎么整晚都在当队员」。
+    print(
+        f"合作券（队长票）：不足 {CAPTAIN_TICKET_COST} 张就不当队长"
+        + (
+            "，改当队员去蹭别人的队（队员不花这个）"
+            if report["can_demote_to_member"]
+            else "；配置里没开「当队员」，那时合作模式停手、日常任务照做"
+        )
+    )
+    print(
+        f"　← 连续 {DEMOTE_CONFIRM_FRAMES} 帧判定不够才降级（一次误读不该锁死整晚），"
+        "读不出票数按「不够」处理；**本次运行内不再当队长**，重启即恢复"
     )
     low, high = report["post_action_delay_range_ms"]
     print(
