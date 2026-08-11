@@ -56,6 +56,47 @@ x 方向从卡片内容左边框（洗炼前 24px，洗炼后 290px，两个面�
 `_to_reference` → 行框裁剪 → 名字 inset 裁剪三步）后，自比变成 1.000（同一份
 像素）——这不是「调阈值调出来的」，是让模板与运行时的裁剪方式一致。
 
+## 材料行：两套独立字模，读不出不猜（复核轮修复，2026-08-12）
+
+材料行 `19885/430` 同时是刹车（拥有量 < 花费就停手）和心跳（点洗炼前记一次、
+15 秒后再读一次，掉了＝还在洗）。读错一位数，两件事一起失灵——这段记录的是
+第一轮实现被复核挑出的三条 Critical、两条 Important 分别怎么处置的。
+
+**两半是不是同一套字形：实测结论是「不是」，因此不合并模板。** `0/2/3/4` 只在
+花费那半（浅底深橄榄字）出现过取材样本，拥有量那半（浅底绿字）从未见过；
+乍看像是「同一套字体只是渲染成了两种颜色」，但把两半各自的 `1/5/8/9` 二值化
+形状互比后发现：跨半同一数字的形状相关性（0.28~0.92，「1」因为花费首位被
+区域边界裁掉 3px 而异常低，撇开这一条是 0.60~0.92）与**同一半内部不同数字**
+的相关性（拥有量内部 `6 vs 8`=0.742、`5 vs 6`=0.685）落在同一量级、甚至互相
+重叠——如果强行合并模板，会把「同一数字、不同半」的相似度拉到与「同一半、
+不同数字」相似度打平的地步，`_match` 分不清这是同一个数字换了个颜色，还是
+本来就是两个不同的数字。**合并只会让两半原本各自还算清楚的判据一起变糊**，
+所以维持分裂：两套区域各用各的专属字模，拥有量至今仍缺 `{0,2,3,4,7}`，
+花费仍缺 `{6,7}`（`material_missing_digits()`）。这不是没做完，是做了实测之后
+认为合并的风险大于收益，如实记在这里、也记在报告里。
+
+**领先次高分门槛只加在材料行两个读数器上，不碰 `TextRecognizer._match` 的全局
+行为。** 复核实测：同一套字模内，不同数字的最高互相关能到 0.742（拥有量
+`6 vs 8`）、0.594（花费 `1 vs 2`）——都超过 `DEFAULT_MATCH_THRESHOLD`=0.55，
+说明**只卡绝对分不够**，一个没有字模的数字很可能被误判成某个已知数字而不是
+干净地返回 `None`（实测：拿掉「9」的模板去读「19885」，纯阈值版本会把 9 认成
+8、吐出一个自信的错数 `18885`，而不是 `None`——这正是 Critical 2 描述的
+危险）。`_MaterialDigitRecognizer` 因此在 `TextRecognizer` 之上加一层：
+最高分还要**领先次高分至少 `_MATERIAL_MIN_LEAD`**（0.15）才采信。这个值来自
+两头实测夹出来的区间：上界是**已知正例里最小的真实领先量** 0.189（`银币装
+示例.png` 拥有量里的「6」，最高分 0.897 领先次高「8」0.708 才 0.189，留 0.039
+安全边不至于把这条正例也判丢）；下界是**跨数字最大误判分** 0.742——0.15
+显然远够不到反向拒绝已知的跨数字混淆，但足以在「没有字模、随手撞上某个已知
+数字」这类情况里，因为没有一个候选能明显甩开其他候选而回落到 `None`。
+加上门槛之后，三张 brief 指定截图 + 6 张额外留出截图的拥有量与花费全部复验
+通过（见 `tests.test_reforge_detector.材料行Tests`）；「读不出」这几支单独
+在 `材料行读不出Tests` 里。
+
+**花费区域额外加一道位数校验**（`MATERIAL_COST_VALID_DIGIT_COUNTS`），处置
+Important 5：见 `MATERIAL_COST_REGION` 上方注释，5 位数没有样本可测，这道校验
+挡得住「切出来的字形数量本身不对」，挡不住「5 位数恰好被压成 4 个字形」——
+残留风险已如实写进注释与报告，不假装已经解决。
+
 ## 只能在洗炼页调用
 
 这是纯颜色判据（HSV 占比），不是模板匹配——比模板匹配更容易在无关页面上撞上
@@ -70,6 +111,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -77,6 +119,7 @@ from wechat_helper import effect_catalog
 from wechat_helper.cv_matcher import TemplateMatcher
 from wechat_helper.policy.reforge_policy import EffectPanel, ReforgeSnapshot
 from wechat_helper.text_recognizer import (
+    DEFAULT_MATCH_THRESHOLD,
     TextRecognizer,
     _normalize,
     _segment,
@@ -140,24 +183,61 @@ MATERIAL_OWNED_REGION = Region(313 / 561, 690 / 1040, 64 / 561, 22 / 1040)
 #: 截图 + 三张留出截图端到端全部读对，不必像拥有量那半一样新增一套掩码。
 MATERIAL_COST_REGION = Region(380 / 561, 690 / 1040, 42 / 561, 22 / 1040)
 
+#: **5 位数花费没有任何截图验证过，而且区域已经很紧**（复核轮 Important 5）。
+#: 4 位数「1194」时首位已经被区域边界裁掉 3px（8px 宽的字形只剩 5px），
+#: 44px 宽的物理区域此时已经被 4 个字形填到 41px——再多一位（约 10~11px）
+#: 装不下，**整套字形会往左挤出区域，不是「多裁一点」而是「少切出一个字形」**：
+#: `_segment` 会只切出 4 个字形而不是 5 个，`read_int` 会把它们拼成一个**看起来
+#: 完全正常的 4 位数**（丢的是最高位，不是低位），这正是「读出一个确定的错数，
+#: 比读不出来危险得多」的翻版——而且从返回的 `int` 本身完全看不出发生过截断。
+#: **没有 5 位数样本可测，这个方向修不动**：唯一能做的兜底是
+#: `_MATERIAL_COST_VALID_DIGIT_COUNTS`——只接受**当场切出 3 或 4 个字形**的读数，
+#: 其余一律 `None`。**这挡不住「5 位数恰好被压成 4 个字形」这种数量对上号的
+#: 情况**（本质上无法靠数字形状本身区分「真 4 位」与「5 位丢了最高位」），
+#: 这是已知且写进报告的残留风险，等到出现 5 位花费的实机截图再重新量区域。
+MATERIAL_COST_VALID_DIGIT_COUNTS = (3, 4)
+
 #: 材料行拥有量字模来源。**特意不用 `材料行Tests` 测试的那三张截图**
 #: （`04洗炼页面.png`、`ScreenShot_2026-08-11_151818_460.png`、
 #: `银币装示例.png`）——用它们建模板再拿它们去测，分数再高也只是自比，见
-#: `_NAME_MIN_SCORE` 那次「正例的留出验证也已经做了」同一条。字形覆盖只到
-#: `{1,5,6,8,9}`——15 张取材截图翻遍，材料行从没出现过数字 7（0/2/3/4 只出现在
-#: 花费那半），配不到的数字读不出、不猜（同 `invite_layer_reader` 缺 4/6 那次）。
+#: `_NAME_MIN_SCORE` 那次「正例的留出验证也已经做了」同一条。
 _MATERIAL_OWNED_SAMPLES = (
     ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151826_713.png", "19885"),
     ("用户游戏截图/装备洗炼/05对应位置装备洗炼前先勾选自动洗炼.png", "15869"),
 )
-#: 材料行花费字模来源，同样避开三张测试截图。字形覆盖到
-#: `{0,1,2,3,4,5,8,9}`，缺 6、7。
+#: 材料行花费字模来源，同样避开三张测试截图。
 _MATERIAL_COST_SAMPLES = (
     ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151826_713.png", "430"),
     ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151842_877.png", "438"),
     ("用户游戏截图/装备洗炼/05对应位置装备洗炼前先勾选自动洗炼.png", "502"),
     ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151833_414.png", "1194"),
 )
+
+#: **拥有量与花费是两套独立的字模，覆盖范围也各自独立**——复核轮 Critical 1
+#: 指出前一版报告把「两套合起来缺什么」当成了「拥有量缺什么」，而两个
+#: `TextRecognizer` 从不共享模板，拥有量永远读不到只在花费那半出现过的数字。
+#: `material_missing_digits()` 把这两组暴露给 Task 12（`--check`/诊断页/配置
+#: 界面），与 `invite_layer_reader.MISSING_DIGITS`/`layers_without_glyphs` 同一
+#: 类静默失效。**下方 `_build_material_templates` 会拿这两个常量与实际切出来
+#: 的数字互相核对，取材样本改了忘记同步这里就会当场报错**（与
+#: `InviteLayerReader.build()` 里 `missing != MISSING_DIGITS` 同一条）。
+#:
+#: 15 张取材截图翻遍，拥有量那半只出现过 `{1,5,6,8,9}`，从没见过 `{0,2,3,4,7}`
+#: ——`0/2/3/4` 只在花费那半出现过，但两半是**不同字形**（见模块说明「两半是
+#: 不是同一套字形」一节的实测结论），不能拿花费的模板去补拥有量的缺口。
+MATERIAL_OWNED_MISSING_DIGITS = ("0", "2", "3", "4", "7")
+#: 花费那半只出现过 `{0,1,2,3,4,5,8,9}`，从没见过 `{6,7}`。
+MATERIAL_COST_MISSING_DIGITS = ("6", "7")
+
+
+def material_missing_digits() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(拥有量缺的数字, 花费缺的数字)，升序排列。
+
+    供 Task 12 消费：这些数字配不到字模，读到时永远返回 `None` 而不是报错——
+    与 `skill_catalog.skills_without_templates`、`difficulty_catalog.classify_layer`、
+    `invite_layer_reader.layers_without_glyphs` 是同一类静默失效，必须能被问出来。
+    """
+    return MATERIAL_OWNED_MISSING_DIGITS, MATERIAL_COST_MISSING_DIGITS
 
 #: 选中角框的黄色占比门槛。实测（六张已知选中部位的截图 × 六个槽位，共 36 个数，
 #: 六个部位——项链/戒指/皇冠/号角/靴子/铠甲——全部覆盖，这是真正的留出验证，
@@ -307,14 +387,20 @@ def _build_material_templates(
     mask,
     *,
     project_root: Path,
+    expected_missing: tuple[str, ...] | None = None,
 ) -> dict[str, list]:
     """从材料行取材截图裁出字模。**缺字形不报错**——见模块说明「材料行」一节，
-    材料行 15 张取材翻遍也没出现过数字 7，读不出就是读不出，不猜（与
-    `mine_detector._build_quota_templates` 同一条）。
+    读不出就是读不出，不猜（与 `mine_detector._build_quota_templates` 同一条）。
 
     与 `TextRecognizer.build()` 不同：那边为战斗页数字要求 0~9 全覆盖、
     缺一个就报错，因为那是唯一一套通用数字模板；这里是专用给材料行的窄字模，
     覆盖不全是已知且被记录的事实，不该让程序连门都进不去。
+
+    `expected_missing` 给出时会核对「实际切出来缺的数字」与登记的常量
+    （`MATERIAL_OWNED_MISSING_DIGITS`/`MATERIAL_COST_MISSING_DIGITS`）是否一致，
+    不一致就报错——与 `InviteLayerReader.build()` 里 `missing != MISSING_DIGITS`
+    同一条：取材样本改了、这两个常量却没跟着改，不该悄悄流到 `--check`/界面
+    去报一份过时的缺口清单。
     """
     templates: dict[str, list] = {}
     for relative_path, label in samples:
@@ -330,7 +416,98 @@ def _build_material_templates(
             )
         for digit, glyph in zip(label, glyphs):
             templates.setdefault(digit, []).append(_normalize(glyph.image))
+
+    if expected_missing is not None:
+        missing = tuple(sorted({str(d) for d in range(10)} - templates.keys()))
+        if missing != tuple(sorted(expected_missing)):
+            raise ValueError(
+                f"材料行字模缺口对不上：实际缺 {missing}，登记的是 {expected_missing}"
+                "——取材样本改了这两处常量没跟着改"
+            )
     return templates
+
+
+#: 领先次高分门槛，见模块说明「材料行」一节的实测依据。只加在材料行两个读数器
+#: 上，不改 `TextRecognizer._match` 的全局行为——那个方法被难度层、邀请层数、
+#: 体力、钻石等一堆已验证过的现有读数点共用。
+_MATERIAL_MIN_LEAD = 0.15
+
+
+class _MaterialDigitRecognizer(TextRecognizer):
+    """材料行专用：在 `TextRecognizer` 的基础上加两道材料行才需要的闸。
+
+    - **领先次高分**：只卡绝对分（`DEFAULT_MATCH_THRESHOLD`）不够，见模块说明。
+      与 `_match_effect_name` 的 `_NAME_MIN_LEAD` 同一条道理，写法却不同——那边
+      只有一个模板可比，这里要在 0~9 里挑最大的两个。
+    - **字形数量校验**（可选，`valid_digit_counts`）：只给花费那半用，处置
+      Important 5——`MATERIAL_COST_REGION` 上方注释有完整说明与已知局限。
+    """
+
+    def __init__(
+        self,
+        *,
+        templates: dict[str, list],
+        mask,
+        min_lead: float = _MATERIAL_MIN_LEAD,
+        threshold: float = DEFAULT_MATCH_THRESHOLD,
+        valid_digit_counts: tuple[int, ...] | None = None,
+    ) -> None:
+        super().__init__(templates=templates, mask=mask, threshold=threshold)
+        self._min_lead = min_lead
+        self._valid_digit_counts = valid_digit_counts
+
+    def read_int(self, frame: Image.Image, region: Region) -> int | None:
+        rgb = np.asarray(frame.convert("RGB").crop(region.to_pixels(*frame.size)))
+        glyphs = _segment(rgb, self._mask)
+        if not glyphs:
+            return None
+        if (
+            self._valid_digit_counts is not None
+            and len(glyphs) not in self._valid_digit_counts
+        ):
+            # 切出来的字形数量本身就不在已验证范围内——大概率是一部分字形被
+            # 挤出了区域边界（见 `MATERIAL_COST_REGION` 上方「5 位数」注释）。
+            # 挡不住「数量恰好凑巧对上」的情况，只挡数量本身就不对的情况。
+            return None
+
+        digits = []
+        for glyph in glyphs:
+            digit = self._match(glyph.image)
+            if digit is None:
+                return None
+            digits.append(digit)
+        return int("".join(digits))
+
+    def _match(self, glyph: np.ndarray) -> str | None:
+        """**先按数字取该数字全部模板里的最高分，再拿这些「每个数字一个分」去比
+        领先量**——这一步不能反过来。若不先按数字聚合，同一个数字的第二份模板
+        （分数比第一份略低）会被误当成「次高的另一个候选」，把 `runner_up` 顶
+        到接近 `best_score`，于是同一个数字自己跟自己比出一个假的小领先量，
+        真正的数字反而被判定「领先不够」而读不出——这是本轮修复过程中先撞上的
+        一个真实 bug，用来提醒往后别把「候选」的粒度搞错。
+        """
+        normalized = _normalize(glyph)
+        best_digit: str | None = None
+        best_score = 0.0
+        runner_up = 0.0
+        for digit, templates in self._templates.items():
+            score = max(
+                float(cv2.matchTemplate(normalized, template, cv2.TM_CCOEFF_NORMED).max())
+                for template in templates
+            )
+            if score > best_score:
+                runner_up = best_score
+                best_digit, best_score = digit, score
+            elif score > runner_up:
+                runner_up = score
+
+        if best_digit is None or best_score < self._threshold:
+            return None
+        if best_score - runner_up < self._min_lead:
+            # 没有一个候选明显甩开其他候选——很可能是没有字模的数字撞上了
+            # 某个已知数字，宁可读不出也不猜（见模块说明的 18885 实测教训）。
+            return None
+        return best_digit
 
 
 class ReforgeDetector:
@@ -348,23 +525,26 @@ class ReforgeDetector:
                 self._matcher.register(name, image.convert("RGB"))
 
         material_root = shot_root if shot_root is not None else _PROJECT_ROOT
-        self._owned_reader = TextRecognizer(
+        self._owned_reader = _MaterialDigitRecognizer(
             templates=_build_material_templates(
                 _MATERIAL_OWNED_SAMPLES,
                 MATERIAL_OWNED_REGION,
                 green_digit_mask,
                 project_root=material_root,
+                expected_missing=MATERIAL_OWNED_MISSING_DIGITS,
             ),
             mask=green_digit_mask,
         )
-        self._cost_reader = TextRecognizer(
+        self._cost_reader = _MaterialDigitRecognizer(
             templates=_build_material_templates(
                 _MATERIAL_COST_SAMPLES,
                 MATERIAL_COST_REGION,
                 dark_digit_mask,
                 project_root=material_root,
+                expected_missing=MATERIAL_COST_MISSING_DIGITS,
             ),
             mask=dark_digit_mask,
+            valid_digit_counts=MATERIAL_COST_VALID_DIGIT_COUNTS,
         )
 
     def _read_panel(self, reference: Image.Image, rows: tuple[Region, ...]) -> EffectPanel:
