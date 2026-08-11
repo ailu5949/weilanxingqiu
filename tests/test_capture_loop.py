@@ -11,7 +11,9 @@ import unittest
 
 from PIL import Image
 
-from wechat_helper.capture_loop import CaptureLoopStep
+from unittest import mock
+
+from wechat_helper.capture_loop import MEMORY_WARN_INTERVAL_MS, CaptureLoopStep
 from wechat_helper.runtime import RuntimeController, RuntimeState
 
 
@@ -283,6 +285,185 @@ class 找窗口和切前台也不许把线程带走Tests(unittest.TestCase):
 
         self.assertIsNone(step.run_once())
         self.assertIs(controller.state, RuntimeState.PAUSED)
+
+
+class 内存不足不能把整晚挂机停掉Tests(unittest.TestCase):
+    """`MemoryError` 与「意料之外的异常」是两回事，不能共用 `pause_tick_error`。
+
+    实机 2026-08-11 14:09:40：
+
+        ERRO 处理画面时发生异常：Unable to allocate 1.91 MiB for an array
+             with shape (1116, 598, 3) and data type uint8
+
+    查下来**不是本程序占太多**：那一刻它自己只有 948 MB，而整台机器的提交量
+    是 60.4/61.6 GB（98.1%），洞在内核分页池——32.3 GB，正常量的三十倍。
+    物理内存当时还空着 12.6 GB，64 位进程连 1.91 MiB 都分配不出来，只可能是
+    撞上了提交上限。
+
+    **不暂停，继续重试**，判据与截图失败那支一致：这是整台机器的临时状态，
+    别的进程退出就缓过来了，而挂机的前提正是人不在电脑前——暂停等于整晚白挂。
+
+    与截图那支**刻意不同的两点**：
+
+    - 先 `gc.collect()` 再放手。崩的那一刻提交余量基本归零，而失败的分配只要
+      1.91 MiB——**这种边缘状态下，本程序自己吐出几十兆是有可能救回来的**。
+    - **不是只记一条，而是每隔 `MEMORY_WARN_INTERVAL_MS` 再记一次。** 截图那边
+      闩死是对的（人解锁就好了），这边不然：内核泄漏不会自愈，一条闩死之后
+      日志就是一片空白，而它解释的正是「接下来几小时什么都不会发生」。
+    """
+
+    class _会炸的一段:
+        """炸 `炸几次` 次 `MemoryError`，之后正常。"""
+
+        def __init__(self, 炸几次: int) -> None:
+            self.剩余 = 炸几次
+            self.次数 = 0
+
+        def _炸一下(self) -> None:
+            self.次数 += 1
+            if self.剩余 > 0:
+                self.剩余 -= 1
+                raise MemoryError("Unable to allocate 1.91 MiB for an array")
+
+    class _会炸的识别(_会炸的一段):
+        def __call__(self, frame, timestamp_ms):
+            self._炸一下()
+            return None
+
+    class _会炸的截图(_会炸的一段):
+        def __call__(self, hwnd):
+            self._炸一下()
+            return Image.new("RGB", (598, 1116))
+
+    class _会炸的找窗口(_会炸的一段):
+        def __call__(self, title):
+            self._炸一下()
+            return 100
+
+    def _step(self, controller, *, now_ms=0.0, **overrides):
+        recorder = _Recorder()
+        self.当前时刻 = now_ms
+        step = CaptureLoopStep(
+            controller=controller,
+            find_window=lambda title: 100,
+            capture=recorder.capture,
+            tick=recorder.tick,
+            ensure_foreground=recorder.focus,
+            window_title="永远的蔚蓝星球",
+            focus_game_window=True,
+            clock=lambda: self.当前时刻,
+        )
+        for name, value in overrides.items():
+            setattr(step, f"_{name}", value)
+        return step, recorder
+
+    def test_识别时内存不足不暂停_下一帧还会再试(self):
+        controller = RuntimeController()
+        controller.start()
+        tick = self._会炸的识别(3)
+        step, _ = self._step(controller, tick=tick)
+
+        for _ in range(4):
+            step.run_once()
+
+        self.assertIs(controller.state, RuntimeState.RUNNING, "暂停等于整晚白挂")
+        self.assertEqual(tick.次数, 4, "暂停了就不会再试第四帧")
+
+    def test_内存不足时会先回收一次(self):
+        controller = RuntimeController()
+        controller.start()
+        step, _ = self._step(controller, tick=self._会炸的识别(1))
+
+        with mock.patch("wechat_helper.capture_loop.gc.collect") as collect:
+            step.run_once()
+
+        collect.assert_called_once()
+
+    def test_间隔之内只记一条(self):
+        """每帧刷一行的话，人回来看到几千行同样的话，真正的线索被冲掉。"""
+        controller = RuntimeController()
+        controller.start()
+        step, _ = self._step(controller, tick=self._会炸的识别(5))
+
+        with self.assertLogs("wechat_helper.capture_loop", level="WARNING") as logs:
+            for _ in range(5):
+                step.run_once()
+
+        self.assertEqual(len(logs.records), 1, f"记了 {len(logs.records)} 条")
+
+    def test_间隔到了要再记一条(self):
+        """一条闩死之后日志一片空白，而内核泄漏不会自愈——这正是最难查的形态。"""
+        controller = RuntimeController()
+        controller.start()
+        step, _ = self._step(controller, tick=self._会炸的识别(99))
+
+        with self.assertLogs("wechat_helper.capture_loop", level="WARNING") as logs:
+            step.run_once()
+            self.当前时刻 += MEMORY_WARN_INTERVAL_MS - 1
+            step.run_once()
+            self.当前时刻 += 1
+            step.run_once()
+
+        self.assertEqual(len(logs.records), 2, f"记了 {len(logs.records)} 条")
+
+    def test_缓过来了要说一句_之后再不足重新记(self):
+        controller = RuntimeController()
+        controller.start()
+        tick = self._会炸的识别(1)
+        step, _ = self._step(controller, tick=tick)
+
+        with self.assertLogs("wechat_helper.capture_loop", level="INFO") as logs:
+            step.run_once()          # 不足，记一条 WARNING
+            step.run_once()          # 缓过来了，记一条 INFO
+            tick.剩余 = 1
+            step.run_once()          # 又不足，间隔还没到但闩已复位，要再记一条
+
+        级别 = [record.levelname for record in logs.records]
+        self.assertEqual(级别, ["WARNING", "INFO", "WARNING"], f"实际是 {级别}")
+
+    def test_截图时内存不足记的是内存那条_不是截不到图(self):
+        """两种成因要采取的行动完全不同：一个等系统缓过来，一个等人解锁。"""
+        controller = RuntimeController()
+        controller.start()
+        step, _ = self._step(controller, capture=self._会炸的截图(1))
+
+        with self.assertLogs("wechat_helper.capture_loop", level="WARNING") as logs:
+            step.run_once()
+
+        self.assertNotIn("截不到图", logs.records[0].getMessage())
+        self.assertIn("内存", logs.records[0].getMessage())
+
+    def test_找窗口时内存不足也不暂停(self):
+        """同一种系统状态，不该因为先在哪一句分配失败而得出不同处置。
+
+        那两句抛别的异常仍然暂停（`pause_tick_error`）——变的只是 `MemoryError`
+        这一类，理由是它与「ctypes 意料之外地炸了」根本不是一回事。
+        """
+        controller = RuntimeController()
+        controller.start()
+        find = self._会炸的找窗口(1)
+        step, recorder = self._step(controller, find_window=find)
+
+        step.run_once()
+        step.run_once()
+
+        self.assertIs(controller.state, RuntimeState.RUNNING)
+        self.assertEqual(recorder.ticks, 1, "第二帧该照常干活")
+
+    def test_别的异常照旧暂停(self):
+        """这次改的只是 `MemoryError` 一类，纵深防御那条不能被顺手拆掉。"""
+        controller = RuntimeController()
+        controller.start()
+
+        def boom(frame, timestamp_ms):
+            raise RuntimeError("识别炸了")
+
+        step, _ = self._step(controller, tick=boom)
+
+        step.run_once()
+
+        self.assertIs(controller.state, RuntimeState.PAUSED)
+        self.assertEqual(controller.last_action, "pause_tick_error")
 
 
 if __name__ == "__main__":
