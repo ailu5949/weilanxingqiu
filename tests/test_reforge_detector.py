@@ -29,14 +29,16 @@ def _读(名字: str):
 
 
 class 选中部位Tests(unittest.TestCase):
-    """四张不同截图，选中的是四个不同部位——这就是留出验证。"""
+    """六张不同截图，选中的是六个不同部位——这就是留出验证（六个部位全覆盖）。"""
 
-    def test_四张图各认出各自选中的那一个(self):
+    def test_六张图各认出各自选中的那一个(self):
         for 名字, 部位 in (
             ("04洗炼页面.png", "皇冠"),
             ("银币装示例.png", "号角"),
             ("ScreenShot_2026-08-11_151818_460.png", "戒指"),
             ("ScreenShot_2026-08-11_151842_877.png", "靴子"),
+            ("ScreenShot_2026-08-11_151758_636.png", "项链"),
+            ("ScreenShot_2026-08-11_151852_174.png", "铠甲"),
         ):
             with self.subTest(名字=名字):
                 self.assertEqual(_读(名字).selected_slot, 部位)
