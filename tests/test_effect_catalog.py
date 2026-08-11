@@ -10,10 +10,12 @@
 """
 from __future__ import annotations
 
+import importlib
 import tempfile
 import unittest
 from pathlib import Path
 
+from wechat_helper import effect_catalog
 from wechat_helper.effect_catalog import (
     EFFECT_NO_TEMPLATE,
     EFFECT_OK,
@@ -21,6 +23,7 @@ from wechat_helper.effect_catalog import (
     classify_effect,
     effects_without_templates,
 )
+from wechat_helper.policy import reforge_policy
 
 
 class 素材即权威Tests(unittest.TestCase):
@@ -63,6 +66,37 @@ class 缺模板判定Tests(unittest.TestCase):
             self.assertEqual(
                 effects_without_templates(["两条属性", "三条属性"], root=Path(tmp)), ()
             )
+
+
+class 单一权威Tests(unittest.TestCase):
+    """`_COUNT_TARGETS` 只能有一份权威（`reforge_policy.COUNT_TARGETS`），
+    钉住「两处不再各写一份」——评审原文：日后 `reforge_policy` 新增第三个数
+    条数目标，`effect_catalog` 若各写一份就不会同步感知，会把新目标误判成
+    `EFFECT_NO_TEMPLATE`，把一个不存在的问题报给使用者。
+    """
+
+    def test_特效那份就是reforge_policy的key集合(self):
+        self.assertEqual(
+            effect_catalog._COUNT_TARGETS, frozenset(reforge_policy.COUNT_TARGETS)
+        )
+
+    def test_reforge_policy新增数条数目标后effect_catalog跟着变(self):
+        original = dict(reforge_policy.COUNT_TARGETS)
+        try:
+            reforge_policy.COUNT_TARGETS["四条属性"] = 4
+            reloaded = importlib.reload(effect_catalog)
+            with tempfile.TemporaryDirectory() as tmp:
+                # 改一处（reforge_policy），另一处（effect_catalog）跟着变：
+                # 新目标不再需要名字模板就应该被判「可用」，不必改
+                # effect_catalog.py 一个字。
+                self.assertEqual(
+                    reloaded.effects_without_templates(["四条属性"], root=Path(tmp)),
+                    (),
+                )
+        finally:
+            reforge_policy.COUNT_TARGETS.clear()
+            reforge_policy.COUNT_TARGETS.update(original)
+            importlib.reload(effect_catalog)
 
 
 if __name__ == "__main__":

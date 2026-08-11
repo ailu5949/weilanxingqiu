@@ -22,8 +22,16 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
-#: 数条数的两个目标 → 它要求的最低条数。
-_COUNT_TARGETS = {"两条属性": 2, "三条属性": 3}
+#: 数条数的两个目标 → 它要求的最低条数。**这是唯一权威**——`effect_catalog`
+#: 判定「这个目标要不要模板」时也要认这同一份名单（数条数的目标靠粉色徽章，
+#: 不靠名字模板），两处各写一份的话，日后这里加第三个数条数目标，
+#: `effect_catalog` 不会同步感知，会把新目标误判成缺模板、把不存在的问题
+#: 报给使用者——与 `min_heroes_on_board`、`merge_rules` 那几次「同一判据散成
+#: 多处、校验照过、日志安静」的实机故障同一类。放在这里而不是反过来（让
+#: 本模块 import `effect_catalog`）：`policy/` 是纯逻辑层，不依赖素材/识别层，
+#: 这条边界不能因为一份名单而破例；`effect_catalog` 依赖 `policy/` 不违反这条
+#: 边界（policy 本身不因此多任何依赖），方向只能是这一侧。
+COUNT_TARGETS: dict[str, int] = {"两条属性": 2, "三条属性": 3}
 
 
 @dataclass(frozen=True)
@@ -88,7 +96,7 @@ def goal_met(panel: EffectPanel, targets: Sequence[str], *, match_all: bool) -> 
 
 
 def _one_target_met(panel: EffectPanel, target: str) -> bool:
-    least = _COUNT_TARGETS.get(target)
+    least = COUNT_TARGETS.get(target)
     if least is not None:
         return panel.count >= least
     return target in panel.names

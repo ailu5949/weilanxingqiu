@@ -16,6 +16,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from wechat_helper.policy.reforge_policy import COUNT_TARGETS
+
 #: 特效名字模板目录（仓库根下的 `装备特效/`）。文件名去掉 `.png` 就是特效名。
 #: 与 `friend_catalog.DEFAULT_FRIEND_ROOT`、`game_catalog.DEFAULT_HERO_ASSET_ROOT`
 #: 同一种写法——`wechat_helper/paths.py` 没有名为 `asset_root` 的函数，公共库
@@ -25,8 +27,12 @@ DEFAULT_EFFECT_ROOT = Path(__file__).resolve().parents[1] / "装备特效"
 EFFECT_OK = "可用"
 EFFECT_NO_TEMPLATE = "缺模板"
 
-#: 这两个目标数的是粉色徽章的条数，与名字模板无关，永远不算缺模板。
-_COUNT_TARGETS = frozenset({"两条属性", "三条属性"})
+#: 这两个目标数的是粉色徽章的条数，与名字模板无关，永远不算缺模板。**只取
+#: `reforge_policy.COUNT_TARGETS` 的 key 集合，不在这里另写一份**——那份才是
+#: 权威（它同时记着每个目标要求的最低条数，这里只需要「要不要模板」），两处
+#: 各写一份的话，`reforge_policy` 日后加第三个数条数目标，这里不会同步感知，
+#: 会把新目标误判成缺模板、报一个不存在的问题给使用者。
+_COUNT_TARGETS = frozenset(COUNT_TARGETS)
 
 
 def available_effects(root: Path | None = None) -> tuple[str, ...]:
@@ -55,7 +61,10 @@ def effects_without_templates(
 
     与缺卡片模板的技能、缺字模的难度层同类：`--check`、运行日志、配置界面
     三处都要点名。
+
+    **只扫一次目录**（`skill_catalog.entries_without_templates` 同一路数），
+    不对每个名字各调一次 `classify_effect`——那样会为列表里的每一项都重新
+    `glob` 一遍目录，条目越多重复扫描越多。
     """
-    return tuple(
-        name for name in names if classify_effect(name, root=root) == EFFECT_NO_TEMPLATE
-    )
+    known = set(available_effects(root)) | _COUNT_TARGETS
+    return tuple(name for name in names if name not in known)
