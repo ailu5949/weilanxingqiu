@@ -118,6 +118,15 @@ class 特效名字Tests(unittest.TestCase):
     def test_号角那张的洗炼前认出银币装(self):
         self.assertIn("银币装", _读("银币装示例.png").before.names)
 
+    def test_留出图上也认出银币装(self):
+        # `装备特效/银币装.png` 模板是从「银币装示例.png」裁出来的，那一张自比
+        # 1.000 什么也证明不了。`ScreenShot_2026-08-11_151833_414.png` 是**另一
+        # 个文件**（md5 不同，Task 3 当初就是拿它做留出验证的那一张），程序
+        # 从没见过这张截图的像素，认出来才是真正的证据——而不是「等下一张截图」。
+        快照 = _读("ScreenShot_2026-08-11_151833_414.png")
+        self.assertIn("银币装", 快照.before.names)
+        self.assertEqual(快照.before.count, 1)
+
     def test_没有银币装的那几张不会误认(self):
         for 名字 in (
             "04洗炼页面.png",
