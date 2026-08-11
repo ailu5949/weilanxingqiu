@@ -166,6 +166,141 @@ class DailyTaskSettings:
     startup_first: bool = False
 
 
+#: 六个装备部位。**顺序即执行顺序**，由游戏里底部六个图标从左到右定死，
+#: 与使用者勾选的先后无关——写成「按勾选顺序」的话，同一份配置换个写法就换个行为。
+REFORGE_SLOTS = ("项链", "戒指", "皇冠", "号角", "靴子", "铠甲")
+
+#: 四个洗炼目标。前两个数特效条数，后两个比特效名字。
+REFORGE_TARGETS = ("两条属性", "三条属性", "银币装", "图腾装")
+
+REFORGE_MATCH_ANY = "任一满足"
+REFORGE_MATCH_ALL = "同时满足"
+
+#: 「图腾洗炼」启用时必须写全的项。理由与 `_CLAIM_REQUIRED_FIELDS` 一字不差：
+#: 只写一半、剩下的悄悄取默认，会让「这项到底怎么设的」需要同时记住默认值才拼得出来。
+_REFORGE_REQUIRED_FIELDS = ("洗炼位置", "洗炼目标", "目标判定")
+
+_MISC_SECTION = "杂项任务"
+_REFORGE_SECTION = "杂项任务 → 图腾洗炼"
+
+
+@dataclass(frozen=True)
+class TotemReforgeSettings:
+    """图腾洗炼：洗哪几个部位、洗成什么样。"""
+
+    enabled: bool = False
+    #: 要洗的部位，已按 `REFORGE_SLOTS` 归一化排序。
+    slots: tuple[str, ...] = ()
+    #: 洗炼目标，已按 `REFORGE_TARGETS` 归一化排序。
+    targets: tuple[str, ...] = ()
+    #: True = 「同时满足」，False = 「任一满足」。
+    match_all: bool = False
+
+
+@dataclass(frozen=True)
+class MiscTaskSettings:
+    """杂项任务。**它开着时本次运行整块跳过合作模式**，见 `engine_router`。
+
+    与日常任务并列、与合作模式互斥：人在洗炼页时进不了副本，这两件事表达不出
+    「同时做」。
+    """
+
+    enabled: bool = False
+    reforge: TotemReforgeSettings = TotemReforgeSettings()
+
+    @property
+    def active(self) -> bool:
+        """这条流水线到底有没有事情做。
+
+        **必须看全两层。** 只看 `enabled` 的话，「开了杂项、关了洗炼」会静静地
+        既不洗炼也不打副本（合作模式被跳过了，而杂项这边无事可做），
+        而日志一切正常——`_daily_enabled` 那次「只看自动采矿」的翻版。
+        """
+        return self.enabled and self.reforge.enabled
+
+
+def _parse_string_set(
+    value: object, *, section: str, field: str, allowed: tuple[str, ...]
+) -> tuple[str, ...]:
+    """解析一个「从固定清单里挑几项」的数组，按清单顺序归一化。
+
+    重复项**当场报错**而不是去重：与技能优先级里重复条目报错同一条——
+    悄悄去重会让「我明明写了两遍」和「我写错了一个」长得一样。
+    """
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ConfigError(f"用户设置的「{section} → {field}」必须是字符串数组")
+    seen: list[str] = []
+    for item in value:
+        if item not in allowed:
+            raise ConfigError(
+                f"用户设置的「{section} → {field}」里有不认识的项「{item}」，"
+                f"只能是：{'、'.join(allowed)}"
+            )
+        if item in seen:
+            raise ConfigError(
+                f"用户设置的「{section} → {field}」里「{item}」写了不止一次"
+            )
+        seen.append(item)
+    if not seen:
+        raise ConfigError(
+            f"用户设置的「{section} → {field}」不能为空——一个都不勾的话，"
+            f"这一项表达不出任何东西"
+        )
+    return tuple(name for name in allowed if name in seen)
+
+
+def _parse_totem_reforge(value: object) -> TotemReforgeSettings:
+    """解析并校验「图腾洗炼」。
+
+    **关着时不校验里面**：人把开关关掉之后不该被里面的旧内容拦住，
+    与「外层关着时不看内层」同一条。
+    """
+    if value is None:
+        return TotemReforgeSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_REFORGE_SECTION}」必须是对象")
+    enabled = value.get("启用")
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"用户设置的「{_REFORGE_SECTION} → 启用」必须是 true 或 false")
+    if not enabled:
+        return TotemReforgeSettings()
+
+    for name in _REFORGE_REQUIRED_FIELDS:
+        if name not in value:
+            raise ConfigError(f"用户设置的「{_REFORGE_SECTION}」缺少「{name}」")
+
+    slots = _parse_string_set(
+        value["洗炼位置"], section=_REFORGE_SECTION, field="洗炼位置", allowed=REFORGE_SLOTS
+    )
+    targets = _parse_string_set(
+        value["洗炼目标"], section=_REFORGE_SECTION, field="洗炼目标", allowed=REFORGE_TARGETS
+    )
+    mode = value["目标判定"]
+    if mode not in (REFORGE_MATCH_ANY, REFORGE_MATCH_ALL):
+        raise ConfigError(
+            f"用户设置的「{_REFORGE_SECTION} → 目标判定」只能是"
+            f"「{REFORGE_MATCH_ANY}」或「{REFORGE_MATCH_ALL}」"
+        )
+    return TotemReforgeSettings(
+        enabled=True, slots=slots, targets=targets, match_all=mode == REFORGE_MATCH_ALL
+    )
+
+
+def _parse_misc_tasks(value: object) -> MiscTaskSettings:
+    """解析并校验「杂项任务」。**整节可缺 = 整块关掉。**"""
+    if value is None:
+        return MiscTaskSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_MISC_SECTION}」必须是对象")
+    enabled = value.get("启用")
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"用户设置的「{_MISC_SECTION} → 启用」必须是 true 或 false")
+    if not enabled:
+        # 外层关着时里面不校验——同上。
+        return MiscTaskSettings(enabled=False)
+    return MiscTaskSettings(enabled=True, reforge=_parse_totem_reforge(value.get("图腾洗炼")))
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
     """运行时配置：窗口信息、热键、截图、置信度、组队路线与各项行为开关。
@@ -298,6 +433,8 @@ class RuntimeConfig:
     daily_compass_file: Path
     #: 日常任务（目前只有矿鼠之家）。与合作模式并列，可以只开其中一个。
     daily_tasks: DailyTaskSettings
+    #: 杂项任务。**可整节缺**（= 整块关掉）。它 `active` 时本次运行整块跳过合作模式。
+    misc_tasks: MiscTaskSettings = MiscTaskSettings()
     #: 日志要不要带明细（页面状态、动作意图、每一帧的合成决策）。
     #:
     #: **可缺省，默认关**：这一项是后加的，设成必填会让升级前写好的用户设置直接
@@ -998,14 +1135,16 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         if not isinstance(coop[name], bool):
             raise ConfigError(f"用户设置的「合作模式 → {name}」必须是 true 或 false")
     daily_tasks = _parse_daily_tasks(data["日常任务"])
+    misc_tasks = _parse_misc_tasks(data.get("杂项任务"))
 
-    if not coop["启用"] and not daily_tasks.enabled:
+    if not coop["启用"] and not daily_tasks.enabled and not misc_tasks.active:
         # 原先这里是「合作模式关掉就报错」，理由写的是「目前只实现了合作模式
         # 这一项」。日常任务落地之后那个理由失效了：只跑采矿是个说得通的配置。
-        # 现在拦的是**两个都关掉**——那才是真正的什么都不做。
+        # 杂项任务落地之后再扩一次：只做图腾洗炼同样说得通。现在拦的是
+        # **三个都关掉**——那才是真正的什么都不做。
         raise ConfigError(
-            "用户设置的「合作模式 → 启用」与「日常任务 → 启用」都是 false，"
-            "那等于什么都不做。至少打开一个"
+            "用户设置的「合作模式 → 启用」「日常任务 → 启用」「杂项任务」三者全是"
+            "关着的，程序没有任何事情可做。至少开一个"
         )
 
     if (
@@ -1072,6 +1211,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "accept_battle_invite": coop["接受战斗邀请"],
         "roles": _parse_roles(coop, path, preset_root),
         "daily_tasks": daily_tasks,
+        "misc_tasks": misc_tasks,
     }
 
 
@@ -1214,6 +1354,7 @@ def load_runtime_config(
         daily_progress_file=writable_path(daily_progress_file),
         daily_compass_file=writable_path(daily_compass_file),
         daily_tasks=user["daily_tasks"],
+        misc_tasks=user["misc_tasks"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,
