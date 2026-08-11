@@ -82,6 +82,20 @@ def dark_digit_mask(rgb: np.ndarray) -> np.ndarray:
     return ((value < 150) & (saturation < 120)).astype(np.uint8)
 
 
+def green_digit_mask(rgb: np.ndarray) -> np.ndarray:
+    """洗炼页材料行「拥有量」那半——**浅底绿字**，游戏里第三套数字样式。
+
+    游戏里同时有三套数字（深底白/红字、浅底深字、这里的浅底绿字），掩码选错
+    整行会被滤成空白——「今日可购买」那次就是拿白字掩码去切深字。加新读数点
+    之前先确认该用哪套：这里量的是洗炼页材料行左半截，实测核心像素
+    hue≈61~62（PIL 0~255 刻度）、sat 174~195、val 133~139；背景（含金色图标的
+    误伤区）hue 114 或 sat<45，都在这个范围之外。门槛按此取，两侧都留了余量。
+    """
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    hue, sat, val = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    return ((hue > 35) & (hue < 95) & (sat > 80) & (val > 80)).astype(np.uint8)
+
+
 def _segment(rgb: np.ndarray, mask=None) -> list[_Glyph]:
     """切出区域内的字形，按从左到右排列。"""
     count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(

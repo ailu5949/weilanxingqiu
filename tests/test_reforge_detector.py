@@ -112,6 +112,37 @@ class 特效条数Tests(unittest.TestCase):
         self.assertEqual(快照.before.count, 3)
 
 
+class 材料行Tests(unittest.TestCase):
+    """材料行身兼两职：既是刹车，也是「在不在洗」的心跳。
+
+    它读不出等于两件事同时失明——所以这几条不是可选项。
+    """
+
+    def test_三张截图的拥有量与花费都读得出(self):
+        for 名字, 拥有, 花费 in (
+            ("04洗炼页面.png", 19885, 430),
+            ("ScreenShot_2026-08-11_151818_460.png", 19885, 438),
+            ("银币装示例.png", 15869, 1194),
+        ):
+            with self.subTest(名字=名字):
+                快照 = _读(名字)
+                self.assertEqual(快照.material_owned, 拥有)
+                self.assertEqual(快照.material_cost, 花费)
+
+    def test_四位数的花费也读得出(self):
+        # 内容居中，位数一多整体会移位——与波次胶囊那次同一个坑。
+        self.assertEqual(_读("银币装示例.png").material_cost, 1194)
+
+    def test_原生尺寸与缩放后读到同一个数(self):
+        with Image.open(_截图 / "04洗炼页面.png") as image:
+            原图 = image.convert("RGB")
+        缩放 = 原图.resize((598, 1116), Image.LANCZOS)
+        自动 = ReforgeDetector()
+        self.assertEqual(
+            自动.detect(原图).material_owned, 自动.detect(缩放).material_owned
+        )
+
+
 class 特效名字Tests(unittest.TestCase):
     """名字靠模板。目前库里只有「银币装」。"""
 

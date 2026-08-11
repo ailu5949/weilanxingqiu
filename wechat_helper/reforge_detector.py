@@ -76,6 +76,13 @@ from PIL import Image
 from wechat_helper import effect_catalog
 from wechat_helper.cv_matcher import TemplateMatcher
 from wechat_helper.policy.reforge_policy import EffectPanel, ReforgeSnapshot
+from wechat_helper.text_recognizer import (
+    TextRecognizer,
+    _normalize,
+    _segment,
+    dark_digit_mask,
+    green_digit_mask,
+)
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 logger = logging.getLogger(__name__)
@@ -98,6 +105,59 @@ SLOT_REGIONS: dict[str, Region] = {
 AUTO_CHECK_REGION = Region(0.7736, 0.6615, 0.0428, 0.0231)
 REFORGE_BUTTON_REGION = Region(0.5544, 0.6894, 0.3137, 0.0644)
 REPLACE_BUTTON_REGION = Region(0.1337, 0.6894, 0.3155, 0.0644)
+
+#: 材料行「19885/430」——左边拥有量、右边单次花费，中间的斜杠不读（见模块说明
+#: 「材料行」一节）。**两个区域分别裁、分别读**，不整行一次读：
+#: `TextRecognizer.read_int` 遇到任何认不出的字形（斜杠首当其冲）就整体返回
+#: `None`，含在同一个区域里就会把两个数一起读丢。
+#:
+#: 量法：561×1040 原生截图，逐列扫描两套颜色签名分别定位。**这一行会整体左右
+#: 移动**——花费从 3 位变 4 位时，图标+拥有量+斜杠+花费作为一个整体左移约
+#: 5~6px（同一份 4 位花费样本里，拥有量固定还是 5 位，可见移动只跟花费位数有关，
+#: 与拥有量本身的数值/位数无关）。这意味着「拥有量结尾」与「花费开头」在两种
+#: 位数下的绝对像素位置会交叉：3 位花费时拥有量结尾在 x372、斜杠到 x379；4 位
+#: 花费时斜杠只到 x374，花费数字提前到 x377 起——**没有一条静态分界线能同时
+#: 「刚好包住拥有量末位」又「刚好避开斜杠」**，两种情况物理上重叠。
+#: 靠颜色而不是靠边界解决：拥有量是绿色（hue 61~62），斜杠与花费同为深橄榄色
+#: （hue 27~28）——`MATERIAL_OWNED_REGION` 就算画得比较宽、越过了斜杠的位置，
+#: `green_digit_mask` 也不会把斜杠切进来（色相不对）。但斜杠与花费**同色**，
+#: 这条对花费这一侧不成立，所以 `MATERIAL_COST_REGION` 的左边界改成靠位置：
+#: 取在两种位数下斜杠的最右延伸（04 型 x379）之后——4 位花费时会因此切掉首位
+#: 数字最左 3 像素（377→380），但该数字本体还剩 5/8 宽；由于字模也是用**同一个
+#: 区域**裁出来的，切法在取材与识别时完全一致，实测端到端仍然读对（见
+#: `_MATERIAL_COST_SAMPLES` 里 `1194` 那一条）。
+#:
+#: 图标本身会带来另一个陷阱：图标（金色/青色宝石）边缘反锯齿像素偶尔落进
+#: `green_digit_mask` 的色相范围，形成一个与数字同高、同长宽比的假「字形」
+#: （实测 12×17px，数字本体约 9~10×14px，长宽比 0.2~1.2 区间内，`_segment` 的
+#: 现有过滤器挡不住它）。`MATERIAL_OWNED_REGION` 左边界取在两种位数下图标假字形
+#: 的最右延伸（x306）之后，留出安全边。
+MATERIAL_OWNED_REGION = Region(313 / 561, 690 / 1040, 64 / 561, 22 / 1040)
+#: 材料行「花费」那半——浅底深橄榄字。**复用现成的 `dark_digit_mask`**：
+#: 实测核心像素 sat 80~88、val 102~155（少数反锯齿边缘到 val≈180），落在它
+#: `val<150 & sat<120` 的判据里；混进同一裁剪框的绿色拥有量（sat 174~195）
+#: 天然被 `sat<120` 挡在外面，图标（val 241）被 `val<150` 挡在外面——三张取材
+#: 截图 + 三张留出截图端到端全部读对，不必像拥有量那半一样新增一套掩码。
+MATERIAL_COST_REGION = Region(380 / 561, 690 / 1040, 42 / 561, 22 / 1040)
+
+#: 材料行拥有量字模来源。**特意不用 `材料行Tests` 测试的那三张截图**
+#: （`04洗炼页面.png`、`ScreenShot_2026-08-11_151818_460.png`、
+#: `银币装示例.png`）——用它们建模板再拿它们去测，分数再高也只是自比，见
+#: `_NAME_MIN_SCORE` 那次「正例的留出验证也已经做了」同一条。字形覆盖只到
+#: `{1,5,6,8,9}`——15 张取材截图翻遍，材料行从没出现过数字 7（0/2/3/4 只出现在
+#: 花费那半），配不到的数字读不出、不猜（同 `invite_layer_reader` 缺 4/6 那次）。
+_MATERIAL_OWNED_SAMPLES = (
+    ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151826_713.png", "19885"),
+    ("用户游戏截图/装备洗炼/05对应位置装备洗炼前先勾选自动洗炼.png", "15869"),
+)
+#: 材料行花费字模来源，同样避开三张测试截图。字形覆盖到
+#: `{0,1,2,3,4,5,8,9}`，缺 6、7。
+_MATERIAL_COST_SAMPLES = (
+    ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151826_713.png", "430"),
+    ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151842_877.png", "438"),
+    ("用户游戏截图/装备洗炼/05对应位置装备洗炼前先勾选自动洗炼.png", "502"),
+    ("用户游戏截图/装备洗炼/ScreenShot_2026-08-11_151833_414.png", "1194"),
+)
 
 #: 选中角框的黄色占比门槛。实测（六张已知选中部位的截图 × 六个槽位，共 36 个数，
 #: 六个部位——项链/戒指/皇冠/号角/靴子/铠甲——全部覆盖，这是真正的留出验证，
@@ -235,10 +295,50 @@ def _match_effect_name(matcher: TemplateMatcher, effect_names: tuple[str, ...],
     return best_name
 
 
+#: 项目根：与 `effect_catalog.DEFAULT_EFFECT_ROOT`、`text_recognizer._PROJECT_ROOT`
+#: 同一条 `Path(__file__).resolve().parents[1]`——PyInstaller 打包下正好指向解包
+#: 根目录，源码模式下就是仓库根，一个字都不用改（见 `wechat_helper/paths.py`）。
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _build_material_templates(
+    samples: tuple[tuple[str, str], ...],
+    region: Region,
+    mask,
+    *,
+    project_root: Path,
+) -> dict[str, list]:
+    """从材料行取材截图裁出字模。**缺字形不报错**——见模块说明「材料行」一节，
+    材料行 15 张取材翻遍也没出现过数字 7，读不出就是读不出，不猜（与
+    `mine_detector._build_quota_templates` 同一条）。
+
+    与 `TextRecognizer.build()` 不同：那边为战斗页数字要求 0~9 全覆盖、
+    缺一个就报错，因为那是唯一一套通用数字模板；这里是专用给材料行的窄字模，
+    覆盖不全是已知且被记录的事实，不该让程序连门都进不去。
+    """
+    templates: dict[str, list] = {}
+    for relative_path, label in samples:
+        path = project_root / relative_path
+        with Image.open(path) as source:
+            frame = _to_reference(source.convert("RGB"))
+        rgb = np.asarray(frame.crop(region.to_pixels(*frame.size)))
+        glyphs = _segment(rgb, mask)
+        if len(glyphs) != len(label):
+            raise ValueError(
+                f"材料行字模切分与标注不符：{relative_path} 标注「{label}」"
+                f"（{len(label)} 位），实际切出 {len(glyphs)} 个字形"
+            )
+        for digit, glyph in zip(label, glyphs):
+            templates.setdefault(digit, []).append(_normalize(glyph.image))
+    return templates
+
+
 class ReforgeDetector:
     """洗炼页这一帧看见了什么。"""
 
-    def __init__(self, *, effect_root: Path | None = None) -> None:
+    def __init__(
+        self, *, effect_root: Path | None = None, shot_root: Path | None = None
+    ) -> None:
         self._effect_names = effect_catalog.available_effects(effect_root)
         self._matcher = TemplateMatcher()
         root = effect_root if effect_root is not None else effect_catalog.DEFAULT_EFFECT_ROOT
@@ -246,6 +346,26 @@ class ReforgeDetector:
             path = Path(root) / f"{name}.png"
             with Image.open(path) as image:
                 self._matcher.register(name, image.convert("RGB"))
+
+        material_root = shot_root if shot_root is not None else _PROJECT_ROOT
+        self._owned_reader = TextRecognizer(
+            templates=_build_material_templates(
+                _MATERIAL_OWNED_SAMPLES,
+                MATERIAL_OWNED_REGION,
+                green_digit_mask,
+                project_root=material_root,
+            ),
+            mask=green_digit_mask,
+        )
+        self._cost_reader = TextRecognizer(
+            templates=_build_material_templates(
+                _MATERIAL_COST_SAMPLES,
+                MATERIAL_COST_REGION,
+                dark_digit_mask,
+                project_root=material_root,
+            ),
+            mask=dark_digit_mask,
+        )
 
     def _read_panel(self, reference: Image.Image, rows: tuple[Region, ...]) -> EffectPanel:
         """一个面板（洗炼前/洗炼后）三行特效：条数靠徽章，名字靠模板，两件事分开。"""
@@ -290,11 +410,16 @@ class ReforgeDetector:
         before = self._read_panel(reference, EFFECT_ROW_REGIONS_BEFORE)
         after = self._read_panel(reference, EFFECT_ROW_REGIONS_AFTER)
 
+        material_owned = self._owned_reader.read_int(reference, MATERIAL_OWNED_REGION)
+        material_cost = self._cost_reader.read_int(reference, MATERIAL_COST_REGION)
+
         return ReforgeSnapshot(
             selected_slot=selected,
             auto_checked=auto_checked,
             before=before,
             after=after,
+            material_owned=material_owned,
+            material_cost=material_cost,
             slot_points={name: 落点(region) for name, region in SLOT_REGIONS.items()},
             auto_point=落点(AUTO_CHECK_REGION),
             reforge_point=落点(REFORGE_BUTTON_REGION),
