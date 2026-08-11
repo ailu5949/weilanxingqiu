@@ -20,6 +20,42 @@
 本模块的六个区域全部量自 561×1040 的实机截图（`用户游戏截图/装备洗炼/`），
 用的是分数坐标，缩放由 `detect` 内部统一处理，不劳调用方。
 
+## 特效行：条数靠粉色徽章，名字靠模板，两件事分开
+
+版式固定：每个面板（洗炼前/洗炼后）先 3 行数值属性，后面跟 0~3 行特效。特效行
+前面是一个粉色 `[特效]` 徽章，后面是特效名字（「洗炼前」的名字右边还有一个锁图标，
+「洗炼后」没有）。
+
+**`count` 只数徽章，不看名字认不认得出**：`_BADGE_INSET` 卡的是行框里徽章那一小块
+的粉色占比，与名字模板库里有什么完全无关——将来给 `装备特效/` 补一张新模板，
+不会改变任何一次「这一行有没有特效」的判定。这是刻意的解耦（见
+`policy.reforge_policy.EffectPanel.names` 的说明）：条数用来判断目标达没达成
+（「两条属性」「三条属性」），认不出名字的行必须照样计进去，否则库里缺一张模板
+就会让「三条属性」永远判不成两条都不到。
+
+**`_NAME_INSET` 不含徽章、不含右侧锁图标**：锁只在「洗炼前」有，带上的话同一份
+`_NAME_INSET` 就没法同时套在两个面板上（`EFFECT_ROW_REGIONS_AFTER` 复用同一个
+inset）。
+
+**行框、徽章、名字三处的量法**：561×1040 原生截图上，用粉色（HSV hue 205~235，
+PIL 的 0~255 刻度，不是角度制——徽章实测像素 (200,70,171) 换算出来的色相约
+220~223）逐列扫描，找出三行的 y 坐标（行距 28px：558/586/614，行高 27px）；
+x 方向从卡片内容左边框（洗炼前 24px，洗炼后 290px，两个面板同宽 248px，
+差正好是卡片间距 266px）到右边框。徽章、名字两处 inset 是**相对行框自身**的
+比例（不是相对整帧）——这样 `EFFECT_ROW_REGIONS_BEFORE`/`_AFTER` 六个绝对位置
+不同的行框，可以共用同一份 `_BADGE_INSET`/`_NAME_INSET`。
+
+**名字模板要用与生产环境完全一致的裁法去裁**，否则自比也拿不到高分。
+`装备特效/银币装.png` 最初（Task 3）是从原始截图直接裁的一小块（72×25，紧贴
+文字边缘），与本模块 `_NAME_INSET` 裁出来的框（含少量背景留白，短名字如
+「银币装」右侧留白更多）版式不同——同一张截图，同样的「银币装」三个字，
+自比只有 0.107（比几张完全不含「银币装」的负例 0.166~0.275 还低），原因是
+`TemplateMatcher.match` 先把两边各自缩放到 64×64 再比，裁法不同 = 留白比例
+不同 = 缩放后文字的相对尺寸位置对不上，逐像素互相关自然崩掉。改成**直接从
+`_NAME_INSET` 实际裁出来的那一帧另存为模板**（走的是与生产环境一模一样的
+`_to_reference` → 行框裁剪 → 名字 inset 裁剪三步）后，自比变成 1.000（同一份
+像素）——这不是「调阈值调出来的」，是让模板与运行时的裁剪方式一致。
+
 ## 只能在洗炼页调用
 
 这是纯颜色判据（HSV 占比），不是模板匹配——比模板匹配更容易在无关页面上撞上
@@ -32,11 +68,14 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-from wechat_helper.policy.reforge_policy import ReforgeSnapshot
+from wechat_helper import effect_catalog
+from wechat_helper.cv_matcher import TemplateMatcher
+from wechat_helper.policy.reforge_policy import EffectPanel, ReforgeSnapshot
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 logger = logging.getLogger(__name__)
@@ -80,6 +119,62 @@ _SELECTED_MIN_YELLOW = 0.16
 #: 留出安全余量，同时远低于已勾的最小值）。
 _CHECKED_MIN_GREEN = 0.08
 
+#: 特效行框。版式固定：3 行数值 + 0~3 行特效，行距一致。
+#: 量法：561×1040 原生截图，粉色（hue 205~235）列扫描定出行的 y 坐标——三行
+#: 行距 28px（558/586/614 起），行高 27px；x 方向取卡片内容边框（洗炼前左边框
+#: 24px 起，洗炼后 290px 起，两个面板同宽 248px——差值 266px 正是两张卡片间距，
+#: 用同一批截图的徽章列位置互相验证过）。
+EFFECT_ROW_REGIONS_BEFORE = (
+    Region(24 / 561, 558 / 1040, 248 / 561, 27 / 1040),
+    Region(24 / 561, 586 / 1040, 248 / 561, 27 / 1040),
+    Region(24 / 561, 614 / 1040, 248 / 561, 27 / 1040),
+)
+EFFECT_ROW_REGIONS_AFTER = (
+    Region(290 / 561, 558 / 1040, 248 / 561, 27 / 1040),
+    Region(290 / 561, 586 / 1040, 248 / 561, 27 / 1040),
+    Region(290 / 561, 614 / 1040, 248 / 561, 27 / 1040),
+)
+
+#: 行框里粉色 `[特效]` 徽章那一小块（**相对行框自身**，不是相对整帧——见模块
+#: 说明「特效行」一节）。**有没有这一行看它**，与名字模板齐不齐无关。
+#: 量法：徽章像素实测 x∈[45,89)（行框内 248px 宽的 [21,65) 段），两侧各留几像素
+#: 反锯齿余量，得 [0.06, 0.28) → 折成 (x=0.06, width=0.22)。
+_BADGE_INSET = Region(0.06, 0.0, 0.22, 1.0)
+#: 行框里名字那一块。**不含徽章、不含右侧锁图标**——锁只在「洗炼前」有，
+#: 带上的话同一份 inset 就没法同时管两个面板。
+#: 量法：名字文字实测 x∈[96,175)（4 字名字的最大范围；`银币装`只有 3 字，
+#: 右侧留白更多），折成行内比例 [0.29, 0.61) → (x=0.29, width=0.32)。
+#: 锁图标在 x∈[227,244)（比例 0.82~0.89），留了十几像素安全边。
+_NAME_INSET = Region(0.29, 0.0, 0.32, 1.0)
+
+#: 粉色徽章的色相范围（PIL HSV 的 0~255 刻度，不是角度制）。
+#: 实测徽章像素 (200,70,171) 等换算出的色相约 220~223，取 205~235 留有余量。
+_BADGE_HUE = (205, 235)
+
+#: 徽章的粉色占比门槛。实测（本模块四张取材截图 × 六个行位，共 10 个「有」、
+#: 14 个「空」，`_read_panel` 走的就是这份数据）：**有**特效的行 0.323~0.357，
+#: **空**行稳定为 0.000——空档宽达 0.323，远超「明显空档」的要求，门槛随意
+#: 取在空档里即可，取 0.15（偏空一侧留足余量，同时远低于有特效组的最小值）。
+_BADGE_MIN_PINK = 0.15
+
+#: 名字模板的分数线与领先门槛。理由与 `UpgradeCardDetector._match` 一致：
+#: 光有最高分不够，还要领先次高分——否则会拿名字相近的特效去查目标（这里目前
+#: 只有一个模板，谈不上「相近」，但门槛不因模板数量少而放松）。
+#: 实测：库里目前只有「银币装」一个模板，`银币装示例.png` 自比（模板本身就是
+#: 从这一帧的 `_NAME_INSET` 裁出来的，见模块说明）1.000；三张不含银币装的
+#: 截图（`04洗炼页面.png`/`ScreenShot_..._151818_460.png`/
+#: `ScreenShot_..._151842_877.png`，共 10 行不同特效名字：狂暴射手/竞技增伤/
+#: 全职战队/法师增伤/狂暴法师/主线增伤）最高分 0.5836（「竞技增伤」）、
+#: 最低 0.5334（「全职战队」），全部明显低于 0.75。**正例的留出验证目前缺失**
+#: （只有这一张带银币装的截图，自比 1.000 什么也证明不了）——`_NAME_MIN_SCORE`
+#: 取 0.75，与负例上限 0.5836 之间留了 0.166 的安全余量，等第二张带银币装的
+#: 截图补齐后应重新核实这个余量是否够用。
+_NAME_MIN_SCORE = 0.75
+_NAME_MIN_LEAD = 0.10
+
+#: 整张裁好的子图自身，供 `TemplateMatcher.match` 用。
+_WHOLE_IMAGE = Region(0.0, 0.0, 1.0, 1.0)
+
 
 def _to_reference(frame: Image.Image) -> Image.Image:
     """缩到参考尺度。见模块说明。"""
@@ -109,8 +204,63 @@ def _centre(region: Region, frame: Image.Image) -> tuple[int, int]:
     return (left + right) // 2, (top + bottom) // 2
 
 
+def _match_effect_name(matcher: TemplateMatcher, effect_names: tuple[str, ...],
+                        name_image: Image.Image) -> str | None:
+    """名字块比对所有已知特效模板，过分数线且领先次高分才返回名字。
+
+    与 `UpgradeCardDetector._match` 同一套逻辑：只有一个模板时 `runner_up`
+    保持 0.0，领先幅度门槛退化成「最高分本身要大于 `_NAME_MIN_LEAD`」，
+    不会因为库里模板少而放宽标准。
+    """
+    best_name: str | None = None
+    best_score = 0.0
+    runner_up = 0.0
+    for name in effect_names:
+        detection = matcher.match(name_image, name, _WHOLE_IMAGE, threshold=0.0)
+        score = detection.score if detection is not None else 0.0
+        if score > best_score:
+            if best_name is not None:
+                runner_up = best_score
+            best_name, best_score = name, score
+        elif score > runner_up:
+            runner_up = score
+
+    if best_name is None or best_score < _NAME_MIN_SCORE:
+        return None
+    if best_score - runner_up < _NAME_MIN_LEAD:
+        # 领先幅度不足：库里两个特效名字都只是「有点像」，宁可认不出。
+        return None
+    return best_name
+
+
 class ReforgeDetector:
     """洗炼页这一帧看见了什么。"""
+
+    def __init__(self, *, effect_root: Path | None = None) -> None:
+        self._effect_names = effect_catalog.available_effects(effect_root)
+        self._matcher = TemplateMatcher()
+        root = effect_root if effect_root is not None else effect_catalog.DEFAULT_EFFECT_ROOT
+        for name in self._effect_names:
+            path = Path(root) / f"{name}.png"
+            with Image.open(path) as image:
+                self._matcher.register(name, image.convert("RGB"))
+
+    def _read_panel(self, reference: Image.Image, rows: tuple[Region, ...]) -> EffectPanel:
+        """一个面板（洗炼前/洗炼后）三行特效：条数靠徽章，名字靠模板，两件事分开。"""
+        count = 0
+        names: set[str] = set()
+        for row_region in rows:
+            row_image = reference.crop(row_region.to_pixels(*reference.size))
+            badge_ratio = _ratio(row_image, _BADGE_INSET, hue=_BADGE_HUE, min_sat=100, min_val=100)
+            if badge_ratio < _BADGE_MIN_PINK:
+                continue
+            # **条数先加，名字后认**：认不出名字的行仍然计进 count，两件事解耦。
+            count += 1
+            name_image = row_image.crop(_NAME_INSET.to_pixels(*row_image.size))
+            name = _match_effect_name(self._matcher, self._effect_names, name_image)
+            if name is not None:
+                names.add(name)
+        return EffectPanel(present=count > 0, count=count, names=frozenset(names))
 
     def detect(self, frame: Image.Image) -> ReforgeSnapshot:
         reference = _to_reference(frame)
@@ -135,9 +285,14 @@ class ReforgeDetector:
         绿占比 = _ratio(reference, AUTO_CHECK_REGION, hue=(45, 95), min_sat=100, min_val=100)
         auto_checked = 绿占比 >= _CHECKED_MIN_GREEN
 
+        before = self._read_panel(reference, EFFECT_ROW_REGIONS_BEFORE)
+        after = self._read_panel(reference, EFFECT_ROW_REGIONS_AFTER)
+
         return ReforgeSnapshot(
             selected_slot=selected,
             auto_checked=auto_checked,
+            before=before,
+            after=after,
             slot_points={name: 落点(region) for name, region in SLOT_REGIONS.items()},
             auto_point=落点(AUTO_CHECK_REGION),
             reforge_point=落点(REFORGE_BUTTON_REGION),

@@ -85,3 +85,52 @@ class 尺度Tests(unittest.TestCase):
         缩放 = 原图.resize((598, 1116), Image.LANCZOS)
         自动 = ReforgeDetector()
         self.assertEqual(自动.detect(原图).selected_slot, 自动.detect(缩放).selected_slot)
+
+
+class 特效条数Tests(unittest.TestCase):
+    """条数靠数粉色徽章，与名字模板齐不齐无关。"""
+
+    def test_洗炼前三条洗炼后一条(self):
+        快照 = _读("ScreenShot_2026-08-11_151818_460.png")
+        self.assertEqual(快照.before.count, 3)
+        self.assertEqual(快照.after.count, 1)
+
+    def test_洗炼前一条洗炼后是空的(self):
+        快照 = _读("银币装示例.png")
+        self.assertEqual(快照.before.count, 1)
+        self.assertTrue(快照.before.present)
+        self.assertFalse(快照.after.present)
+        self.assertEqual(快照.after.count, 0)
+
+    def test_洗炼前两条洗炼后是空的(self):
+        快照 = _读("ScreenShot_2026-08-11_151842_877.png")
+        self.assertEqual(快照.before.count, 2)
+        self.assertFalse(快照.after.present)
+
+    def test_两边都是三条(self):
+        快照 = _读("04洗炼页面.png")
+        self.assertEqual(快照.before.count, 3)
+
+
+class 特效名字Tests(unittest.TestCase):
+    """名字靠模板。目前库里只有「银币装」。"""
+
+    def test_号角那张的洗炼前认出银币装(self):
+        self.assertIn("银币装", _读("银币装示例.png").before.names)
+
+    def test_没有银币装的那几张不会误认(self):
+        for 名字 in (
+            "04洗炼页面.png",
+            "ScreenShot_2026-08-11_151818_460.png",
+            "ScreenShot_2026-08-11_151842_877.png",
+        ):
+            with self.subTest(名字=名字):
+                快照 = _读(名字)
+                self.assertNotIn("银币装", 快照.before.names)
+                self.assertNotIn("银币装", 快照.after.names)
+
+    def test_认不出名字的行仍然计进条数(self):
+        # 「狂暴射手」「竞技增伤」「全职战队」都没有模板，但条数必须是 3。
+        快照 = _读("04洗炼页面.png")
+        self.assertEqual(快照.before.count, 3)
+        self.assertEqual(快照.before.names, frozenset())
