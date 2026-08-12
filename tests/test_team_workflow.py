@@ -50,6 +50,8 @@ from wechat_helper.team_workflow import (
     ACTION_OPEN_UPGRADE,
     ACTION_RETURN_TO_LOBBY,
     ACTION_SUMMON,
+    RESULT_CHEST_RETRY_SECONDS,
+    RESULT_CHEST_SETTLE_SECONDS,
     TeamWorkflowEngine,
 )
 
@@ -1151,8 +1153,9 @@ class 队友不准备就请离Tests(unittest.TestCase):
 class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
     """彩虹层打赢后头像下面有宝箱，**不先开它点返回没有任何反应**。
 
-    开箱之后约 5 秒动画，动画完了「返回」才管用。返回点了没反应就等 2 秒再试，
-    最多 3 次——多半是开箱动画卡住了。
+    左右两个位置各开一次（己方在左还是在右取决于当队长还是当队员，识别层
+    分不清哪一侧才是自己的）。开箱之后约 5 秒动画，动画完了「返回」才管用。
+    返回点了没反应就等 2 秒再试，最多 3 次——多半是开箱动画卡住了。
     """
 
     @staticmethod
@@ -1162,10 +1165,21 @@ class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
         return ResultSnapshot(
             double_reward_point=(174, 1048),
             back_point=(306, 1048),
-            chest_point=(180, 560) if chest else None,
+            chest_point_left=(180, 560) if chest else None,
+            chest_point_right=(420, 560) if chest else None,
         )
 
-    def test_有宝箱时先点宝箱(self):
+    def _open_both_chests(self, engine, clock) -> None:
+        """把左右两个宝箱都点开、都回填成功，供其余测试复用。"""
+        left = engine.step("VICTORY_RESULT", confidence=0.95,
+                           result=self._snapshot(chest=True))
+        engine.notify_result(left, ActionOutcome.EXECUTED)
+        clock.advance(RESULT_CHEST_RETRY_SECONDS + 0.1)
+        right = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=True))
+        engine.notify_result(right, ActionOutcome.EXECUTED)
+
+    def test_有宝箱时先点左边(self):
         engine, _controller, _clock = _build_engine()
 
         intent = engine.step("VICTORY_RESULT", confidence=0.95,
@@ -1174,19 +1188,144 @@ class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
         self.assertEqual(intent.action, ACTION_OPEN_RESULT_CHEST)
         self.assertEqual(intent.point, (180, 560))
 
-    def test_开完箱子才返回(self):
-        engine, _controller, _clock = _build_engine()
-        first = engine.step("VICTORY_RESULT", confidence=0.95,
+    def test_左边开完才点右边(self):
+        engine, _controller, clock = _build_engine()
+        left = engine.step("VICTORY_RESULT", confidence=0.95,
+                           result=self._snapshot(chest=True))
+        engine.notify_result(left, ActionOutcome.EXECUTED)
+        clock.advance(RESULT_CHEST_RETRY_SECONDS + 0.1)
+
+        right = engine.step("VICTORY_RESULT", confidence=0.95,
                             result=self._snapshot(chest=True))
-        engine.notify_result(first, ActionOutcome.EXECUTED)
+
+        self.assertEqual(right.action, ACTION_OPEN_RESULT_CHEST)
+        self.assertEqual(right.point, (420, 560))
+        self.assertNotEqual(right.point, left.point, msg="左右不能点成同一个点")
+
+    def test_两边都开完才返回(self):
+        engine, _controller, clock = _build_engine()
+        self._open_both_chests(engine, clock)
+        clock.advance(RESULT_CHEST_SETTLE_SECONDS + 0.1)
 
         after = engine.step("VICTORY_RESULT", confidence=0.95,
                             result=self._snapshot(chest=False))
 
         self.assertEqual(after.action, ACTION_RETURN_TO_LOBBY)
 
+    def test_同一局连着很多帧看得见箱子也只各点一次(self):
+        """回归测试：原 bug 是只要这一帧还看得见箱子就再点一次，永远不停。
+
+        即使 `snapshot` 连续 50 帧都报告两个箱子仍然非 `None`（动画没播完、
+        模板仍然命中），确认成功过的那一侧也不该再产生新的开箱意图。
+        """
+        engine, _controller, clock = _build_engine()
+        chest_clicks: list[tuple[int, int]] = []
+        for _ in range(50):
+            intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                 result=self._snapshot(chest=True))
+            if intent is not None and intent.action == ACTION_OPEN_RESULT_CHEST:
+                chest_clicks.append(intent.point)
+                engine.notify_result(intent, ActionOutcome.EXECUTED)
+            clock.advance(RESULT_CHEST_RETRY_SECONDS + 0.1)
+
+        self.assertEqual(
+            len(chest_clicks), 2,
+            msg=f"连着 50 帧都看得见箱子，也只该各点一次：{chest_clicks}")
+        self.assertEqual(len(set(chest_clicks)), 2, msg="左右两个点，不是同一个点点两次")
+
+    def test_门控拒绝时下一帧还能重试(self):
+        """点击被门控拒绝时没有真的发出去，幂等标记不该置位，下一帧要能重试。"""
+        engine, _controller, clock = _build_engine()
+        first = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=True))
+        engine.notify_result(first, ActionOutcome.REJECTED_COOLDOWN)
+
+        clock.advance(0.01)
+        retry = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=True))
+
+        self.assertEqual(retry.action, ACTION_OPEN_RESULT_CHEST)
+        self.assertEqual(retry.point, first.point, msg="没成功就还是同一侧，没跳到下一个")
+
+    def test_点击预算与重试节流(self):
+        """帧率再快，宝箱也不会每帧点一次——点了没反应就按节流间隔重试。"""
+        engine, _controller, _clock = _build_engine()
+        # 时钟不推进：模拟连续多帧之间没有任何等待。
+        intents = []
+        for _ in range(20):
+            intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                 result=self._snapshot(chest=True))
+            if intent is not None:
+                intents.append(intent)
+                engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(
+            len(intents), 1,
+            msg="没有节流的话应该是 20 次；节流间隔内只该点一次")
+
+    def test_点满预算就说一句(self):
+        """再点下去也没用，但**不暂停**——一局打完了停在这儿，挂机就断了。"""
+        engine, _controller, clock = _build_engine()
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            for _ in range(4):
+                intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                     result=self._snapshot(chest=True))
+                if intent is not None:
+                    engine.notify_result(intent, ActionOutcome.REJECTED_COOLDOWN)
+                clock.advance(RESULT_CHEST_RETRY_SECONDS + 0.1)
+
+        self.assertTrue(
+            any("宝箱" in line for line in captured.output),
+            msg=f"点满预算要说清可能是宝箱卡住了：{captured.output}")
+
+    def test_开箱后五秒内不返回_五秒后返回(self):
+        """使用者原话：开箱后要等约 5 秒动画，否则「返回」点了也没反应。"""
+        engine, _controller, clock = _build_engine()
+        self._open_both_chests(engine, clock)
+
+        too_soon = engine.step("VICTORY_RESULT", confidence=0.95,
+                               result=self._snapshot(chest=False))
+        self.assertIsNone(too_soon, msg="开箱动画还没跑完，不该急着判返回")
+
+        clock.advance(RESULT_CHEST_SETTLE_SECONDS + 0.1)
+        after = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=False))
+
+        self.assertEqual(after.action, ACTION_RETURN_TO_LOBBY)
+
+    def test_没有箱子的一局不用等结算settle(self):
+        """没开过箱子就不该被这道新加的闸挡住——常规胜利页照旧。"""
+        engine, _controller, _clock = _build_engine()
+
+        after = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=False))
+
+        self.assertEqual(after.action, ACTION_RETURN_TO_LOBBY)
+
+    def test_下一局能重新开箱(self):
+        """闩跟着 `reset_session` 清——只钉「本局只开一次」漏了这一半同样安静。"""
+        engine, _controller, clock = _build_engine()
+        first_left = engine.step("VICTORY_RESULT", confidence=0.95,
+                                 result=self._snapshot(chest=True))
+        engine.notify_result(first_left, ActionOutcome.EXECUTED)
+        clock.advance(RESULT_CHEST_RETRY_SECONDS + 0.1)
+        first_right = engine.step("VICTORY_RESULT", confidence=0.95,
+                                  result=self._snapshot(chest=True))
+        engine.notify_result(first_right, ActionOutcome.EXECUTED)
+
+        # 离开整个结算段落，回到大厅——新的一局。
+        engine.step("TEAM_LOBBY_EMPTY", confidence=0.95)
+
+        again = engine.step("VICTORY_RESULT", confidence=0.95,
+                            result=self._snapshot(chest=True))
+
+        self.assertEqual(again.action, ACTION_OPEN_RESULT_CHEST)
+        self.assertEqual(again.point, first_left.point,
+                         msg="下一局重新从左边开始，不是继承上一局的进度")
+
     def test_返回点了没反应就等两秒再试(self):
-        """连着点没有意义——开箱动画要跑完。"""
+        """连着点没有意义——开箱动画要跑完。这一支不涉及宝箱，覆盖原有行为。"""
         engine, _controller, clock = _build_engine()
         first = engine.step("VICTORY_RESULT", confidence=0.95,
                             result=self._snapshot(chest=False))

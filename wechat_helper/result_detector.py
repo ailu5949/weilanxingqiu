@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""结算页底部那一条的识别：「双倍奖励」在不在，「返回」在哪。
+"""结算页底部那一条的识别：「双倍奖励」在不在，「返回」在哪，宝箱在哪。
 
 ## 这一页有两种版式，而且**按钮会挪位置**
 
@@ -25,6 +25,15 @@
 
 **认不出双倍奖励是正常状态，不是识别失败**，不记警告——次数用完本来就该看不见。
 反过来「返回」认不出才值得记一笔：那一页唯一的出路就是它。
+
+## 宝箱：只判断「有没有」，落点不查模板匹配到的位置，两侧都给
+
+彩虹层打赢时自己头像下面会多一个宝箱。**己方在左还是在右取决于当队长还是
+当队员**（与棋盘、英雄身份、星级、合成拖动坐标共用同一个判据），而这里拿
+不到那个判据——识别层不该关心「现在是队长还是队员」。所以不去猜哪一侧才是
+自己的：两侧的搜索带只要有一侧命中模板就认为「这一局有宝箱」，命中之后把
+**两侧的几何落点**（不是模板匹配到的坐标）都算出来交给调用方，两个都点一遍。
+点到队友那一侧没有任何副作用（使用者确认）。
 """
 from __future__ import annotations
 
@@ -54,9 +63,26 @@ _BACK_TEXT_BOX = Region(0.672, 0.925, 0.118, 0.033)
 
 #: 宝箱。**彩虹层打赢才有**，就在自己头像的下面。
 #: 不先开它，点「返回」没有任何反应（使用者实测）。
-_CHEST_BOX = Region(100 / 598, 500 / 1116, 132 / 598, 112 / 1116)
-#: 宝箱的搜索带：只在自己那一侧找，别把队友那边的东西也算进来。
-_CHEST_BAND = Region(60 / 598, 470 / 1116, 240 / 598, 180 / 1116)
+#:
+#: **左侧**——取材图里实际显示的那一侧。
+_CHEST_BOX_LEFT = Region(100 / 598, 500 / 1116, 132 / 598, 112 / 1116)
+#: 宝箱的搜索带（左侧）。
+_CHEST_BAND_LEFT = Region(60 / 598, 470 / 1116, 240 / 598, 180 / 1116)
+
+
+def _mirror(region: Region) -> Region:
+    """按屏幕竖直中线镜像。y/height 不变，x 换算成从右边数的对称位置。
+
+    队员那一侧是队长那一侧的镜像（与棋盘、英雄身份、星级、合成拖动坐标
+    共用同一个判据），宝箱落点也不例外。
+    """
+    return Region(1.0 - region.x - region.width, region.y, region.width, region.height)
+
+
+#: 宝箱（右侧），由左侧镜像得出——不用另外取材。
+_CHEST_BOX_RIGHT = _mirror(_CHEST_BOX_LEFT)
+#: 宝箱的搜索带（右侧）。
+_CHEST_BAND_RIGHT = _mirror(_CHEST_BAND_LEFT)
 #: 宝箱的分数线。实测有箱 1.000、没箱 0.266~0.294，中间空着 0.7。
 _CHEST_THRESHOLD = 0.70
 
@@ -78,7 +104,7 @@ def _crop(root: Path, name: str, region: Region) -> Image.Image:
 
 
 class ResultDetector:
-    """读结算页底部：双倍奖励按钮在不在、「返回」在哪。"""
+    """读结算页底部：双倍奖励按钮在不在、「返回」在哪、宝箱在不在。"""
 
     def __init__(
         self,
@@ -98,18 +124,46 @@ class ResultDetector:
             self._reference_width = image.width
         self._matcher.register("双倍奖励按钮", _crop(root, _SOURCE_SHOT, _DOUBLE_REWARD_BOX))
         self._matcher.register("返回文字", _crop(root, _SOURCE_SHOT, _BACK_TEXT_BOX))
-        self._matcher.register("宝箱", _crop(root, _CHEST_SHOT, _CHEST_BOX))
+        self._matcher.register("宝箱", _crop(root, _CHEST_SHOT, _CHEST_BOX_LEFT))
 
     def detect(self, frame: Image.Image) -> ResultSnapshot:
+        chest_left, chest_right = self._chest_points(frame)
         return ResultSnapshot(
             double_reward_point=self._locate(
                 frame, "双倍奖励按钮", self._double_reward_threshold
             ),
             back_point=self._locate(frame, "返回文字", self._back_threshold),
-            chest_point=self._locate(
-                frame, "宝箱", _CHEST_THRESHOLD, band=_CHEST_BAND
-            ),
+            chest_point_left=chest_left,
+            chest_point_right=chest_right,
         )
+
+    def _chest_points(
+        self, frame: Image.Image
+    ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
+        """宝箱在不在这一局：任一侧的搜索带命中模板就算「有」。
+
+        **落点不是模板匹配到的坐标，是两侧登记区域的几何中心**——识别层拿
+        不到「现在是队长还是队员」这个判据，分不清哪一侧才是自己的，索性
+        两个都给、两个都点一遍。「有没有」和「点哪」因此是两件事：前者仍靠
+        模板匹配确认这一局确实是彩虹层胜利，后者不依赖匹配到的具体位置。
+        """
+        found = (
+            self._locate(frame, "宝箱", _CHEST_THRESHOLD, band=_CHEST_BAND_LEFT)
+            is not None
+            or self._locate(frame, "宝箱", _CHEST_THRESHOLD, band=_CHEST_BAND_RIGHT)
+            is not None
+        )
+        if not found:
+            return None, None
+        return (
+            self._region_center(frame, _CHEST_BOX_LEFT),
+            self._region_center(frame, _CHEST_BOX_RIGHT),
+        )
+
+    @staticmethod
+    def _region_center(frame: Image.Image, region: Region) -> tuple[int, int]:
+        left, top, right, bottom = region.to_pixels(frame.width, frame.height)
+        return ((left + right) // 2, (top + bottom) // 2)
 
     def _locate(
         self,

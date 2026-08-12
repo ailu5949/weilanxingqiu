@@ -169,8 +169,15 @@ ACTION_SCROLL_FRIEND_LIST = "好友列表拖动"
 ACTION_KICK_TEAMMATE = "请离按钮"
 
 #: 彩虹层结算页上自己头像下面那个宝箱。**不先开它，点「返回」没有任何反应。**
-#: 落点由 `ResultDetector` 现场量，不查表。
+#: 落点由 `ResultDetector` 现场量，不查表。左右两侧共用同一个动作名——
+#: 究竟点的是哪一侧记在 `ActionIntent.reason` 里（见 `_CHEST_REASON_LEFT`/
+#: `_CHEST_REASON_RIGHT`），供 `notify_result` 区分该给哪一侧的幂等标记
+#: 置位，与 `ACTION_TICK_DIFFICULTY_LAYER` 把层名塞进 `reason` 同一个路数。
 ACTION_OPEN_RESULT_CHEST = "结算宝箱"
+#: 开箱意图的 `reason`：标出点的是哪一侧。**不先开箱，点「返回」没有任何
+#: 反应**——这句话本身也说给看日志的人听。
+_CHEST_REASON_LEFT = "先开左边宝箱，不然点返回没反应"
+_CHEST_REASON_RIGHT = "先开右边宝箱，不然点返回没反应"
 
 #: 「返回」点了没反应时，隔多久再试一次。
 #:
@@ -182,6 +189,31 @@ RESULT_RETURN_RETRY_SECONDS = 2.0
 #: **说完不暂停**，继续按同样的节奏试：一局都打完了却停在结算页上，挂机就断了；
 #: 而这一页除了「返回」也没有别的出路。说出来是为了让人看日志时知道卡在哪。
 MAX_RESULT_RETURN_ATTEMPTS = 3
+
+#: 结算宝箱：确认点成功之后，隔多久才允许再产生下一次开箱意图。
+#:
+#: 原先这里**没有任何节流**：只要这一帧还看得见箱子（`chest_point` 非
+#: `None`）就每帧产生一次开箱意图，实机连点了几十次直到卡死——同一类故障
+#: 与「返回」一模一样（RESULT_RETURN_RETRY_SECONDS 那道闸），只是这里连闸
+#: 都没有。真正的幂等靠 `TeamSessionVariables.chest_opened_left/right`
+#: （见下），这道节流防的是「一侧刚点成功、还没轮到点另一侧」那几帧之间
+#: 的抢跑——**计时点只认确认成功的点击**，门控拒绝不占用它（下一帧照样
+#: 能立刻重试，见 `notify_result`）。
+RESULT_CHEST_RETRY_SECONDS = 2.0
+#: 结算宝箱点满这么多次还没成功就说一句「多半是卡住了」。
+#:
+#: **说完不暂停**，理由与 `MAX_RESULT_RETURN_ATTEMPTS` 一致：这一页除了
+#: 先开箱再返回没有别的出路，一局都打完了停在这儿等于挂机断掉。
+MAX_RESULT_CHEST_ATTEMPTS = 3
+
+#: 左右两个宝箱都确认开完之后，等这么久再判断「返回」（或「双倍奖励」）。
+#:
+#: 使用者实测：开箱有约 5 秒动画，动画没跑完时页面点不动。这道闸与
+#: `RESULT_RETURN_RETRY_SECONDS`（点了「返回」没反应，隔多久再点一次）
+#: 是两件事：那道闸防的是**连续点返回**，这道闸防的是**还没点过返回、
+#: 但箱子刚确认开完**的第一下——不等这 5 秒，第一次点返回大概率正落在
+#: 动画播放中间，跟原先「不先开箱就点返回」一样点了没反应。
+RESULT_CHEST_SETTLE_SECONDS = 5.0
 
 #: 好友列表连着这么多帧一模一样就当拖到底了。
 #:
@@ -431,6 +463,12 @@ class TeamSessionVariables:
     named_friend_invited: bool = False
     challenge_started: bool = False
     double_reward_claimed: bool = False
+    #: 彩虹层结算页的宝箱，左右两侧各自的幂等标记。等 `notify_result` 回填
+    #: 执行成功才置位，门控拒绝时下一帧还能重试。**每局各只置位一次**——
+    #: 不这样做的话，只要这一帧还看得见箱子（哪怕只是动画没播完、模板仍然
+    #: 命中）就会每帧点一次、永远不停，这正是实机故障的根因。
+    chest_opened_left: bool = False
+    chest_opened_right: bool = False
     #: 这一局的体力够不够领双倍。**在匹配那一刻就定下来**，不留到结算页
     #: ——那一页读不到体力（实测 0/4），留到那时只能靠推算。
     #:
@@ -473,6 +511,8 @@ class TeamSessionVariables:
         self.named_friend_invited = False
         self.challenge_started = False
         self.double_reward_claimed = False
+        self.chest_opened_left = False
+        self.chest_opened_right = False
         self.summon_count = 0
         self.slot_unlocked = False
         self.upgrade_refresh_used = False
@@ -579,6 +619,16 @@ class TeamWorkflowEngine:
         self._return_attempts = 0
         self._last_return_at: float | None = None
         self._return_warned = False
+        #: 结算宝箱点了几次、上一次什么时候点的、点满预算说没说过。
+        #: 左右两侧共用同一份节流与预算——两侧本来就是一帧点一个，没必要
+        #: 分开算。离开结算页就清零（`_reset_chest_budget`）。
+        self._chest_attempts = 0
+        self._last_chest_click_at: float | None = None
+        self._chest_warned = False
+        #: 最近一次宝箱确认开成功的时刻。**两侧都开完之后**才拿它去算
+        #: 「动画还没跑完，等一等再判断返回」（`RESULT_CHEST_SETTLE_SECONDS`）；
+        #: 没开过箱子（普通胜利页）时它一直是 `None`，那道闸天然不生效。
+        self._chest_settled_at: float | None = None
         #: 这一局已经记过当日局数了没有。**不随会话重置**——`reset_session` 恰好
         #: 就在记账那一刻被调用，跟着清掉等于没有这道闸。清掉它的是下一局开打。
         self._battle_counted = False
@@ -741,6 +791,7 @@ class TeamWorkflowEngine:
                 # 判据是「离开整段」而不是「离开这一页」：领双倍要走
                 # 结算页 → 确认框 → 奖励页三页，按页算会把一局记成三笔。
                 self._reset_return_budget()
+                self._reset_chest_budget()
                 # 结算页结束即一局结束，回到组队大厅就是新的一局：本局的
                 # 幂等标记必须清零，否则下一局不会再发布招募、也不会再挑战。
                 self.reset_session()
@@ -1300,6 +1351,21 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_RETURN_TO_LOBBY:
             self._return_attempts += 1
             self._last_return_at = self._clock()
+        elif intent.action == ACTION_OPEN_RESULT_CHEST:
+            # 幂等标记要等这里（执行成功）才置位，门控拒绝时下一帧还能重试
+            # ——与 `double_reward_claimed` 同一条路数。**这正是原先缺的
+            # 那一支**：原先 `notify_result` 完全没有 `ACTION_OPEN_RESULT_CHEST`
+            # 分支，于是没有任何东西记得住「这一侧点过了」，只要这一帧还看得见
+            # 箱子就每帧点一次、永远不停。
+            #
+            # **节流的计时点也在这里**（不是每次产生意图就重置），门控拒绝的
+            # 那一下根本没发出去，不该占节流——与「点了没反应」是两回事。
+            self._last_chest_click_at = self._clock()
+            self._chest_settled_at = self._clock()
+            if intent.reason == _CHEST_REASON_LEFT:
+                self.session.chest_opened_left = True
+            elif intent.reason == _CHEST_REASON_RIGHT:
+                self.session.chest_opened_right = True
         elif intent.action == ACTION_KICK_TEAMMATE:
             # 请离之后页面退回待邀请页：**幂等标记必须清掉**，否则不会再发招募，
             # 程序会停在一个空队伍前面等一个永远不会来的人。
@@ -1564,6 +1630,12 @@ class TeamWorkflowEngine:
         self._return_attempts = 0
         self._last_return_at = None
         self._return_warned = False
+
+    def _reset_chest_budget(self) -> None:
+        self._chest_attempts = 0
+        self._last_chest_click_at = None
+        self._chest_warned = False
+        self._chest_settled_at = None
 
     @property
     def result_return_attempts(self) -> int:
@@ -1848,7 +1920,8 @@ class TeamWorkflowEngine:
         「本局已领」置位：白点一次，日志上却写着 executed。
 
         双倍奖励本局只领一次，要等 `notify_result` 回填成功才置位，动作被门控
-        拒绝时下一帧会重试。
+        拒绝时下一帧会重试。宝箱同理，左右两侧各自的幂等标记也要等回填成功
+        才置位——两个都点过了才轮到双倍奖励或返回。
         """
         action = next_result_action(
             # 体力不够领双倍时这一局跳过它，但**副本照打**（使用者拍板
@@ -1860,14 +1933,16 @@ class TeamWorkflowEngine:
             ),
             already_claimed=self.session.double_reward_claimed,
             snapshot=result,
+            chest_opened_left=self.session.chest_opened_left,
+            chest_opened_right=self.session.chest_opened_right,
         )
-        if action is ResultAction.OPEN_CHEST:
-            return replace(
-                self._make_intent(ACTION_OPEN_RESULT_CHEST, state, confidence),
-                kind=ActionKind.CLICK_AT,
-                point=result.chest_point,
-                reason="先把宝箱开了，不然点返回没反应",
-            )
+        if action in (ResultAction.OPEN_CHEST_LEFT, ResultAction.OPEN_CHEST_RIGHT):
+            return self._open_chest(state, confidence, result, action)
+
+        # 两侧宝箱都开完了（或这一局本来就没有）。刚开完箱子有约 5 秒动画，
+        # 动画没跑完时点什么都没反应——等它跑完再往下判断，不止「返回」。
+        if self._chest_settle_pending():
+            return None
 
         if action is ResultAction.CLAIM_DOUBLE:
             return replace(
@@ -1877,6 +1952,72 @@ class TeamWorkflowEngine:
             )
         # 点不动就下一帧重试，重复点击由执行器冷却兜底。
         return self._return_to_lobby(state, confidence, result)
+
+    def _open_chest(
+        self,
+        state: str,
+        confidence: float,
+        result: ResultSnapshot,
+        action: ResultAction,
+    ) -> ActionIntent | None:
+        """点结算宝箱（左或右）。**点击预算 + 重试节流，点满就说一句、不暂停。**
+
+        原先这里没有任何节流：只要这一帧还看得见箱子就再点一次，实机每
+        1.2~1.7 秒（一个循环周期）点一次、永远不停。这道闸与 `_return_to_lobby`
+        同一个理由：这一页除了先开箱再返回没有别的出路，暂停等于挂机断掉，
+        所以点满预算只说一句、继续按节流间隔重试。
+
+        真正的幂等不靠这里——是 `notify_result` 回填成功后置位的
+        `chest_opened_left`/`chest_opened_right`。这道闸（节流）防的是「点了
+        但还没等到回填」那几帧之间的重复点击；节流的计时点在 `notify_result`
+        里（只认确认过的点击），所以门控拒绝的那一下不占节流，下一帧还能重试
+        ——与 `double_reward_claimed` 那一支同一个理由。
+
+        `_chest_attempts` 数的是**产生过几次开箱意图**（不论后来有没有被
+        门控拒绝），到点就说一句「多半是卡住了」——这与节流是两件独立的事：
+        节流看的是「最近一次确认成功的点击」，这个数看的是「一共尝试了几次」，
+        持续被门控拒绝时节流不生效（未确认过，谈不上「最近一次」），但尝试
+        次数照样在涨，到点照样会说。
+        """
+        now = self._clock()
+        if (
+            self._last_chest_click_at is not None
+            and now - self._last_chest_click_at < RESULT_CHEST_RETRY_SECONDS
+        ):
+            return None
+        self._chest_attempts += 1
+        if (
+            self._chest_attempts == MAX_RESULT_CHEST_ATTEMPTS
+            and not self._chest_warned
+        ):
+            self._chest_warned = True
+            logger.warning(
+                "宝箱点了 %s 次还没确认开成功，多半是开箱动画卡住了——继续按 %.0f 秒"
+                "一次重试（这一页除了先开箱再返回没有别的出路，不暂停）",
+                self._chest_attempts,
+                RESULT_CHEST_RETRY_SECONDS,
+            )
+        if action is ResultAction.OPEN_CHEST_LEFT:
+            point, reason = result.chest_point_left, _CHEST_REASON_LEFT
+        else:
+            point, reason = result.chest_point_right, _CHEST_REASON_RIGHT
+        return replace(
+            self._make_intent(ACTION_OPEN_RESULT_CHEST, state, confidence),
+            kind=ActionKind.CLICK_AT,
+            point=point,
+            reason=reason,
+        )
+
+    def _chest_settle_pending(self) -> bool:
+        """两侧宝箱都开完之后，是否还在等那约 5 秒的开箱动画。
+
+        `_chest_settled_at` 只在成功开箱那一刻被 `notify_result` 写入；
+        这一局压根没有箱子（普通胜利页）时它一直是 `None`，这道闸天然
+        不生效，不会拖慢没有宝箱的那些局。
+        """
+        if self._chest_settled_at is None:
+            return False
+        return self._clock() - self._chest_settled_at < RESULT_CHEST_SETTLE_SECONDS
 
     def _decide_double_reward_confirm(
         self, state: str, confidence: float

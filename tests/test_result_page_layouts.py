@@ -165,6 +165,9 @@ class 宝箱要先开Tests(unittest.TestCase):
 
     使用者实测：点了宝箱、等 5 秒动画，再点返回才回得到匹配页。原先程序只会
     一个劲点「返回」——而这个动作没有点击预算，会一直点下去。
+
+    左右两个位置都要给出来：己方在左还是在右取决于当队长还是当队员，识别层
+    分不清哪一侧才是自己的，索性两个几何落点都给，两个都点一遍。
     """
 
     @classmethod
@@ -173,19 +176,28 @@ class 宝箱要先开Tests(unittest.TestCase):
 
         cls.detector = ResultDetector()
 
-    def test_有宝箱时给出它的位置(self):
+    def test_有宝箱时给出左右两个位置(self):
         snapshot = self.detector.detect(_frame(_RAINBOW))
 
-        self.assertIsNotNone(snapshot.chest_point)
+        self.assertIsNotNone(snapshot.chest_point_left)
+        self.assertIsNotNone(snapshot.chest_point_right)
+        self.assertNotEqual(
+            snapshot.chest_point_left, snapshot.chest_point_right,
+            msg="不能把两个点做成同一个点点两次",
+        )
 
     def test_没宝箱的胜利页不会误报(self):
         """误报的后果是点在队友头像那一带，那里什么都没有——白点一次。"""
         for name, path in (("有双倍奖励", _LAYOUT_A), ("次数用完", _LAYOUT_B)):
             with self.subTest(版式=name):
-                self.assertIsNone(self.detector.detect(_frame(path)).chest_point)
+                snapshot = self.detector.detect(_frame(path))
+                self.assertIsNone(snapshot.chest_point_left)
+                self.assertIsNone(snapshot.chest_point_right)
 
     def test_失败页不会误报(self):
-        self.assertIsNone(self.detector.detect(_frame(_FAILURE)).chest_point)
+        snapshot = self.detector.detect(_frame(_FAILURE))
+        self.assertIsNone(snapshot.chest_point_left)
+        self.assertIsNone(snapshot.chest_point_right)
 
 
 class 结算页识别器Tests(unittest.TestCase):
@@ -234,10 +246,14 @@ class 宝箱排在最前Tests(unittest.TestCase):
 
     不先开箱，点「返回」没有任何反应（使用者实测）。而「返回」这个动作没有
     点击预算，漏掉这一步就是一个劲点返回、永远回不去匹配页。
+
+    左右两个位置各开一次——己方在左还是在右取决于当队长还是当队员，
+    识别层分不清哪一侧才是自己的，索性两个都点一遍（点到队友那边没有
+    任何副作用）。**先左后右**，某一侧已经开过就跳过它。
     """
 
     @staticmethod
-    def _decide(*, chest, switch_on=False):
+    def _decide(*, chest, switch_on=False, left_opened=False, right_opened=False):
         from wechat_helper.policy.result_policy import (
             ResultSnapshot,
             next_result_action,
@@ -249,21 +265,39 @@ class 宝箱排在最前Tests(unittest.TestCase):
             snapshot=ResultSnapshot(
                 double_reward_point=(174, 1048),
                 back_point=(306, 1048),
-                chest_point=(180, 560) if chest else None,
+                chest_point_left=(180, 560) if chest else None,
+                chest_point_right=(420, 560) if chest else None,
             ),
+            chest_opened_left=left_opened,
+            chest_opened_right=right_opened,
         )
 
-    def test_有箱子就先开箱(self):
+    def test_有箱子就先开左边箱子(self):
         from wechat_helper.policy.result_policy import ResultAction
 
-        self.assertIs(self._decide(chest=True), ResultAction.OPEN_CHEST)
+        self.assertIs(self._decide(chest=True), ResultAction.OPEN_CHEST_LEFT)
+
+    def test_左边开完了才开右边(self):
+        from wechat_helper.policy.result_policy import ResultAction
+
+        self.assertIs(
+            self._decide(chest=True, left_opened=True), ResultAction.OPEN_CHEST_RIGHT
+        )
+
+    def test_两边都开完了才轮到别的(self):
+        from wechat_helper.policy.result_policy import ResultAction
+
+        self.assertIs(
+            self._decide(chest=True, left_opened=True, right_opened=True),
+            ResultAction.RETURN,
+        )
 
     def test_开箱排在双倍奖励之前(self):
         """双倍奖励也点不动——那一页要先把箱子开了。"""
         from wechat_helper.policy.result_policy import ResultAction
 
         self.assertIs(
-            self._decide(chest=True, switch_on=True), ResultAction.OPEN_CHEST
+            self._decide(chest=True, switch_on=True), ResultAction.OPEN_CHEST_LEFT
         )
 
     def test_没箱子就照旧(self):
