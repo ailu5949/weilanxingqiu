@@ -454,6 +454,25 @@ class AutomationRunner:
             MineDetector,
             MineShopDetector,
         )
+        from wechat_helper.misc_workflow import (
+            ACTION_ENTER_KING,
+            ACTION_OPEN_REFORGE_TAB,
+            ACTION_CANCEL_HIT,
+            # `ACTION_OPEN_EQUIP_ENHANCE`（"强化按钮"）**不在这里登记**——它与
+            # `team_workflow.ACTION_OPEN_UPGRADE` 是同一个字符串，而后者早已
+            # 登记过、指向的是战斗强化选卡面板的坐标。这是一次意外的字符串
+            # 撞车，不是刻意复用（不像 `ACTION_NAV_TERRITORY`/
+            # `ACTION_RETURN_TO_TERRITORY` 共用「领地按钮」那样，两边指的是
+            # 同一颗物理按钮）：国王视图里那颗「强化」大按钮与战斗页里的
+            # 「强化」完全是两个不同页面上的不同按钮。`_click_points` 是按
+            # 动作字符串扁平存放的单一张表，两个动作一旦同名就必然共用同一
+            # 组坐标——这里意味着从 KING_VIEW 点「强化」会静默地点到战斗页
+            # 强化选卡那个位置去，属于「点击发得出去、门控放行、日志写着
+            # executed，只是游戏那边什么都没发生」的那一类。修法是给
+            # `misc_workflow.ACTION_OPEN_EQUIP_ENHANCE` 改一个不冲突的字符串
+            # 值，但那是 Task 8 的产出，不在 Task 9 的改动范围内，留给后续
+            # 任务处理；这里只如实登记另外三个不冲突的动作。
+        )
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -523,6 +542,16 @@ class AutomationRunner:
             ACTION_ENTER_IDLE_REWARD,
             ACTION_CLAIM_IDLE_REWARD,
             ACTION_CLOSE_IDLE_REWARD,
+            # 杂项任务·图腾洗炼。只有这三个是固定坐标——切部位、勾选、洗炼、
+            # 替换四下的坐标由视觉层现场给（CLICK_AT），与矿区「一键收矿」
+            # 同一条路。
+            #
+            # 「左下返回箭头」不在这里：它就是 `ACTION_BACK_ARROW`（同一个
+            # 字符串、同一颗按钮），上面日常任务那一段已经登记过一次。
+            # 「领地按钮」同理，对应 `ACTION_NAV_TERRITORY`，也已登记过。
+            ACTION_ENTER_KING,
+            ACTION_OPEN_REFORGE_TAB,
+            ACTION_CANCEL_HIT,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 

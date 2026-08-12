@@ -218,11 +218,14 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
     （`test_三条流水线都在扫描范围里`）：漏掉一条模块的表现，与漏掉一个动作一模一样。
     """
 
-    #: 扫哪几个模块。三条流水线各一个，缺一条这条闸就对那条形同虚设。
+    #: 扫哪几个模块。四条流水线各一个，缺一条这条闸就对那条形同虚设。
+    #: `misc_workflow`（图腾洗炼）是第四条，Task 9 补上——道理与当年漏扫
+    #: `daily_workflow`/`invite_workflow` 一模一样。
     _WORKFLOW_MODULES = (
         "wechat_helper.team_workflow",
         "wechat_helper.daily_workflow",
         "wechat_helper.invite_workflow",
+        "wechat_helper.misc_workflow",
     )
 
     #: 坐标由意图自带、不查表的动作，不参与本条校验。
@@ -245,6 +248,10 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "邀请指定好友",  # 好友列表在滚，那一行的位置由 InviteDialogDetector 现场量
             "好友列表拖动",  # 拖动手势，起止点由 InviteDialogDetector 量出
             "结算宝箱",  # 彩虹层结算页上那个箱子，落点由 ResultDetector 现场量
+            "洗炼部位",  # 洗炼页左侧那一排部位，落点由 ReforgeDetector 现场量
+            "自动洗炼勾选框",  # 同上，`reforge.auto_point`
+            "洗炼按钮",  # 同上，`reforge.reforge_point`
+            "替换按钮",  # 同上，`reforge.replace_point`
         }
     )
 
