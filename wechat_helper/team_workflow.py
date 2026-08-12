@@ -1937,6 +1937,9 @@ class TeamWorkflowEngine:
             chest_opened_right=self.session.chest_opened_right,
         )
         if action in (ResultAction.OPEN_CHEST_LEFT, ResultAction.OPEN_CHEST_RIGHT):
+            # `next_result_action` 只在 snapshot 非空时才会判出这两个动作，
+            # 运行时这层保证成立，但静态检查看不出来——窄一下类型给 `_open_chest`。
+            assert result is not None
             return self._open_chest(state, confidence, result, action)
 
         # 两侧宝箱都开完了（或这一局本来就没有）。刚开完箱子有约 5 秒动画，
@@ -1979,6 +1982,7 @@ class TeamWorkflowEngine:
         持续被门控拒绝时节流不生效（未确认过，谈不上「最近一次」），但尝试
         次数照样在涨，到点照样会说。
         """
+        side_label = "左侧" if action is ResultAction.OPEN_CHEST_LEFT else "右侧"
         now = self._clock()
         if (
             self._last_chest_click_at is not None
@@ -1992,8 +1996,9 @@ class TeamWorkflowEngine:
         ):
             self._chest_warned = True
             logger.warning(
-                "宝箱点了 %s 次还没确认开成功，多半是开箱动画卡住了——继续按 %.0f 秒"
+                "%s宝箱点了 %s 次还没确认开成功，多半是开箱动画卡住了——继续按 %.0f 秒"
                 "一次重试（这一页除了先开箱再返回没有别的出路，不暂停）",
+                side_label,
                 self._chest_attempts,
                 RESULT_CHEST_RETRY_SECONDS,
             )
@@ -2007,6 +2012,22 @@ class TeamWorkflowEngine:
             point=point,
             reason=reason,
         )
+
+    def _chest_progress_label(self) -> str:
+        """已经确认开过哪几侧宝箱——供告警定位「返回点不动」该怀疑哪一侧坐标。
+
+        只看 `notify_result` 回填过的幂等标记，不猜：门控拒绝的点击不会让
+        标记置位，所以这里说的「已确认开过」都是真的点中了、游戏也认了的。
+        """
+        left = self.session.chest_opened_left
+        right = self.session.chest_opened_right
+        if left and right:
+            return "左右两侧宝箱都已确认开过"
+        if left:
+            return "左侧宝箱已确认开过、右侧还没"
+        if right:
+            return "右侧宝箱已确认开过、左侧还没"
+        return "左右两侧宝箱都还没确认开过"
 
     def _chest_settle_pending(self) -> bool:
         """两侧宝箱都开完之后，是否还在等那约 5 秒的开箱动画。
@@ -2057,9 +2078,12 @@ class TeamWorkflowEngine:
         ):
             self._return_warned = True
             logger.warning(
-                "「返回」点了 %s 次还停在结算页，多半是宝箱的开箱动画卡住了——继续按 %.0f 秒"
-                "一次重试（这一页除了返回没有别的出路，不暂停）",
+                "「返回」点了 %s 次还停在结算页——不一定是开箱动画卡住了，也可能是"
+                "宝箱坐标没点中（尤其队员身份下，右侧坐标是从左侧镜像推算的，"
+                "还没有真实截图验证过）：%s。继续按 %.0f 秒一次重试"
+                "（这一页除了返回没有别的出路，不暂停）",
                 self._return_attempts,
+                self._chest_progress_label(),
                 RESULT_RETURN_RETRY_SECONDS,
             )
         if result is not None and result.back_point is not None:

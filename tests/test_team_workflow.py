@@ -1155,7 +1155,8 @@ class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
 
     左右两个位置各开一次（己方在左还是在右取决于当队长还是当队员，识别层
     分不清哪一侧才是自己的）。开箱之后约 5 秒动画，动画完了「返回」才管用。
-    返回点了没反应就等 2 秒再试，最多 3 次——多半是开箱动画卡住了。
+    返回点了没反应就等 2 秒再试，最多 3 次——可能是开箱动画卡住了，也可能是
+    宝箱坐标没点中（尤其右侧是镜像推算、没有真实截图验证过）。
     """
 
     @staticmethod
@@ -1279,6 +1280,22 @@ class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
             any("宝箱" in line for line in captured.output),
             msg=f"点满预算要说清可能是宝箱卡住了：{captured.output}")
 
+    def test_点满预算说清是哪一侧(self):
+        """卡住的是左边还是右边，日志要点名，不然看不出该查哪个坐标。"""
+        engine, _controller, clock = _build_engine()
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            for _ in range(4):
+                intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                     result=self._snapshot(chest=True))
+                if intent is not None:
+                    engine.notify_result(intent, ActionOutcome.REJECTED_COOLDOWN)
+                clock.advance(RESULT_CHEST_RETRY_SECONDS + 0.1)
+
+        self.assertTrue(
+            any("左侧宝箱" in line for line in captured.output),
+            msg=f"先开左边、卡住的就是左边，日志要点名左侧：{captured.output}")
+
     def test_开箱后五秒内不返回_五秒后返回(self):
         """使用者原话：开箱后要等约 5 秒动画，否则「返回」点了也没反应。"""
         engine, _controller, clock = _build_engine()
@@ -1355,6 +1372,46 @@ class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
         self.assertTrue(
             any("宝箱" in line for line in captured.output),
             msg=f"点满三次要说清可能是开箱卡住了：{captured.output}")
+
+    def test_返回卡住的告警不咬定是动画(self):
+        """评审指出的失败形态：右侧坐标是镜像推算、没有真实截图验证过，点中了
+        才会置位幂等标记，点空了照样判成 EXECUTED——这时「返回」点不动，
+        真实原因可能是坐标错了，不是动画慢。告警必须把这个可能性说出来，
+        而不是咬死是「宝箱的开箱动画卡住了」。"""
+        engine, _controller, clock = _build_engine()
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            for _ in range(4):
+                intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                     result=self._snapshot(chest=False))
+                if intent is not None:
+                    engine.notify_result(intent, ActionOutcome.EXECUTED)
+                clock.advance(2.5)
+
+        joined = "\n".join(captured.output)
+        self.assertIn("也可能是", joined,
+                       msg=f"不能只说动画卡住，坐标点错了是另一种可能：{captured.output}")
+        self.assertIn("左右两侧宝箱都还没确认开过", joined,
+                       msg=f"这一局没开过箱子，要点名两侧都没确认过：{captured.output}")
+
+    def test_返回卡住时说出两侧宝箱都已确认开过(self):
+        """两侧都开完了还卡在返回，日志不该再让人怀疑宝箱——该点名「两侧都
+        开过了」，把排查方向指向返回本身（或别的东西），不是宝箱坐标。"""
+        engine, _controller, clock = _build_engine()
+        self._open_both_chests(engine, clock)
+        clock.advance(RESULT_CHEST_SETTLE_SECONDS + 0.1)
+
+        with self.assertLogs("wechat_helper", level="WARNING") as captured:
+            for _ in range(4):
+                intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                     result=self._snapshot(chest=False))
+                if intent is not None:
+                    engine.notify_result(intent, ActionOutcome.EXECUTED)
+                clock.advance(2.5)
+
+        joined = "\n".join(captured.output)
+        self.assertIn("左右两侧宝箱都已确认开过", joined,
+                       msg=f"两侧都开过了，日志要说清楚：{captured.output}")
 
     def test_离开结算页就重新计数(self):
         engine, _controller, clock = _build_engine()
