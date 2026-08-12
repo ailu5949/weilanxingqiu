@@ -197,9 +197,15 @@ def report_misc_tasks(settings) -> None:
     print(f"  启用：{'是' if settings.enabled else '否'}{跳过合作模式}")
     reforge = settings.reforge
     if settings.enabled and not reforge.enabled:
-        # **必须看全两层**（见 `MiscTaskSettings.active` 说明）：只开了外层的话，
-        # 合作模式已经让路，而图腾洗炼这边又什么都不做——整台程序安静地空转。
-        print("    ⚠ 图腾洗炼未开：合作模式已让路、洗炼又没事做，本次运行只剩日常任务")
+        # **必须看全两层**（见 `MiscTaskSettings.active` 说明）：`active` 已经把
+        # 这种状态算成 False，`engine_router._misc_only` 因此为 False，
+        # `_coop_running` 完全不受影响——合作模式照常跑。这里只说清「这一节
+        # 配置未生效」，绝不能说「合作模式已让路」：那句话说的是 `active` 的
+        # docstring 里那个**假设性的反例场景**（哪天有人误用裸 `enabled` 当
+        # `misc_active` 的判据才会发生），当前实现全程用 `active`，那个场景
+        # 根本不会发生——说了等于给一句确定的假话，人会以为副本不打了，
+        # 实际照打。
+        print("    ⚠ 图腾洗炼未开：这一节配置未生效（不影响合作模式），杂项任务整体等同于关闭")
     print(f"  图腾洗炼：{'开' if reforge.enabled else '关'}")
     if not reforge.enabled:
         return
@@ -232,7 +238,27 @@ def report_misc_tasks(settings) -> None:
         return
     print(
         f"    材料行：读得出（拥有 {snapshot.material_owned} / 单次 {snapshot.material_cost}，"
-        f"取自 用户游戏截图/装备洗炼/04洗炼页面.png）"
+        f"取自 {_MISC_MATERIAL_SAMPLE}）"
+    )
+
+
+def describe_misc_startup_notice(active: bool) -> str | None:
+    """常驻入口启动时要不要多印一行「本次运行跳过合作模式」。
+
+    「杂项任务开着」是本次运行的重大行为改变：只在 `--check` 里说、常驻入口
+    一声不响的话，人直接 `python -m wechat_helper` 跑起来就看不到——那正是
+    「怎么一整晚一局副本都没打」找不到原因的场景，与 CLAUDE.md 里合作券不够
+    降级为队员那条「`--check` 与启动提示必须说清」同一个理由。
+
+    判据用 `active`（`MiscTaskSettings.active`），与 `engine_router` 真正驱动
+    跳过合作模式的判据一致——不是裸 `enabled`：只开外层没开洗炼时 `active`
+    是 False，此时合作模式并未让路，不该提示。
+    """
+    if not active:
+        return None
+    return (
+        "杂项任务（图腾洗炼）已开启：本次运行整块跳过合作模式"
+        "（当队长/当队员/接受战斗邀请三条路都不走）"
     )
 
 
@@ -477,6 +503,9 @@ def run_resident() -> int:
     step = assembled.step
 
     logging.info("组队路线：%s", runtime_config.team_mode.value)
+    misc_notice = describe_misc_startup_notice(runtime_config.misc_tasks.active)
+    if misc_notice is not None:
+        logging.warning(misc_notice)
     if runtime_config.dry_run:
         logging.info("dry_run=true：只记录日志，不会发送任何真实点击")
     else:

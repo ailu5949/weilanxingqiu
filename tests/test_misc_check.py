@@ -53,6 +53,31 @@ class 报告Tests(unittest.TestCase):
         ))
         self.assertNotIn("银币装：缺", 文本)
 
+    def test_开了外层关了洗炼时不说合作模式已让路(self):
+        """`active = enabled and reforge.enabled`，engine_router 用的也是它。
+
+        `enabled=True, reforge.enabled=False` 时 `active` 为 False，
+        `_misc_only` 为 False，`_coop_running` 完全不受影响——合作模式照常跑。
+        这条曾经打印「合作模式已让路、洗炼又没事做」，两句话都是假的：
+        使用者会以为副本不打了，实际照打。
+        """
+        文本 = _报告(MiscTaskSettings(enabled=True, reforge=TotemReforgeSettings()))
+        self.assertNotIn("跳过合作模式", 文本)
+        self.assertNotIn("已让路", 文本)
+        self.assertIn("配置未生效", 文本)
+        self.assertIn("不影响合作模式", 文本)
+
+    def test_材料行成功路径与失败路径引用同一个常量(self):
+        """路径只能有一份权威，字面量副本会漂移。"""
+        from wechat_helper import app
+
+        文本 = _报告(MiscTaskSettings(
+            enabled=True,
+            reforge=TotemReforgeSettings(
+                enabled=True, slots=("项链",), targets=("银币装",), match_all=False),
+        ))
+        self.assertIn(str(app._MISC_MATERIAL_SAMPLE), 文本)
+
     def test_把洗炼位置与目标都印出来(self):
         # 「报的与配的一致」——期望值从入参推导，不写死字面量。
         设置 = TotemReforgeSettings(

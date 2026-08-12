@@ -297,3 +297,33 @@ class 接受战斗邀请要在check里说出来Tests(unittest.TestCase):
         text = describe_battle_invite(accept=True, play_as_captain=True)
 
         self.assertIn("当队长", text)
+
+
+class 杂项任务启动提示Tests(unittest.TestCase):
+    """常驻入口（`python -m wechat_helper`）看不到 `--check` 的输出。
+
+    「杂项任务开着 = 本次运行跳过合作模式」是重大行为改变，只在 `--check`
+    里说、常驻入口一声不响的话，人直接跑起来就会遇上「怎么一整晚一局副本
+    都没打」却找不到原因——与合作券不够降级为队员那条要求启动提示同一个理由。
+    判据必须用 `active`（与 runner 实际驱动跳过合作模式的判据一致），不是
+    裸 `enabled`。
+    """
+
+    def test_关着时不提示(self):
+        from wechat_helper.app import describe_misc_startup_notice
+
+        self.assertIsNone(describe_misc_startup_notice(False))
+
+    def test_开着时提示会跳过合作模式(self):
+        from wechat_helper.app import describe_misc_startup_notice
+
+        notice = describe_misc_startup_notice(True)
+
+        self.assertIsNotNone(notice)
+        self.assertIn("跳过合作模式", notice)
+
+    def test_只开外层没开洗炼时不提示(self):
+        """`active` 已经把这种情况算成 False，启动提示的判据要跟它一致。"""
+        from wechat_helper.app import describe_misc_startup_notice
+
+        self.assertIsNone(describe_misc_startup_notice(False))
