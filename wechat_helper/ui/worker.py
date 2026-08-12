@@ -17,6 +17,7 @@ import time
 
 from PySide6.QtCore import QThread, Signal
 
+from wechat_helper.app import describe_misc_startup_notice
 from wechat_helper.loop_assembly import EXECUTED_OUTCOMES, build_capture_step
 from wechat_helper.runtime import RuntimeController
 
@@ -58,6 +59,12 @@ class AutomationWorker(QThread):
         step = assembled.step
         self.assembled.emit()
         logger.info("组队路线：%s", config.team_mode.value)
+        # 与控制台入口 `app.run_resident()` 同一份判据（`misc_tasks.active`）：
+        # 杂项任务开着时本次运行整块跳过合作模式，这是重大行为改变，两个入口
+        # 都要说，否则从配置界面跑起来的人看不到这一句。
+        misc_notice = describe_misc_startup_notice(config.misc_tasks.active)
+        if misc_notice is not None:
+            logger.warning(misc_notice)
         if config.dry_run:
             logger.info("演练模式：只记录日志，不会发送任何真实点击")
         else:

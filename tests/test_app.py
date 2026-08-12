@@ -323,7 +323,16 @@ class 杂项任务启动提示Tests(unittest.TestCase):
         self.assertIn("跳过合作模式", notice)
 
     def test_只开外层没开洗炼时不提示(self):
-        """`active` 已经把这种情况算成 False，启动提示的判据要跟它一致。"""
-        from wechat_helper.app import describe_misc_startup_notice
+        """`active` 已经把这种情况算成 False，启动提示的判据要跟它一致。
 
-        self.assertIsNone(describe_misc_startup_notice(False))
+        真构造一份「只开外层没开洗炼」的 `MiscTaskSettings`，走它的 `.active`
+        取值——不能直接传字面量 `False`，那与 `test_关着时不提示` 完全等价，
+        测不出「两层都要看」这条判据本身有没有被改错。
+        """
+        from wechat_helper.app import describe_misc_startup_notice
+        from wechat_helper.config import MiscTaskSettings, TotemReforgeSettings
+
+        settings = MiscTaskSettings(enabled=True, reforge=TotemReforgeSettings())
+
+        self.assertFalse(settings.active)
+        self.assertIsNone(describe_misc_startup_notice(settings.active))
