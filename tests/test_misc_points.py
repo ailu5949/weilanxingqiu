@@ -34,14 +34,31 @@ class 入口坐标Tests(unittest.TestCase):
     def setUp(self) -> None:
         self.regions = load_regions_config()
 
-    def test_三个新区域都登记了(self):
-        # `ACTION_OPEN_EQUIP_ENHANCE`（"强化按钮"）故意不在这里断言存在——
-        # 它确实「存在」（与战斗页的 `ACTION_OPEN_UPGRADE` 撞了同一个字符串，
-        # 见 `runner.py` 里那段注释），但那份坐标是战斗强化选卡面板的，不是
-        # 国王视图这颗按钮的。断言它「存在」会验证一个错误的事实。
-        for 动作 in (ACTION_ENTER_KING, ACTION_OPEN_REFORGE_TAB, ACTION_CANCEL_HIT):
+    def test_四个新区域都登记了(self):
+        # `ACTION_OPEN_EQUIP_ENHANCE` 原先叫「强化按钮」，与战斗页的
+        # `ACTION_OPEN_UPGRADE` 撞了同一个字符串——那时它虽然「存在」于点表
+        # 里，指向的却是战斗强化选卡面板的坐标，不是国王视图这颗按钮的。
+        # 撞车已修（改名为「国王视图强化按钮」），现在四个都断言登记。
+        for 动作 in (
+            ACTION_ENTER_KING,
+            ACTION_OPEN_EQUIP_ENHANCE,
+            ACTION_OPEN_REFORGE_TAB,
+            ACTION_CANCEL_HIT,
+        ):
             with self.subTest(动作=动作):
                 self.assertIn(动作, self.regions)
+
+    def test_国王视图强化按钮不与战斗页强化按钮共用坐标(self):
+        # 撞车修复前，这两者是同一个字符串「强化按钮」，共用同一组坐标——
+        # 从 KING_VIEW 点强化会静默套用战斗页强化选卡面板的位置。改名之后
+        # 各自登记各自的区域，这里断言两者数值确实不同，而不仅仅是字符串
+        # 键不同（防止将来有人手滑把同一份坐标抄了两遍）。
+        国王视图强化 = self.regions[ACTION_OPEN_EQUIP_ENHANCE]
+        战斗页强化 = self.regions["强化按钮"]
+        self.assertNotEqual(
+            (国王视图强化.x, 国王视图强化.y, 国王视图强化.width, 国王视图强化.height),
+            (战斗页强化.x, 战斗页强化.y, 战斗页强化.width, 战斗页强化.height),
+        )
 
     def test_国王图标在底栏第三格(self):
         # 首页底栏五格：商城 / 英雄 / 国王 / 领地 / 公会。国王在正中间，
@@ -72,9 +89,20 @@ class 入口坐标Tests(unittest.TestCase):
             取消.x + 取消.width, 0.5, "不能越过按钮之间的空白，碰到「确认」"
         )
 
+    def test_国王视图强化按钮落在画面中部偏右(self):
+        # 量自 `02国王试图右上角的强化按钮点击进入强化页.png`：按钮像素范围
+        # x 368~542, y 458~519（561x1040 图，客户区 y 43~1040），中心点采样
+        # 颜色 (232,201,104) 与按钮金黄色底 (232,200,101) 几乎一致——不是
+        # 文件名说的「右上角」（那是按矿鼠之家入口的教训特意复核过的，见
+        # Task 9 报告），实测在 y 42%~48%，屏幕中部偏右。
+        强化 = self.regions[ACTION_OPEN_EQUIP_ENHANCE]
+        self.assertGreater(强化.x, 0.5, "应该在屏幕右半侧")
+        self.assertGreater(强化.y, 0.3, "不在顶部")
+        self.assertLess(强化.y, 0.6, "不在底部")
+
 
 class 动作登记Tests(unittest.TestCase):
-    def test_三个新动作都在runner的可点击清单里(self):
+    def test_四个新动作都在runner的可点击清单里(self):
         from wechat_helper.runner import AutomationRunner
         from wechat_helper.runtime import RuntimeController
 
@@ -84,28 +112,13 @@ class 动作登记Tests(unittest.TestCase):
         点表 = runner._executor._click_points  # noqa: SLF001 —— 与既有测试同一条路数
         for 动作 in (
             ACTION_ENTER_KING,
+            ACTION_OPEN_EQUIP_ENHANCE,
             ACTION_OPEN_REFORGE_TAB,
             ACTION_CANCEL_HIT,
             ACTION_BACK_ARROW,
         ):
             with self.subTest(动作=动作):
                 self.assertIn(动作, 点表)
-
-    def test_强化按钮撞车但不会被拒绝(self):
-        # `ACTION_OPEN_EQUIP_ENHANCE` 与战斗页的 `ACTION_OPEN_UPGRADE` 是
-        # 同一个字符串"强化按钮"，所以它确实已经在点表里——只是坐标是错的
-        # （指向战斗强化选卡面板，不是国王视图那颗大按钮）。这条测试记录
-        # 这个已知事实：它不会触发 `rejected_unregistered_action`，但这不
-        # 代表它被正确注册了，见 `runner.py` 里那段注释与本文件模块开头
-        # 的说明。
-        from wechat_helper.runner import AutomationRunner
-        from wechat_helper.runtime import RuntimeController
-
-        controller = RuntimeController()
-        controller.start()
-        runner = AutomationRunner.build(controller)
-        点表 = runner._executor._click_points  # noqa: SLF001
-        self.assertIn(ACTION_OPEN_EQUIP_ENHANCE, 点表)
 
 
 if __name__ == "__main__":

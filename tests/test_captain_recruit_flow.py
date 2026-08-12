@@ -333,3 +333,69 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
         )
 
         self.assertEqual(missing, [])
+
+
+class ActionStringCollisionTests(unittest.TestCase):
+    """同一个动作字符串不许被两个不同模块**各自定义**——除非显式登记为刻意共用。
+
+    由来：`misc_workflow.ACTION_OPEN_EQUIP_ENHANCE` 与
+    `team_workflow.ACTION_OPEN_UPGRADE` 曾经都叫「强化按钮」。`_click_points`
+    是按动作字符串本身扁平存放的单一张表，撞名的两个动作会静默共用同一组
+    坐标——从国王视图点「强化」实际点到的是战斗页强化选卡面板那个位置，
+    表现正是「点击发得出去、门控放行、日志写着 executed，只是游戏那边什么
+    都没发生」那一类，与矿鼠之家入口点在牌子上是同一类缺陷。
+
+    **`EveryFixedPointActionIsRegisteredTests` 那两条姊妹测试结构性看不见
+    这类问题**：它们只检查「动作字符串在不在表/regions 里」，检查不出
+    「是哪个模块登记的、坐标语义对不对」——两个模块的同名动作只要有一方
+    登记过坐标，那两条测试就都是绿的。这条测试反过来查：从各模块的
+    `ACTION_*` 常量出发，同一个字符串值若被两个不同模块各自定义，一律报错，
+    除非在 `_INTENTIONALLY_SHARED_VALUES` 里显式登记过。
+    """
+
+    #: **只有这里列出的字符串值允许被多个模块共用**——都对应同一颗物理按钮，
+    #: 新增一项前必须先确认这一点，而不是图省事把撞车加进来当「已知情况」。
+    _INTENTIONALLY_SHARED_VALUES = frozenset(
+        {
+            # 底栏第 4 格：一个上下文写「领地」（daily_workflow/misc_workflow
+            # 从 HOME 进入合作模式或洗炼时用它进领地）、一个写「返回」
+            # （team_workflow 从组队大厅退回领地），三处指的是同一颗按钮。
+            "领地按钮",
+            # `misc_workflow` 直接 `from daily_workflow import ACTION_BACK_ARROW`
+            # 复用，不是另起一份同名字符串——两处引用的是同一个对象。
+            "左下返回箭头",
+        }
+    )
+
+    def test_没有两个不同模块各自定义同一个动作字符串(self):
+        import importlib
+        from collections import defaultdict
+
+        by_value: dict[str, list[str]] = defaultdict(list)
+        for module_name in EveryFixedPointActionIsRegisteredTests._WORKFLOW_MODULES:
+            module = importlib.import_module(module_name)
+            for name in dir(module):
+                if not name.startswith("ACTION_"):
+                    continue
+                value = getattr(module, name)
+                items = value if isinstance(value, tuple) else (value,)
+                for item in items:
+                    if isinstance(item, str):
+                        by_value[item].append(f"{module_name}.{name}")
+
+        collisions: dict[str, list[str]] = {}
+        for value, owners in by_value.items():
+            if value in self._INTENTIONALLY_SHARED_VALUES:
+                continue
+            owning_modules = {owner.rsplit(".", 1)[0] for owner in owners}
+            if len(owning_modules) > 1:
+                collisions[value] = sorted(owners)
+
+        self.assertEqual(
+            collisions,
+            {},
+            msg="以下动作字符串被两个不同模块各自定义，会在点击点表里静默共用同一组"
+            "坐标——点击照常 executed，游戏那边可能什么都没发生（详见本类的"
+            f"docstring）：{collisions}；若两边真的指的是同一颗物理按钮，加进"
+            "_INTENTIONALLY_SHARED_VALUES 并写清楚为什么",
+        )

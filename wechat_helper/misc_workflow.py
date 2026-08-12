@@ -48,7 +48,15 @@ logger = logging.getLogger(__name__)
 #: 首页左侧那只国王图标，点开国王视图。
 ACTION_ENTER_KING = "国王图标"
 #: 国王视图里的「强化」按钮，进装备强化页。
-ACTION_OPEN_EQUIP_ENHANCE = "强化按钮"
+#:
+#: **不能叫「强化按钮」**：那个字符串已经被 `team_workflow.ACTION_OPEN_UPGRADE`
+#: 占用，指的是战斗页强化选卡面板的坐标。`runner.point_source()` 与
+#: `ActionExecutor._click_points` 都是按动作字符串本身扁平存放的单一张表，
+#: 两个动作一旦同名就必然共用同一组坐标——2026-08-11 评审实测过：撞车期间
+#: 从 `KING_VIEW` 点「强化」会静默套用战斗页那颗按钮的坐标，点击照常
+#: `executed`，游戏那边其实什么都没发生。`tests/test_captain_recruit_flow.py`
+#: 的 `ActionStringCollisionTests` 守着这类撞车不再发生。
+ACTION_OPEN_EQUIP_ENHANCE = "国王视图强化按钮"
 #: 装备强化页顶上的「洗炼」页签。
 ACTION_OPEN_REFORGE_TAB = "洗炼页签"
 #: 洗炼页左侧那一排部位（项链/戒指/……），坐标由识别层现场给（`CLICK_AT`）
