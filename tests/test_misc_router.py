@@ -104,6 +104,49 @@ class 交接Tests(unittest.TestCase):
         self.assertEqual(router.state_version, intent.state_version)
 
 
+class 兜底状态Tests(unittest.TestCase):
+    """`current_state`/`state_version` 在没有交接标识（意图为 None）时的兜底。
+
+    这条路径与「交出意图那一帧」是两回事：`_misc_step` 只在拿到意图时才写
+    `_handoff`，而杂项引擎大量分支本来就会返回 None（页面不在 `MISC_STATES`、
+    置信度不够、这一帧本来就没有动作——这是常态不是边角情形）。此时兜底靠
+    `_active` 属性，它必须知道杂项引擎的存在，否则会报出别的引擎的陈旧状态。
+    """
+
+    def test_绕道结束后杂项无动作时状态报的是杂项那份不是日常的陈旧值(self):
+        # 复现评审实测的场景：一次真实绕道结束后，`router.detouring` 仍报 True；
+        # 紧接着一帧杂项页面无动作，`router.current_state` 报的是绕道时日常引擎
+        # 最后停留的状态，而不是当前这一帧真正在看的页面。
+        时钟 = [0.0]
+        router, _team, daily, misc = _路由(时钟=lambda: 时钟[0])
+        时钟[0] = 60.0 * 60
+        router.step("EQUIP_REFORGE", 0.95)  # 触发绕道
+        router.step("MINE_HOME", 0.95)      # 日常还没做完
+        daily.finished = True
+        router.step("MINE_HOME", 0.95)      # 日常做完，交回杂项
+        self.assertFalse(router.detouring)
+
+        # 绕道结束后，杂项引擎这一帧认不出页面（常态），返回 None。
+        intent = router.step("UNKNOWN_PAGE", 0.95)
+        self.assertIsNone(intent)
+        self.assertEqual(router.current_state, "UNKNOWN_PAGE")
+        self.assertNotEqual(router.current_state, "MINE_HOME")
+
+    def test_绕道进行中状态报的仍然是日常引擎那份(self):
+        # 别把上一条修过头：真绕道时，`_step_misc` 走 `_DAILY_STATES` 分支直接
+        # `return intent`、不写 `_handoff`，`current_state` 完全靠 `_active`
+        # 兜底报对——这条路径必须继续指向日常引擎。
+        时钟 = [0.0]
+        router, _team, daily, misc = _路由(时钟=lambda: 时钟[0])
+        时钟[0] = 60.0 * 60
+        router.step("EQUIP_REFORGE", 0.95)  # 触发绕道
+        intent = router.step("MINE_HOME", 0.95)
+        self.assertIsNotNone(intent)
+        self.assertEqual(router.current_state, "MINE_HOME")
+        self.assertEqual(router.current_state, daily.current_state)
+        self.assertEqual(router.state_version, daily.state_version)
+
+
 class 绕道Tests(unittest.TestCase):
     def test_日常到点且可打断时才绕道(self):
         时钟 = [0.0]

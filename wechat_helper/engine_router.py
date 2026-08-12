@@ -120,7 +120,28 @@ class EngineRouter:
 
     @property
     def detouring(self) -> bool:
-        """此刻是不是正在绕道（控制权在日常任务引擎手上）。"""
+        """此刻是不是正在绕道（控制权在日常任务引擎手上）。
+
+        **这句话的含义不因模式而漂移**——`_active`、`notify_result` 与这里读的
+        是同一份判据（`_detouring_now`），不是各写各的：同一件事一旦分处两份
+        写法，改一处必然忘了另一处（`_active_role` 散成三处正是这么出的事）。
+        """
+        return self._detouring_now
+
+    @property
+    def _detouring_now(self) -> bool:
+        """`detouring` 的唯一实现，`_active`/`notify_result` 都读它。
+
+        **杂项模式下不能直接拿 `_daily_only` 当判据。** `_daily_only` 在杂项
+        模式下恒为 True（`_coop_running` 被 `_misc_only` 拖成 False，「合作
+        模式关掉、只跑日常任务」这条判据也就跟着恒成立），但那不代表真的在
+        绕道——杂项引擎自己稳定运行的那几页（认得出也好、这一帧没有动作也罢）
+        不该被当成「控制权在日常任务引擎手上」。杂项模式下只看原始闩
+        `self._detouring`（是不是真的触发过绕道）；其余场景维持原判据不变：
+        真绕道，或者合作模式已经关掉、只跑日常任务。
+        """
+        if self._misc_only:
+            return self._detouring
         return self._detouring or self._daily_only
 
     @property
@@ -166,7 +187,16 @@ class EngineRouter:
 
     @property
     def _active(self):
-        return self._daily if self.detouring else self._team
+        """`current_state`/`state_version` 在没有交接标识时的兜底来源。
+
+        **三选一，不是二选一**——`_daily`、`_team`、`self._misc` 都可能是「上一次
+        真正跑过这一帧」的那台引擎，漏了哪一个，兜底就会报出那台引擎的陈旧状态。
+        这里与 `detouring`、`notify_result` 共用同一份 `_detouring_now` 判据：
+        真绕道时是日常引擎；不绕道时，杂项模式下是杂项引擎，否则是合作模式引擎。
+        """
+        if self._detouring_now:
+            return self._daily
+        return self._misc if self._misc_only else self._team
 
     @property
     def current_state(self) -> str:
@@ -483,13 +513,13 @@ class EngineRouter:
             self._invite.notify_result(intent, outcome)
             return
         if self._misc_only:
-            # **绕道途中且是日常那份的状态才归日常，否则一律归杂项。** 这里特意
-            # 用 `self._detouring` 这个原始闩、不用 `detouring` 那个公开属性——
-            # 后者在杂项模式下恒为 True（`_daily_only` 也被 `_coop_running`
-            # 拖成了 True），拿它判的话「杂项自己那几页」也会被当成「绕道途中」，
-            # `intent.state in _DAILY_STATES` 不成立就整段落空，`self._misc`
-            # 的 `notify_result` 永远收不到回填。
-            if self._detouring and intent.state in _DAILY_STATES:
+            # **绕道途中且是日常那份的状态才归日常，否则一律归杂项。** 用
+            # `_detouring_now`——与 `_active`、`detouring` 同一份判据，不是这里
+            # 另写一份。直接拿公开属性 `detouring` 判的话，在这个分支里两者其实
+            # 等价（它就是从 `_detouring_now` 派生的），但把「杂项模式下不能信
+            # `_daily_only`」这条规则重复写两遍，是下一个人改其一忘了另一处的
+            # 老路。
+            if self._detouring_now and intent.state in _DAILY_STATES:
                 self._daily.notify_result(intent, outcome)
                 if self._daily.finished:
                     self._end_detour()
@@ -500,10 +530,10 @@ class EngineRouter:
         if not self._daily_enabled:
             self._team.notify_result(intent, outcome)
             return
-        if self.detouring and intent.state in _DAILY_STATES:
+        if self._detouring_now and intent.state in _DAILY_STATES:
             self._daily.notify_result(intent, outcome)
             if self._daily.finished:
                 self._end_detour()
             return
-        if not self.detouring:
+        if not self._detouring_now:
             self._team.notify_result(intent, outcome)
