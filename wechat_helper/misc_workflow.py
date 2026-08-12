@@ -20,6 +20,11 @@
 ## 收手之后自己走回领地页
 
 不停在洗炼页：日常任务的绕道要从领地页起步，停在页面深处的话它永远回不来。
+**逃生路径不止「已经在洗炼页」这一种**：`leave()` 或点击预算耗尽都可能发生在
+进场途中（HOME/KING_VIEW/EQUIP_ENHANCE 任意一页），这几页各自都要有一条真正
+产生动作的退路（同一颗「返回」/「领地」按钮，逐层退），而且退路本身**不查
+进场那份预算**——预算耗尽正是触发退路的原因之一，若退路也被同一份已耗尽的
+预算拦住，就会永久卡在半路，`finished=True` 却回不到领地页。见 `_is_budgeted`。
 """
 from __future__ import annotations
 
@@ -64,10 +69,17 @@ ACTION_CANCEL_HIT = "出特效弹框取消"
 #: 都洗不出」，15 秒足够覆盖一次正常的自动洗炼动画。
 REFORGE_WAIT_SECONDS = 15.0
 
-#: 一轮里「进场那几下、切部位、替换」这类没有专属重试机制的点击，最多点多少下
-#: 就强制收工。**洗炼/取消弹框那一对不算在内**——它们已经有 `judge_wait` +
-#: `MAX_NOT_STARTED_RETRIES` 这条专属的「点了没反应」判据，不需要再挤同一份预算，
-#: 挤在一起会让正常的自动洗炼（可能连续洗几十次才出目标属性）被这份预算腰斩。
+#: 一轮里「进场那几下、切部位、勾自动洗炼、替换」这类没有专属重试机制的点击，
+#: 最多点多少下就强制收工。**洗炼/取消弹框那一对不算在内**——它们已经有
+#: `judge_wait` + `MAX_NOT_STARTED_RETRIES` 这条专属的「点了没反应」判据，不需要
+#: 再挤同一份预算，挤在一起会让正常的自动洗炼（可能连续洗几十次才出目标属性）
+#: 被这份预算腰斩。
+#:
+#: **逃生方向的点击也不算在内**（`ACTION_BACK_ARROW`，以及从 HOME/KING_VIEW/
+#: EQUIP_ENHANCE 往回走时用到的按钮）——预算耗尽本来就是为了触发收手，退路若
+#: 被同一份已经耗尽的预算拦住，会让引擎永久卡在半路：`finished=True` 却回不到
+#: 领地页，调用方以为「安全交出去了」，画面其实停在没人管的页面上。见
+#: `_is_budgeted`。
 MAX_REFORGE_ACTIONS = 12
 
 #: 「洗炼」点下去之后，等满一轮心跳仍判成「没启动」，最多重试几次就放弃这一轮。
@@ -89,14 +101,17 @@ MISC_STATES = frozenset(
 _PERMANENT_REJECTIONS = frozenset({ActionOutcome.REJECTED_UNREGISTERED_ACTION})
 
 #: 走 `MAX_REFORGE_ACTIONS` 这份预算的动作。**洗炼/取消弹框不在这里**，见上面
-#: 常量的注释。
+#: 常量的注释。**`ACTION_NAV_TERRITORY` 与 `ACTION_BACK_ARROW` 也不在这里**——
+#: 两者都会被用在逃生方向上，逃生方向的点击永不计入预算，判据在 `_is_budgeted`
+#: 里连着 `state` 一起看（`ACTION_NAV_TERRITORY` 从 MAIN_CITY 点是进场、从 HOME
+#: 点是逃生，同一个动作名两个方向共用同一颗按钮，光看动作名分不出来）。
 _BUDGETED_ACTIONS = frozenset(
     {
-        ACTION_NAV_TERRITORY,
         ACTION_ENTER_KING,
         ACTION_OPEN_EQUIP_ENHANCE,
         ACTION_OPEN_REFORGE_TAB,
         ACTION_PICK_SLOT,
+        ACTION_TICK_AUTO,
         ACTION_REPLACE,
     }
 )
@@ -145,7 +160,8 @@ class MiscTaskEngine:
         self._pending_slot: str | None = None
         #: 「没启动」连续判定了几次。见 `MAX_NOT_STARTED_RETRIES`。
         self._not_started = 0
-        #: 这一轮「进场/切部位/替换」这类点击一共点了几下。见 `_BUDGETED_ACTIONS`。
+        #: 这一轮「进场/切部位/勾选/替换」这类点击一共点了几下。**不含逃生方向的
+        #: 点击**，见 `_is_budgeted`。
         self._actions = 0
 
     @property
@@ -210,11 +226,16 @@ class MiscTaskEngine:
             return self._click(ACTION_ENTER_KING, state, confidence)
         if state == "KING_VIEW":
             if self._leaving:
-                return None
+                # 与 EQUIP_REFORGE 收手时一样，退一层用同一颗左下返回箭头——
+                # **不能空手 return None**：leave() 或预算耗尽自动置位
+                # `_leaving` 之后若卡在这一页出不去，`finished=True` 但画面
+                # 根本没回到领地页，日常任务的绕道会一直等一个再也不会来的
+                # MAIN_CITY。
+                return self._click(ACTION_BACK_ARROW, state, confidence)
             return self._click(ACTION_OPEN_EQUIP_ENHANCE, state, confidence)
         if state == "EQUIP_ENHANCE":
             if self._leaving:
-                return None
+                return self._click(ACTION_BACK_ARROW, state, confidence)
             return self._click(ACTION_OPEN_REFORGE_TAB, state, confidence)
         if state == "EQUIP_REFORGE":
             return self._decide_reforge_page(state, confidence, reforge)
@@ -298,7 +319,22 @@ class MiscTaskEngine:
         3. 洗炼前就已经达成目标——一点材料都不花，直接跳到下一个部位；
         4. 洗炼后达成目标——点替换；
         5. 自动洗炼没勾选（或读不出）——先勾上；
-        6. 都齐了——点洗炼。
+        6. 都齐了（含「洗炼后有内容但没达成目标」这一支）——点洗炼。
+
+        **与设计规格第四节的顺序有意调换，不是遗漏。** 规格的七条里，
+        「洗炼后有内容但没达成→继续点洗炼」排在「自动洗炼没勾→勾上」**前面**
+        （规格第 5 条在第 6 条之前）；这里把「继续点洗炼」吸收进本函数最后
+        那个「都齐了就点洗炼」分支，排在勾选**之后**。
+
+        差别只在这一帧恰好「洗炼后有内容但未达成目标、且自动洗炼当场没勾上」
+        时才看得出来：按规格顺序会先点一次洗炼（这一次不受自动洗炼覆盖，
+        且会消耗一次材料）；这里先把勾选补上，这一帧不点洗炼，下一帧才点。
+        选后者是因为「自动洗炼」这个功能本身的意图就是「洗到目标为止，不用
+        每一次都手动点」——没勾自动就点洗炼只会洗这一次，之后仍要人或程序
+        继续手动点，等于让这一支路径绕开了自动洗炼；先补勾选再洗，才能让
+        接下来的每一次都吃到自动洗炼。代价只是当场少点一次洗炼（下一帧就能
+        补上、材料没有额外消耗），不影响任何目标判定的正确性，也不改变
+        `interruptible` 的语义（勾选与洗炼都不在等待期内）。
         """
         settings = self._settings.reforge
 
@@ -357,6 +393,29 @@ class MiscTaskEngine:
             return None
         return self._click(ACTION_PICK_SLOT, state, confidence, point=point)
 
+    def _is_budgeted(self, action: str, state: str) -> bool:
+        """这一下算不算进 `MAX_REFORGE_ACTIONS` 预算。
+
+        **逃生方向的点击永远不算**——道理与 `daily_workflow._leave()` 产出的
+        `ACTION_BACK_ARROW` 从不经过预算校验一字不差：预算只该拦住「进场/切
+        部位/勾选/替换」这类正常推进的点击，不能连退路一起拦死。否则进场
+        阶段一旦有一步坐标点不中、把预算耗光，`_finish()` 会把 `_leaving`
+        顺带置位，但退路本身如果还查同一份已耗尽的预算，就会一起被挡回
+        `None`——表现是永久停在 HOME/KING_VIEW/EQUIP_ENHANCE 说不出理由，
+        `finished=True` 但画面根本没回到领地页。
+
+        `ACTION_NAV_TERRITORY` 是进场（从 MAIN_CITY 点，去 HOME）与逃生
+        （从 HOME 点「领地」，回 MAIN_CITY）共用的同一颗按钮，只能连着
+        `state` 一起判：从 MAIN_CITY 点才算进场。`ACTION_BACK_ARROW` 在这个
+        模块里只会被用在逃生方向（KING_VIEW/EQUIP_ENHANCE/EQUIP_REFORGE 收手
+        或 leave()），任何时候都不算。
+        """
+        if action == ACTION_BACK_ARROW:
+            return False
+        if action == ACTION_NAV_TERRITORY:
+            return state == "MAIN_CITY"
+        return action in _BUDGETED_ACTIONS
+
     def _click(
         self,
         action: str,
@@ -365,7 +424,7 @@ class MiscTaskEngine:
         *,
         point: tuple[int, int] | None = None,
     ) -> ActionIntent | None:
-        if action in _BUDGETED_ACTIONS and self._actions >= MAX_REFORGE_ACTIONS:
+        if self._is_budgeted(action, state) and self._actions >= MAX_REFORGE_ACTIONS:
             logger.warning(
                 "图腾洗炼这一轮点击预算已耗尽（%s 下），放弃剩下的部位",
                 MAX_REFORGE_ACTIONS,
@@ -428,5 +487,5 @@ class MiscTaskEngine:
             self._pending_slot = None
 
     def _charge_budget(self, intent: ActionIntent) -> None:
-        if intent.action in _BUDGETED_ACTIONS:
+        if self._is_budgeted(intent.action, intent.state):
             self._actions += 1

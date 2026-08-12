@@ -10,8 +10,13 @@
 **「本次登录不再提醒」绝对不点**：勾上之后弹框再也不出现，而自动洗炼会一路烧到
 材料见底。这是整段里唯一一个不可逆且代价很大的误点。
 
-**点击预算**：进场那几下、切部位、替换，三处都够得着「点了没反应还死缠」那个坑
-——招募频道那个「加入」连点 11 下、矿区商店两行日志来回刷，都是这么来的。
+**点击预算**：进场那几下、切部位、勾自动洗炼、替换，都够得着「点了没反应还死缠」
+那个坑——招募频道那个「加入」连点 11 下、矿区商店两行日志来回刷，都是这么来的。
+
+**逃生路径不能被同一份预算堵死**：预算耗尽会把 `_leaving` 顺带置位，但退路
+本身（从 HOME/KING_VIEW/EQUIP_ENHANCE 任意一页往回走）如果还查同一份已经
+耗尽的预算，就会一起被挡回 `None`——`finished=True` 但画面根本没回到领地页，
+调用方却以为「安全交出去了」。
 """
 from __future__ import annotations
 
@@ -111,6 +116,88 @@ class 进场Tests(unittest.TestCase):
 
     def test_置信度不够就不动而且不暂停(self):
         self.assertIsNone(_引擎().step("EQUIP_REFORGE", 0.10, reforge=_快照()))
+
+
+class 逃生路径Tests(unittest.TestCase):
+    """`leave()` 或点击预算耗尽可能发生在进场途中的任意一页，每一页都必须有
+    一条真正产生动作的退路——空手 `return None` 会让引擎永久卡在半路。
+    """
+
+    def test_leave之后国王视图走返回箭头(self):
+        engine = _引擎()
+        engine.leave()
+        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_BACK_ARROW)
+
+    def test_leave之后强化页走返回箭头(self):
+        engine = _引擎()
+        engine.leave()
+        self.assertEqual(engine.step("EQUIP_ENHANCE", 0.95).action, ACTION_BACK_ARROW)
+
+    def test_首页进场点不中预算耗尽后仍能从首页逃生(self):
+        # 国王图标点不中、预算烧光，`_finish()` 顺带把 `_leaving` 置位；
+        # 下一帧从 HOME 逃生用的是与进场共用的同一个动作名
+        # （ACTION_NAV_TERRITORY），它不能被同一份已经耗尽的预算挡住。
+        engine = _引擎()
+        for _ in range(MAX_REFORGE_ACTIONS + 2):
+            intent = engine.step("HOME", 0.95)
+            if intent is None:
+                break
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.finished)
+        escape = engine.step("HOME", 0.95)
+        self.assertIsNotNone(escape)
+        self.assertEqual(escape.action, ACTION_NAV_TERRITORY)
+
+    def test_国王视图进场点不中预算耗尽后仍能逃生(self):
+        engine = _引擎()
+        for _ in range(MAX_REFORGE_ACTIONS + 2):
+            intent = engine.step("KING_VIEW", 0.95)
+            if intent is None:
+                break
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.finished)
+        escape = engine.step("KING_VIEW", 0.95)
+        self.assertIsNotNone(escape)
+        self.assertEqual(escape.action, ACTION_BACK_ARROW)
+
+    def test_强化页进场点不中预算耗尽后仍能逃生(self):
+        engine = _引擎()
+        for _ in range(MAX_REFORGE_ACTIONS + 2):
+            intent = engine.step("EQUIP_ENHANCE", 0.95)
+            if intent is None:
+                break
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.finished)
+        escape = engine.step("EQUIP_ENHANCE", 0.95)
+        self.assertIsNotNone(escape)
+        self.assertEqual(escape.action, ACTION_BACK_ARROW)
+
+    def test_领地页进场点不中预算耗尽后原地停手(self):
+        # MAIN_CITY 本身就是逃生的终点：进场那颗按钮点不中、预算耗尽之后，
+        # 不该再产生任何动作（与前面几页不同，这里没有更外层可退）。
+        engine = _引擎()
+        for _ in range(MAX_REFORGE_ACTIONS + 2):
+            intent = engine.step("MAIN_CITY", 0.95)
+            if intent is None:
+                break
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.finished)
+        self.assertIsNone(engine.step("MAIN_CITY", 0.95))
+
+    def test_自动洗炼勾选框点不中预算耗尽就收手(self):
+        # ACTION_TICK_AUTO 原先完全不进预算，坐标点不中会每帧无限重复点——
+        # 与招募频道「加入」连点 11 次同一类失效。
+        engine = _引擎()
+        for _ in range(MAX_REFORGE_ACTIONS + 2):
+            intent = engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(auto=False))
+            if intent is None:
+                break
+            self.assertEqual(intent.action, ACTION_TICK_AUTO)
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertTrue(engine.finished)
+        # 收手之后这一页也要能真正走出去，不是卡死在原地。
+        escape = engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(auto=False))
+        self.assertEqual(escape.action, ACTION_BACK_ARROW)
 
 
 class 洗炼页决策Tests(unittest.TestCase):
@@ -311,7 +398,10 @@ class 点击预算Tests(unittest.TestCase):
             if intent is None:
                 break
             engine.notify_result(intent, ActionOutcome.EXECUTED)
-        self.assertIsNone(engine.step("KING_VIEW", 0.95))
+        self.assertTrue(engine.finished)
+        # 收手之后不能停在原地：必须产生逃生动作，不能是 None——否则会永久
+        # 卡在这一页，回不到领地页（详见 `逃生路径Tests`）。
+        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_BACK_ARROW)
 
     def test_永久拒绝只吃预算不做副作用(self):
         # rejected_unregistered_action 是装配层漏登记，重试一万次也过不了；
@@ -322,7 +412,8 @@ class 点击预算Tests(unittest.TestCase):
             if intent is None:
                 break
             engine.notify_result(intent, ActionOutcome.REJECTED_UNREGISTERED_ACTION)
-        self.assertIsNone(engine.step("KING_VIEW", 0.95))
+        self.assertTrue(engine.finished)
+        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_BACK_ARROW)
 
     def test_门控拒绝不吃预算(self):
         engine = _引擎()
