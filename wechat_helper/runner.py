@@ -161,6 +161,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
     from wechat_helper.daily_workflow import DailyTaskEngine
     from wechat_helper.engine_router import EngineRouter
     from wechat_helper.invite_workflow import InviteEngine
+    from wechat_helper.misc_workflow import MiscTaskEngine
     from wechat_helper.daily_progress import DailyProgress
 
     team = TeamWorkflowEngine(
@@ -220,6 +221,15 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
         accept_battle_invite=config.accept_battle_invite,
         # 队长优先：「当队长」开着时完全不看邀请，由使用者拍板。
         play_as_captain=config.play_as_captain,
+        # 杂项任务（图腾洗炼）引擎。**恒接上，走不走由 `misc_active` 决定**——
+        # 条件性装配会长出「两种装配方式」，而那正是最容易漂移的东西（同邀请
+        # 引擎那条注释）。
+        misc_engine=MiscTaskEngine(
+            controller=controller,
+            settings=config.misc_tasks,
+            min_confidence=config.min_state_confidence,
+        ),
+        misc_active=config.misc_tasks.active,
     )
 
 
@@ -269,6 +279,7 @@ class AutomationRunner:
         invite_capture_dir=None,
         anomaly_archive=None,
         ticket_detector=None,
+        reforge_detector=None,
         role_settings=None,
         can_demote_to_member: bool = False,
         max_unknown_captures: int = 20,
@@ -377,6 +388,10 @@ class AutomationRunner:
         #: 识别器、两个角色的设置、能不能降级——只接一部分的表现是「读了不用」
         #: 或「换了路线没换打法」，两种都安静。
         self._ticket_detector = ticket_detector
+        #: 洗炼页的识别器（`reforge_detector.ReforgeDetector`）。缺省为 None——
+        #: 直接构造 runner 的测试大多与杂项任务无关。**只能在洗炼页调用**：
+        #: 这是纯颜色判据，非洗炼页会给出确信的错答（见该模块 docstring）。
+        self._reforge_detector = reforge_detector
         #: 角色 -> 那个角色的整套设置（`config.roles`）。换角色时从这里取。
         self._role_settings = dict(role_settings or {})
         #: 配置里开着「当队员」吗——没开就无处可降，只能就地停手。
@@ -460,6 +475,7 @@ class AutomationRunner:
             ACTION_OPEN_EQUIP_ENHANCE,
             ACTION_OPEN_REFORGE_TAB,
         )
+        from wechat_helper.reforge_detector import ReforgeDetector
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -641,6 +657,10 @@ class AutomationRunner:
             # 整套设置、能不能降级——只给一部分的表现是「读了不用」或「换了
             # 路线没换打法」，两种都不报错。
             ticket_detector=TicketDetector.build(regions=regions),
+            # 洗炼页识别器。**恒接上**，同其余识别器一样——道理与 `misc_engine`
+            # 一字不差：条件性装配是最容易漂移的东西，走不走由配置开关决定，
+            # 不是由「装没装」决定。
+            reforge_detector=ReforgeDetector(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
@@ -887,6 +907,32 @@ class AutomationRunner:
             else MineBadge.NONE
         )
 
+        # 图腾洗炼。**只在洗炼页跑**：这是纯颜色判据，非洗炼页会给出确信的
+        # 错答而不是「认不出」（首页判成「皇冠」、强化页判成「项链」，见
+        # `reforge_detector` 模块 docstring），每帧无脑调等于每帧都在制造误判。
+        #
+        # **坐标要换算回实际客户区**——`tick` 早在识别前就把画面缩到了参考
+        # 尺度（`REFERENCE_CLIENT_SIZE`）再喂给识别器，`ReforgeDetector.detect`
+        # 内部那套「按入参尺寸回算」的逻辑在这条调用路径上因此是个恒等式
+        # （入参本来就已经是参考尺度），换算不能指望它代劳，要照 `shop`/
+        # `result` 那几段自己补上。
+        reforge = None
+        if state == "EQUIP_REFORGE" and self._reforge_detector is not None:
+            raw = self._reforge_detector.detect(frame)
+            from dataclasses import replace as _replace_reforge
+
+            reforge = _replace_reforge(
+                raw,
+                slot_points={
+                    name: self._scale_point(point)
+                    for name, point in raw.slot_points.items()
+                },
+                auto_point=self._scale_point(raw.auto_point),
+                reforge_point=self._scale_point(raw.reforge_point),
+                replace_point=self._scale_point(raw.replace_point),
+            )
+            logger.debug("洗炼页快照：%s", reforge)
+
         # **攒素材放在决策之前**：要的是那张图，与这一帧有没有产生动作无关。
         # 放在 `intent is None` 之后的话，队长开着时（完全不看邀请）一张都攒不到
         # ——而那正是最需要素材的配置之一。
@@ -900,6 +946,7 @@ class AutomationRunner:
             **self._invite_dialog_kwargs(invite_dialog),
             **self._invite_kwargs(invite),
             **self._daily_kwargs(mine, badge, shop),
+            **self._misc_kwargs(reforge),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
@@ -944,6 +991,16 @@ class AutomationRunner:
         if self._mine_detector is None and self._badge_detector is None:
             return {}
         return {"mine": mine, "badge": badge, "shop": shop}
+
+    def _misc_kwargs(self, reforge) -> dict:
+        """没接识别器 = 这个 runner 没接杂项任务，别给引擎塞它不认识的参数。
+
+        判据与 `_daily_kwargs` 一致：直接构造 runner 的测试大多用的是裸
+        `TeamWorkflowEngine`，它的 `step` 没有 `reforge` 这个形参。
+        """
+        if self._reforge_detector is None:
+            return {}
+        return {"reforge": reforge}
 
     def _record_battle_result(
         self, frame: Image.Image, state: str, intent: ActionIntent | None
