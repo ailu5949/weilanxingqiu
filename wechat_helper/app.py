@@ -165,6 +165,77 @@ def mount_plan_gaps(plan, skills) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return missing, unused
 
 
+#: 材料行现场读数用的出厂截图——**上线前必须实测过的那一张**，做成 `--check`
+#: 的日常常驻检查（见模块 docstring「材料行：两套独立字模，读不出不猜」）。
+_MISC_MATERIAL_SAMPLE = (
+    Path(__file__).resolve().parents[1] / "用户游戏截图" / "装备洗炼" / "04洗炼页面.png"
+)
+
+
+def report_misc_tasks(settings) -> None:
+    """``--check`` 里「杂项任务」一段：图腾洗炼开着时必须说清的三件事。
+
+    1. **杂项开着 = 本次运行整块跳过合作模式**——不说的话，「怎么一整晚一局
+       副本都没打」在日志里找不到原因，与「合作券不够改当队员是单向的」同一
+       个理由（`config.MiscTaskSettings.active`）。
+    2. **配了却缺名字模板的洗炼目标**：永远达不成且不报错，与缺卡片模板的
+       技能、缺字模的难度层同一类（`effect_catalog.effects_without_templates`）。
+    3. **材料行读不读得出**：它同时是刹车（拥有量 < 花费就停手）与心跳（判断
+       洗没洗起来），读不出就等于两件事一起失明。这里现场用一张出厂截图跑一遍
+       `ReforgeDetector`——把「上线前必须实测」做成日常常驻的检查，而不是
+       只信一句「模板都在」。
+    """
+    from wechat_helper import effect_catalog
+    from wechat_helper.reforge_detector import ReforgeDetector
+
+    print("杂项任务")
+    跳过合作模式 = (
+        " —— **本次运行跳过合作模式**（当队长/当队员/接受战斗邀请三条路都不走）"
+        if settings.active
+        else ""
+    )
+    print(f"  启用：{'是' if settings.enabled else '否'}{跳过合作模式}")
+    reforge = settings.reforge
+    if settings.enabled and not reforge.enabled:
+        # **必须看全两层**（见 `MiscTaskSettings.active` 说明）：只开了外层的话，
+        # 合作模式已经让路，而图腾洗炼这边又什么都不做——整台程序安静地空转。
+        print("    ⚠ 图腾洗炼未开：合作模式已让路、洗炼又没事做，本次运行只剩日常任务")
+    print(f"  图腾洗炼：{'开' if reforge.enabled else '关'}")
+    if not reforge.enabled:
+        return
+    print(f"    洗炼位置：{'、'.join(reforge.slots)}")
+    print(
+        f"    洗炼目标：{'、'.join(reforge.targets)}"
+        + ("（同时满足）" if reforge.match_all else "（任一满足）")
+    )
+    missing_effects = effect_catalog.effects_without_templates(reforge.targets)
+    if missing_effects:
+        print(f"    ⚠ 这几个目标没有名字模板，配了也永远达不成：{'、'.join(missing_effects)}")
+        print("       补一张带该特效的洗炼页截图，裁进 装备特效/ 即可")
+    if not _MISC_MATERIAL_SAMPLE.is_file():
+        print(f"    ⚠ 材料行：找不到出厂截图 {_MISC_MATERIAL_SAMPLE}，这条检查跳过")
+        return
+    try:
+        from PIL import Image
+
+        with Image.open(_MISC_MATERIAL_SAMPLE) as image:
+            snapshot = ReforgeDetector().detect(image.convert("RGB"))
+    except Exception as exc:  # noqa: BLE001 —— 检查本身绝不能把 --check 带崩
+        print(f"    ⚠ 材料行：现场识别失败（{exc}），去看 {_MISC_MATERIAL_SAMPLE}")
+        return
+    if snapshot.material_owned is None or snapshot.material_cost is None:
+        print(
+            "    ⚠ 材料行：读不出（拥有="
+            f"{snapshot.material_owned}，花费={snapshot.material_cost}）"
+            "——它是刹车也是心跳，读不出这条流水线多半跑不起来，去补字模"
+        )
+        return
+    print(
+        f"    材料行：读得出（拥有 {snapshot.material_owned} / 单次 {snapshot.material_cost}，"
+        f"取自 用户游戏截图/装备洗炼/04洗炼页面.png）"
+    )
+
+
 def preflight_check() -> dict:
     """起飞前检查：把**生产装配**真的跑一遍，并报出决定安全性的两个设置。
 
@@ -183,6 +254,7 @@ def preflight_check() -> dict:
     report: dict = {}
 
     config = load_runtime_config()
+    report["misc_tasks"] = config.misc_tasks
     report["client_size"] = tuple(config.client_size)
     report["dry_run"] = config.dry_run
     report["verbose_log"] = config.verbose_log
@@ -676,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
         else "详细日志：关　← 只留结果（点成了什么、合成了什么、这一局完了、为什么停手）；"
         "查问题时打开它。警告与错误不受影响"
     )
+    report_misc_tasks(report["misc_tasks"])
     if report["runner_ok"]:
         print("主循环装配：通过（识别、决策、执行三层均可加载）")
     else:
