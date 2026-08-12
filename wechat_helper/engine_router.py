@@ -85,6 +85,8 @@ class EngineRouter:
         invite_engine=None,
         accept_battle_invite: bool = False,
         play_as_captain: bool = False,
+        misc_engine=None,
+        misc_active: bool = False,
     ) -> None:
         self._team = team_engine
         self._daily = daily_engine
@@ -94,6 +96,9 @@ class EngineRouter:
         self._invite = invite_engine
         self._accept_battle_invite = accept_battle_invite
         self._play_as_captain = play_as_captain
+        #: 「杂项任务（图腾洗炼）」那台引擎。没接就是没这个功能。
+        self._misc = misc_engine
+        self._misc_active = misc_active
         self._clock = clock
         #: 「打了几局」直接跟着既有的每日进度走，**不另数一遍**。两处各数各的话，
         #: 迟早会出现一处漏记而另一处照记的分歧日，而这类分歧没有任何报错。
@@ -121,7 +126,26 @@ class EngineRouter:
     @property
     def _daily_only(self) -> bool:
         """合作模式关掉、只跑日常任务。"""
-        return self._daily_enabled and not self._coop_enabled
+        return self._daily_enabled and not self._coop_running
+
+    @property
+    def _misc_only(self) -> bool:
+        """杂项任务在跑：常驻引擎换成它，合作模式整块跳过。
+
+        **跳过是运行时的，配置文件一个字不改**——关掉杂项就恢复。这与「合作券
+        不够改当队员」同一条：那也是本次运行内的换人，而不是改配置。
+        """
+        return self._misc_active and self._misc is not None
+
+    @property
+    def _coop_running(self) -> bool:
+        """合作模式这条流水线这一帧要不要跑。
+
+        杂项任务开着时恒为 False——**三条进副本的路（当队长/当队员/接受战斗
+        邀请）全部不走**。漏掉邀请那条的话这道闸会从侧门漏掉，而邀请限时，
+        接了却去洗装备等于白点，与体力门槛那条一字不差。
+        """
+        return self._coop_enabled and not self._misc_only
 
     @property
     def _daily_enabled(self) -> bool:
@@ -178,6 +202,11 @@ class EngineRouter:
         return self._invite
 
     @property
+    def misc_engine(self):
+        """底下那台杂项任务引擎。装配层的白盒测试要核对它真的接上了。"""
+        return self._misc
+
+    @property
     def team_engine(self):
         """底下那台合作模式引擎。
 
@@ -232,6 +261,7 @@ class EngineRouter:
         invite=None,
         result=None,
         invite_dialog=None,
+        reforge=None,
     ) -> ActionIntent | None:
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
@@ -245,6 +275,12 @@ class EngineRouter:
         intent = self._step_invite(state, confidence, invite)
         if intent is not None:
             return intent
+
+        if self._misc_only:
+            # 杂项任务是**替换**常驻引擎，不是并列的第四条：合作模式整块跳过，
+            # 三条进副本的路一条都不走。日常任务照旧按自己的间隔绕道打断。
+            return self._step_misc(state, confidence, mine=mine, badge=badge, shop=shop,
+                                    reforge=reforge)
 
         if not self._daily_enabled:
             # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
@@ -292,7 +328,7 @@ class EngineRouter:
             return None
         if not invites_apply(
             accept_enabled=self._accept_battle_invite,
-            coop_enabled=self._coop_enabled,
+            coop_enabled=self._coop_running,
             play_as_captain=self._play_as_captain,
         ):
             return None
@@ -350,6 +386,39 @@ class EngineRouter:
             self._reset_budget()
             self._daily.reset_round()
         return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
+
+    def _step_misc(self, state, confidence, *, mine, badge, shop, reforge):
+        """杂项任务当常驻，日常任务照旧按间隔绕道打断。"""
+        if not self._daily_enabled:
+            return self._misc_step(state, confidence, reforge)
+        self._sync_games()
+
+        if self._detouring:
+            if state in _DAILY_STATES:
+                intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
+                if self._daily.finished:
+                    self._end_detour()
+                    self._misc.resume()
+                return intent
+            # 路上落到洗炼那几页：交给杂项引擎，它 `leave()` 之后会自己往外退。
+            return self._misc_step(state, confidence, reforge)
+
+        if self._detour_due() and self._misc.interruptible:
+            # **只在可打断的那两个点上走**：自动洗炼跑到一半离开，可能扔掉一次
+            # 已经花了材料洗出来的好属性。
+            logger.info("该去看一眼日常任务了，先把洗炼放下（当前停在「%s」）", state)
+            self._detouring = True
+            self._daily.reset_round()
+            self._misc.leave()
+        return self._misc_step(state, confidence, reforge)
+
+    def _misc_step(self, state, confidence, reforge):
+        intent = self._misc.step(state, confidence, reforge=reforge)
+        if intent is not None:
+            # 与邀请那条一字不差：用意图**自己**的标签登记交接，不去问引擎再要
+            # 一份——要相等才有意义，问出来的可能又是另一个。
+            self._handoff = (intent.state, intent.state_version)
+        return intent
 
     def _detour_due(self) -> bool:
         if self._startup_round_pending:
@@ -412,6 +481,21 @@ class EngineRouter:
         """
         if self._invite is not None and intent.action in _INVITE_ACTIONS:
             self._invite.notify_result(intent, outcome)
+            return
+        if self._misc_only:
+            # **绕道途中且是日常那份的状态才归日常，否则一律归杂项。** 这里特意
+            # 用 `self._detouring` 这个原始闩、不用 `detouring` 那个公开属性——
+            # 后者在杂项模式下恒为 True（`_daily_only` 也被 `_coop_running`
+            # 拖成了 True），拿它判的话「杂项自己那几页」也会被当成「绕道途中」，
+            # `intent.state in _DAILY_STATES` 不成立就整段落空，`self._misc`
+            # 的 `notify_result` 永远收不到回填。
+            if self._detouring and intent.state in _DAILY_STATES:
+                self._daily.notify_result(intent, outcome)
+                if self._daily.finished:
+                    self._end_detour()
+                    self._misc.resume()
+                return
+            self._misc.notify_result(intent, outcome)
             return
         if not self._daily_enabled:
             self._team.notify_result(intent, outcome)
