@@ -6,6 +6,7 @@
 # opencv-python 模板匹配（cv_matcher 及各 detector）。
 # numpy         与 OpenCV 配套的数组运算。
 # PySide6       配置界面（python -m wechat_helper.ui）。
+# cryptography  授权验签（Ed25519）。只有打包版真正用到。
 #
 # **只有配置界面需要 PySide6。** 控制台入口 `python -m wechat_helper` 不 import
 # 任何 Qt 符号，没装 PySide6 也照样能跑；全套单元测试同样不依赖它——
@@ -14,3 +15,4 @@ Pillow
 opencv-python
 numpy
 PySide6
+cryptography

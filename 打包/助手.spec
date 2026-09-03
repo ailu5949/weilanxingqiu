@@ -127,7 +127,11 @@ a = Analysis(
     pathex=[str(PROJECT_ROOT)],
     binaries=[],
     datas=_datas(),
-    hiddenimports=[],
+    hiddenimports=[
+        # cryptography 的后端是运行时才 import 的，PyInstaller 的静态分析看不见它，
+        # 漏掉的表现是**打包版一激活就崩**，而源码模式一切正常。
+        "cryptography.hazmat.bindings._rust",
+    ],
     hookspath=[],
     runtime_hooks=[],
     # 压体积。**不要排除 PySide6 的任何东西**——界面就是入口。
