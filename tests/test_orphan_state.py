@@ -1,0 +1,438 @@
+# -*- coding: utf-8 -*-
+"""「认得出、但没有任何引擎管」的页面——静默永久卡死的那一类。
+
+## 实机 2026-08-12 21:07~22:35：卡在国王页整整一个多小时
+
+图腾洗炼那一期给签名表加了四个页面（`KING_VIEW`/`EQUIP_ENHANCE`/
+`EQUIP_REFORGE`/`REFORGE_HIT_DIALOG`），而**只有杂项任务引擎认得它们**。使用者
+没开杂项任务，于是 `_step_misc` 整段不走，`KING_VIEW` 一路落到合作模式引擎——
+它没有这个分支，返回 `None`。
+
+三样东西同时不发生：
+
+- **没有动作**（谁都不认领）；
+- **没有日志**（不是「被拒」，是压根没产生）；
+- **不暂停**（状态是**认出来的**，`_unknown_since` 每帧被清掉，20 秒未知页面
+  宽限那条 `pause_unknown_state` 永远不触发）。
+
+加这四个签名**之前**，落到国王页会是 `UNKNOWN` → 宽限 → 暂停，人至少收得到一次
+提示。加了之后它变成永久静默卡死——**多认识一个页面反而更糟**，这是这一类 bug
+最反直觉的地方。
+
+证据留在 `cache/战斗邀请素材/` 那 20 张整帧留档里：底栏第 3 格全是「返回 ✕」、
+左侧是武器/披风/皮肤/城墙/藏品那一列，一小时里只有邀请那条支路还在动——因为它
+**刻意在任意页面上都工作**。
+
+## 两条防线，一条守运行时、一条守结构
+
+- 运行时：这一帧的已确认状态若不属于**任何一台正在跑的引擎**，就是孤儿。杂项
+  那几页交给杂项引擎按 `leave()` 走出去（它本来就知道每一页怎么退），其余一律
+  暂停并说清是哪一页、归谁管、那台引擎为什么没跑。
+- 结构：签名表里的**每一个**状态都必须至少被一台引擎认领。这一条不依赖运行时
+  碰上，加签名而忘了接引擎当场就红——正是这次漏掉的那一步。
+"""
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+from wechat_helper.actions import ActionIntent, ActionKind
+from wechat_helper.daily_workflow import (
+    ACTION_BACK_ARROW,
+    ACTION_NAV_TERRITORY,
+    DAILY_STATES,
+)
+from wechat_helper.team_workflow import (
+    ACTION_CLOSE_DIFFICULTY_PICKER,
+    ACTION_CLOSE_INVITE_DIALOG,
+)
+from wechat_helper.engine_router import EngineRouter
+from wechat_helper.invite_workflow import INVITE_STATES
+from wechat_helper.misc_workflow import MISC_STATES
+from wechat_helper.page_signatures import load_page_signatures
+from wechat_helper.runtime import RuntimeState
+from wechat_helper.team_workflow import TEAM_STATES
+
+_源码根 = Path(__file__).resolve().parents[1] / "wechat_helper"
+
+
+class 每个签名页面都必须有主人Tests(unittest.TestCase):
+    """加一个页面签名而忘了接引擎 = 静默永久卡死。这条当场就红。"""
+
+    def test_签名表里没有无人认领的页面(self):
+        无主 = set(load_page_signatures()) - (
+            TEAM_STATES | DAILY_STATES | MISC_STATES | INVITE_STATES
+        )
+
+        self.assertEqual(
+            set(),
+            无主,
+            "这些页面认得出来却没有任何引擎会处理，落上去就是静默永久卡死；"
+            "要么接一台引擎，要么把签名删掉",
+        )
+
+    def test_四个洗炼页面确实只有杂项任务认得(self):
+        """这不是多余的复述——它钉住的是「为什么运行时那条防线必须存在」。
+
+        这四页有主人（结构那条过得去），但主人**是一台可以整个不跑的引擎**。
+        结构测试看不见这件事，只有运行时那条看得见。
+        """
+        只有杂项 = MISC_STATES - TEAM_STATES - DAILY_STATES - INVITE_STATES
+
+        self.assertEqual(
+            {"KING_VIEW", "EQUIP_ENHANCE", "EQUIP_REFORGE", "REFORGE_HIT_DIALOG"},
+            只有杂项,
+        )
+
+
+class 队伍引擎那份名单不许手抄Tests(unittest.TestCase):
+    """`TEAM_STATES` 是新加的一份名单，而手抄的名单必然漂移。
+
+    `DAILY_STATES`/`MISC_STATES` 是引擎自己 `step` 开头就在查的那一份（漏一个就
+    直接不工作，测不测都会暴露）；队伍引擎的分支是一长串 `if state == "..."`，
+    没有这样一份自查，所以改用扫源码来钉住两者一致。
+    """
+
+    def test_源码里每个分支都在名单里(self):
+        源码 = (_源码根 / "team_workflow.py").read_text(encoding="utf-8")
+        分支 = set(re.findall(r'state == "([A-Z_]+)"', 源码))
+
+        self.assertTrue(分支, "正则没匹配到任何分支，八成是写法变了、这条测试已经失效")
+        self.assertEqual(set(), 分支 - TEAM_STATES)
+
+    def test_名单里没有签名表以外的状态(self):
+        self.assertEqual(set(), TEAM_STATES - set(load_page_signatures()))
+
+
+class _假引擎:
+    """只回答「认不认得」，别的都不做。"""
+
+    def __init__(self, 名字: str, 认得: frozenset[str]) -> None:
+        self.名字 = 名字
+        self.认得 = 认得
+        self.current_state = ""
+        self.state_version = 0
+        self.finished = False
+        self.interruptible = True
+        self.left = False
+        self.resumed = False
+        self.看过 = []
+
+    def step(self, state, confidence, *args, **kwargs):
+        self.current_state = state
+        self.state_version += 1
+        self.看过.append(state)
+        if state not in self.认得:
+            return None
+        if self.名字 == "杂项" and self.left:
+            # 真引擎在 `_leaving` 时从这几页产出的正是「回领地页 / 退一层」，
+            # 这里只要形状对得上就够了。
+            return ActionIntent(
+                action=ACTION_NAV_TERRITORY, kind=ActionKind.CLICK, state=state,
+                state_version=self.state_version, confidence=confidence, reason="",
+            )
+        return ActionIntent(
+            action=f"{self.名字}的动作", kind=ActionKind.CLICK, state=state,
+            state_version=self.state_version, confidence=confidence, reason="",
+        )
+
+    def notify_result(self, intent, outcome):
+        pass
+
+    def reset_round(self):
+        pass
+
+    def leave(self):
+        self.left = True
+
+    def resume(self):
+        self.resumed = False
+
+
+class _设置:
+    def __init__(self, *, enabled=True) -> None:
+        self.enabled = enabled
+        self.startup_first = False
+        self.mine = type(
+            "M", (), {"auto_mine": True, "check_interval_minutes": 30, "check_every_games": 0}
+        )()
+        self.claims = None
+
+
+def _路由(*, misc_active=False, coop_enabled=True, daily_enabled=True, controller=None):
+    from wechat_helper.runtime import RuntimeController
+
+    controller = controller or RuntimeController()
+    controller.start()
+    team = _假引擎("队伍", TEAM_STATES)
+    daily = _假引擎("日常", DAILY_STATES)
+    misc = _假引擎("杂项", MISC_STATES)
+    router = EngineRouter(
+        team_engine=team,
+        daily_engine=daily,
+        misc_engine=misc,
+        settings=_设置(enabled=daily_enabled),
+        coop_enabled=coop_enabled,
+        misc_active=misc_active,
+        clock=lambda: 0.0,
+        controller=controller,
+    )
+    return router, team, daily, misc, controller
+
+
+class 落到国王页要自己走出来Tests(unittest.TestCase):
+    """杂项任务没开时落到那四页——这正是实机卡死的那一小时。
+
+    **不暂停而是自愈**：杂项引擎本来就知道这四页各自怎么退（`leave()` 那条路），
+    走回领地页之后合作模式的循环自己就接上了。挂机的前提是人不在电脑前，能自己
+    走出来就别停。
+    """
+
+    def test_国王页会产生一个走出去的动作(self):
+        router, _team, _daily, misc, _c = _路由(misc_active=False)
+
+        intent = router.step("KING_VIEW", 0.95)
+
+        self.assertIsNotNone(intent, "没有动作 = 永久卡死，这正是实机那一小时")
+        self.assertTrue(misc.left, "要按 `leave()` 那条路退出去，不是另写一套点法")
+
+    def test_洗炼页与出特效弹框同样走得出来(self):
+        for state in ("EQUIP_ENHANCE", "EQUIP_REFORGE", "REFORGE_HIT_DIALOG"):
+            with self.subTest(state=state):
+                router, *_ = _路由(misc_active=False)
+                self.assertIsNotNone(router.step(state, 0.95))
+
+    def test_当队长时同样自愈(self):
+        """**这条不是凑数的。**「合作模式开始挑战」的落点 (0.533, 0.955) 正好落在
+        首页「国王图标」区域 (x 0.4~0.6, y 0.892~0.99) 里面——首页底栏第 3 格就是
+        国王。队长路线一旦在首页上被误判成 `COOP_IDLE`，点下去就进国王页。
+
+        坐标改不了（那是 `COOP_IDLE` 上「开始挑战」的正中心），所以这个雷只能由
+        自愈兜住。
+        """
+        router, _team, _daily, misc, _c = _路由(misc_active=False, coop_enabled=True)
+
+        self.assertIsNotNone(router.step("KING_VIEW", 0.95))
+
+    def test_自愈那一下要说清楚为什么(self):
+        """一声不响地自愈 = 下次还会进去，而人永远不知道发生过。"""
+        router, *_ = _路由(misc_active=False)
+
+        with self.assertLogs("wechat_helper.engine_router", level="WARNING") as logs:
+            router.step("KING_VIEW", 0.95)
+
+        文本 = "\n".join(logs.output)
+        self.assertIn("KING_VIEW", 文本)
+        self.assertIn("杂项任务", 文本)
+
+    def test_同一段只说一次(self):
+        """每帧刷一行的话，真正的线索会被冲掉——与截图失败那条闩同一个理由。"""
+        router, *_ = _路由(misc_active=False)
+        router.step("KING_VIEW", 0.95)
+
+        with self.assertNoLogs("wechat_helper.engine_router", level="WARNING"):
+            router.step("KING_VIEW", 0.95)
+
+    def test_意图与本帧报的状态对得上(self):
+        """换引擎交接那条老规矩：对不上就是 `rejected_stale_intent`，而且每帧
+        重来一次——实机上出现过整屏被拒、程序卡死。"""
+        router, *_ = _路由(misc_active=False)
+
+        intent = router.step("KING_VIEW", 0.95)
+
+        self.assertEqual(
+            (intent.state, intent.state_version), (router.current_state, router.state_version)
+        )
+
+
+class 走不出去就暂停Tests(unittest.TestCase):
+    """自愈也是点击，点不中就得有个头。
+
+    杂项引擎的逃生动作**故意不吃它自己那份预算**（预算耗尽正是触发逃生的原因
+    之一），所以这份预算只能由 router 来管。
+    """
+
+    def test_点满预算就暂停(self):
+        router, _team, _daily, _misc, controller = _路由(misc_active=False)
+
+        for _ in range(20):
+            router.step("KING_VIEW", 0.95)
+
+        self.assertIs(RuntimeState.PAUSED, controller.state)
+        self.assertEqual("pause_orphan_state", controller.last_action)
+
+    def test_回到认得的页面之后预算清零(self):
+        """走出去过一次就不能再记着旧账，否则第二次落进去时预算已经是空的。"""
+        router, *_ = _路由(misc_active=False)
+        for _ in range(3):
+            router.step("KING_VIEW", 0.95)
+
+        router.step("MAIN_CITY", 0.95)
+
+        self.assertEqual(0, router._orphan_escapes)
+
+
+class 量过退路的孤儿页面要自己退回领地页Tests(unittest.TestCase):
+    """实机 2026-08-16 01:23:40：开了图腾洗炼、游戏正停在**招募频道**，当场
+    `pause_orphan_state`。
+
+    只开图腾洗炼时，签名表里 31 个页面有 25 个成了孤儿——上一次运行停在哪一页，
+    这一次就在哪一页当场暂停。而这些页面里大多数都有一条**量过的**退路：合作
+    模式那几页与矿区各页共用左下返回箭头，几个弹框各有自己的关闭键。
+
+    分界线是「有没有一条量过的路走出去」，不是「归谁管」：
+    - 有退路 → 自己一层层退回领地页，图腾洗炼的循环从领地页起步，自己就接上了；
+    - 没退路（战斗中、等队友、结算页）→ 照旧暂停。**票在开局时就扣掉了，中途
+      走人白赔一张**，这与「绕道的接缝只能是 TEAM_LOBBY_EMPTY 与 COOP_IDLE」
+      是同一条。
+    """
+
+    def test_招募频道自己退出去(self):
+        """实机那一帧。"""
+        router, _team, _daily, _misc, controller = _路由(misc_active=True)
+
+        intent = router.step("RECRUIT_CHANNEL", 0.95)
+
+        self.assertIsNotNone(intent, "有量过的退路却停下来，等于每次都要人工收拾")
+        self.assertEqual(ACTION_BACK_ARROW, intent.action)
+        self.assertIsNot(RuntimeState.PAUSED, controller.state)
+
+    def test_合作模式那几页与几个弹框都退得出去(self):
+        for state, action in (
+            ("COOP_IDLE", ACTION_BACK_ARROW),
+            ("TEAM_LOBBY_EMPTY", ACTION_BACK_ARROW),
+            ("CHAT_OTHER_CHANNEL", ACTION_BACK_ARROW),
+            ("RECRUIT_DIFFICULTY_PICKER", ACTION_CLOSE_DIFFICULTY_PICKER),
+            ("INVITE_DIALOG", ACTION_CLOSE_INVITE_DIALOG),
+            ("INVITE_DIALOG_FRIENDS", ACTION_CLOSE_INVITE_DIALOG),
+        ):
+            with self.subTest(state=state):
+                router, _t, _d, _m, controller = _路由(misc_active=True)
+                intent = router.step(state, 0.95)
+                self.assertIsNotNone(intent)
+                self.assertEqual(action, intent.action)
+                self.assertIsNot(RuntimeState.PAUSED, controller.state)
+
+    def test_日常那几页在日常没跑时也退得出去(self):
+        for state, action in (
+            ("MINE_HOME", ACTION_BACK_ARROW),
+            ("MINE_NO_COMPASS", ACTION_BACK_ARROW),
+            ("ARENA", ACTION_BACK_ARROW),
+            # `HOME` 不在这里：它同时归杂项引擎认领（洗炼那条路要经过首页），
+            # 杂项在跑时它压根不是孤儿。表里仍然给它留了退法，是为了「三台引擎
+            # 一台都没跑到它」的场合。
+        ):
+            with self.subTest(state=state):
+                router, _t, _d, _m, controller = _路由(
+                    misc_active=True, daily_enabled=False
+                )
+                intent = router.step(state, 0.95)
+                self.assertIsNotNone(intent)
+                self.assertEqual(action, intent.action)
+
+    def test_退出去那一下要说清楚(self):
+        router, *_ = _路由(misc_active=True)
+
+        with self.assertLogs("wechat_helper.engine_router", level="WARNING") as logs:
+            router.step("RECRUIT_CHANNEL", 0.95)
+
+        self.assertIn("RECRUIT_CHANNEL", "\n".join(logs.output))
+
+    def test_意图与本帧报的状态对得上(self):
+        """与杂项那条自愈同一条规矩：对不上就是 `rejected_stale_intent`。"""
+        router, *_ = _路由(misc_active=True)
+
+        intent = router.step("RECRUIT_CHANNEL", 0.95)
+
+        self.assertEqual(
+            (intent.state, intent.state_version), (router.current_state, router.state_version)
+        )
+
+    def test_退不出去也有个头(self):
+        """自愈也是点击，点不中就得有个头——与杂项那条共用同一份预算。"""
+        router, _team, _daily, _misc, controller = _路由(misc_active=True)
+
+        for _ in range(20):
+            router.step("RECRUIT_CHANNEL", 0.95)
+
+        self.assertIs(RuntimeState.PAUSED, controller.state)
+        self.assertEqual("pause_orphan_state", controller.last_action)
+
+
+class 没人认得就暂停Tests(unittest.TestCase):
+    """孤儿页面里，有退路的自己走；**没退路的照旧暂停**。
+
+    盲点是这个项目反复禁止的事：这些页面上没人量过任何坐标，随便点一下可能落在
+    任何东西上。暂停至少让人知道程序为什么不动了。
+    """
+
+    def test_战斗中不许自己走人(self):
+        """**票在开局时就扣掉了，中途离开等于白赔一张。** 这几页宁可停下。"""
+        for state in (
+            "BATTLE",
+            "BOSS_CHEST",
+            "UPGRADE_SELECTION",
+            "TEAM_READY",
+            "MEMBER_WAITING",
+            "VICTORY_RESULT",
+            "DOUBLE_REWARD_CLAIMED",
+        ):
+            with self.subTest(state=state):
+                router, _t, _d, _m, controller = _路由(misc_active=True)
+                intent = router.step(state, 0.95)
+                self.assertIsNone(intent)
+                self.assertIs(RuntimeState.PAUSED, controller.state)
+                self.assertEqual("pause_orphan_state", controller.last_action)
+
+    def test_暂停之前要说清楚是哪一页(self):
+        router, *_ = _路由(misc_active=True)
+
+        with self.assertLogs("wechat_helper.engine_router", level="WARNING") as logs:
+            router.step("BATTLE", 0.95)
+
+        self.assertIn("BATTLE", "\n".join(logs.output))
+
+
+class 正常配置下不许误判Tests(unittest.TestCase):
+    """孤儿判定压在每一帧的最前面，误判一次就是整条流水线停摆。"""
+
+    def test_打副本的那些页面都不是孤儿(self):
+        router, _team, _daily, _misc, controller = _路由(misc_active=False)
+
+        for state in sorted(TEAM_STATES):
+            with self.subTest(state=state):
+                router.step(state, 0.95)
+                self.assertIsNot(RuntimeState.PAUSED, controller.state, f"{state} 被误判成孤儿了")
+
+    def test_日常那些页面都不是孤儿(self):
+        router, _team, _daily, _misc, controller = _路由(misc_active=False)
+
+        for state in sorted(DAILY_STATES):
+            with self.subTest(state=state):
+                router.step(state, 0.95)
+                self.assertIsNot(RuntimeState.PAUSED, controller.state)
+
+    def test_未知页面不算孤儿(self):
+        """`UNKNOWN` 有自己那套宽限逻辑（页面切换本来就会经过认不出的画面），
+        在这里抢答等于把宽限拆掉。"""
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        router, _team, _daily, _misc, controller = _路由(misc_active=False)
+
+        router.step(UNKNOWN_STATE, 0.95)
+
+        self.assertIsNot(RuntimeState.PAUSED, controller.state)
+
+    def test_杂项模式下洗炼那几页照旧归杂项引擎(self):
+        router, _team, _daily, misc, controller = _路由(misc_active=True)
+
+        intent = router.step("EQUIP_REFORGE", 0.95)
+
+        self.assertIsNotNone(intent)
+        self.assertFalse(misc.left, "正常跑洗炼时不该被当成孤儿、请出去")
+        self.assertIsNot(RuntimeState.PAUSED, controller.state)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

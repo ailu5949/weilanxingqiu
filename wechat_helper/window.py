@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable, Sequence
 
 import logging
 
@@ -75,21 +75,109 @@ def enable_dpi_awareness() -> str:
     return "unaware"
 
 
-def find_window_by_title(title: str) -> int | None:
-    result: list[int] = []
+def pick_window(
+    titles: str | Sequence[str], windows: Iterable[tuple[int, str]]
+) -> int | None:
+    """从 `(hwnd, 标题)` 里挑一个，**按 `titles` 的先后定优先级**。
+
+    纯函数，独立于 Win32——`find_window_by_title` 负责枚举，判定放在这里才测得了。
+
+    **优先级不能按枚举顺序**：`EnumWindows` 给的是 z 序，随便点一下别的窗口就会
+    变。两条跑法（微信小程序、安卓模拟器）都开着时必须有个确定的答案，否则
+    「今天抓到哪一个」全看运气，而抓错的那个宽高比完全不同、整套识别当场失效。
+
+    匹配仍是**子串**：雷电多开时标题会带实例名（「雷电模拟器-2」）。空串会命中
+    任何窗口，所以这里显式跳过——配置层本来就挡着它，这是第二道。
+    """
+    if isinstance(titles, str):
+        titles = (titles,)
+    候选 = [(hwnd, text) for hwnd, text in windows]
+    for title in titles:
+        if not title:
+            continue
+        for hwnd, text in 候选:
+            if title in text:
+                return hwnd
+    return None
+
+
+def find_window_by_title(title: str | Sequence[str]) -> int | None:
+    """按标题（一个或多个）找可见的顶层窗口。"""
+    windows: list[tuple[int, str]] = []
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def callback(hwnd: int, _lparam: int) -> bool:
-        length = user32.GetWindowTextLengthW(hwnd)
-        buffer = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buffer, length + 1)
-        if title in buffer.value and user32.IsWindowVisible(hwnd):
-            result.append(hwnd)
-            return False
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buffer, length + 1)
+            if buffer.value:
+                windows.append((hwnd, buffer.value))
         return True
 
     user32.EnumWindows(callback_type(callback), 0)
-    return result[0] if result else None
+    return pick_window(title, windows)
+
+
+#: 各窗口标题对应的客户区内边距 `(左, 上, 右, 下)`，由装配层在启动时设一次。
+#:
+#: **为什么是模块级的一份，而不是参数**：截图、点击、拖动三条路都要用同一个数，
+#: 而它们的调用点散在 `actions.py`、`runner.py`、`loop_assembly.py` 三个模块里。
+#: 做成参数就得逐处接线，**漏一处的表现是「截图裁了、点击没裁」——整体偏移一个
+#: 标题栏的高度，而点击照常 `executed`、日志一个字都看不出来**。本项目在
+#: 「量出来的坐标要换算回实际客户区」这件事上已经这么栽过三次。现在三条路全都
+#: 经过 `get_client_bounds`，裁剪只做在那一处。
+#:
+#: **按标题分别配**：微信小程序那条路一个像素都不能裁（裁了就把现在好好的坐标
+#: 弄坏），模拟器那条要裁掉它自己的壳。一份全局数值表达不了这件事。
+_client_insets: dict[str, tuple[int, int, int, int]] = {}
+
+
+def set_client_insets(
+    insets: dict[str, tuple[int, int, int, int]]
+) -> dict[str, tuple[int, int, int, int]]:
+    """设定各窗口的客户区内边距，**返回上一份**（便于测试复位）。"""
+    global _client_insets
+    previous = _client_insets
+    _client_insets = {
+        str(title): (int(a), int(b), int(c), int(d))
+        for title, (a, b, c, d) in insets.items()
+    }
+    return previous
+
+
+def client_insets() -> dict[str, tuple[int, int, int, int]]:
+    """当前这份内边距表（副本）。"""
+    return dict(_client_insets)
+
+
+def inset_for_title(title: str) -> tuple[int, int, int, int]:
+    """按窗口标题子串挑内边距；没配就是一个像素都不裁。"""
+    for configured, inset in _client_insets.items():
+        if configured and configured in title:
+            return inset
+    return (0, 0, 0, 0)
+
+
+def apply_inset(
+    bounds: ClientBounds, inset: tuple[int, int, int, int]
+) -> ClientBounds:
+    """把客户区往里收一圈，得到「只剩游戏画面」的那块矩形。"""
+    left, top, right, bottom = inset
+    result = ClientBounds(
+        left=bounds.left + left,
+        top=bounds.top + top,
+        right=bounds.right - right,
+        bottom=bounds.bottom - bottom,
+    )
+    if result.width <= 0 or result.height <= 0:
+        # 空矩形会一路走到截图那一步才炸（`ImageGrab` 报的是别的话），
+        # 在这里报错指得明白得多。
+        raise ValueError(
+            f"客户区内边距 {inset} 把画面裁没了："
+            f"{bounds.width}x{bounds.height} → {result.width}x{result.height}"
+        )
+    return result
 
 
 def get_window_title(hwnd: int) -> str:
@@ -114,6 +202,16 @@ def describe_foreground_window() -> str:
         return "（无前台窗口）"
     title = get_window_title(hwnd)
     return f"「{title}」" if title else f"（无标题窗口 hwnd={hwnd}）"
+
+
+def is_window_minimized(hwnd: int) -> bool:
+    """窗口是不是最小化的。
+
+    最小化时 `GetClientRect` 报的是个没有意义的小矩形（实测 144x20），据此量
+    出来的宽高比、内边距全都不作数。窗口自检要先说这一句——不然人会对着
+    「宽高比 7.2000」去查分辨率。
+    """
+    return bool(hwnd) and bool(user32.IsIconic(hwnd))
 
 
 def is_window_foreground(hwnd: int) -> bool:
@@ -189,19 +287,50 @@ def focus_window(hwnd: int) -> bool:
     return user32.GetForegroundWindow() == hwnd
 
 
-def get_client_bounds(hwnd: int) -> ClientBounds:
+def get_client_bounds(hwnd: int, *, apply_insets: bool = True) -> ClientBounds:
+    """客户区在屏幕上的矩形，**已经按 `_client_insets` 裁掉了窗口自己的壳**。
+
+    截图、点击、拖动三条路全都经过这里——裁剪只做在这一处，它们才不可能各裁各的。
+
+    `apply_insets=False` 只给窗口自检用（`--window` 要报「裁之前多大」）；
+    **别在别处关它**，那等于绕开上面那条不变式。
+    """
     client_rect = wintypes.RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(client_rect)):
         raise OSError("无法读取微信游戏客户区")
     point = wintypes.POINT(0, 0)
     if not user32.ClientToScreen(hwnd, ctypes.byref(point)):
         raise OSError("无法换算微信游戏客户区坐标")
-    return ClientBounds(
+    bounds = ClientBounds(
         left=point.x,
         top=point.y,
         right=point.x + client_rect.right,
         bottom=point.y + client_rect.bottom,
     )
+    if not apply_insets:
+        return bounds
+    return apply_inset(bounds, inset_for_title(get_window_title(hwnd)))
+
+
+def suggest_inset(
+    client: tuple[int, int], reference: tuple[int, int]
+) -> tuple[int, int, int, int] | None:
+    """按「壳只在顶部」这个假设，反推该设多少上边距；反推不出来时返回 ``None``。
+
+    模拟器的壳最常见的就是顶上那条标签栏（雷电、MuMu 都是），而游戏画面本身
+    的宽高比是固定的。于是宽度不动、把高度减到 `宽 ÷ 参考比值`，差出来的就是
+    标题栏。
+
+    **反推不出来的情形要如实说 ``None``**：画面比应有的还矮（左右也有壳、或者
+    模拟器分辨率本身就设错了）时，硬给一个数会把人引向「照着填就好了」，而那
+    只会把画面裁得更不对。那时该去改模拟器的分辨率，不是加边距。
+    """
+    width, height = client
+    target_height = round(width * reference[1] / reference[0])
+    top = height - target_height
+    if top <= 0:
+        return None
+    return (0, top, 0, 0)
 
 
 def window_size_for_client(
@@ -243,8 +372,9 @@ def resize_client(hwnd: int, width: int, height: int) -> tuple[int, int]:
     return updated.width, updated.height
 
 
-def capture_client(hwnd: int) -> Image.Image:
-    bounds = get_client_bounds(hwnd)
+def capture_client(hwnd: int, *, apply_insets: bool = True) -> Image.Image:
+    """截客户区。`apply_insets=False` 只给「量壳有多厚」用（那一步要看未裁的画面）。"""
+    bounds = get_client_bounds(hwnd, apply_insets=apply_insets)
     return ImageGrab.grab(
         bbox=(bounds.left, bounds.top, bounds.right, bounds.bottom),
         include_layered_windows=True,

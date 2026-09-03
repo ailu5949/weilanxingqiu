@@ -10,7 +10,8 @@
 - **但弹框已经打开却读不出内容，仍然暂停。** 那是自己点开的页面，读不出说明
   识别出了问题，与 `pause_battle_snapshot_missing` 一类同等对待。
 
-队员**永远不点**「退队」，也永远不产生「挑战」意图——开局是队长的事。
+队员永远不产生「挑战」意图——开局是队长的事。「退队」只有一种情形会点：
+连着几下「准备」都没反应（队伍其实已经散了），见 `准备点不动就退队Tests`。
 """
 from __future__ import annotations
 
@@ -26,8 +27,10 @@ from wechat_helper.team_workflow import (
     ACTION_CLOSE_DIFFICULTY_PICKER,
     ACTION_ENTER_COOP_MODE,
     ACTION_JOIN_TEAM,
+    ACTION_LEAVE_TEAM,
     ACTION_OPEN_CHAT,
     ACTION_OPEN_DIFFICULTY_PICKER,
+    ACTION_PRESS_READY,
     ACTION_SCROLL_DIFFICULTY_LIST,
     ACTION_SWITCH_TO_RECRUIT_TAB,
     ACTION_TICK_DIFFICULTY_LAYER,
@@ -36,6 +39,7 @@ from wechat_helper.team_workflow import (
     MAX_DIFFICULTY_SCROLLS,
     MAX_JOIN_ATTEMPTS,
     MAX_POINTLESS_SUMMONS,
+    MAX_READY_ATTEMPTS,
     TeamWorkflowEngine,
 )
 
@@ -1023,6 +1027,124 @@ class 彩虹层要先点准备Tests(unittest.TestCase):
         )
 
         self.assertIsNone(intent)
+
+
+class 准备点不动就退队Tests(unittest.TestCase):
+    """队伍已经没了、游戏却没把你踢出队时，「准备」点下去毫无反应。
+
+    使用者报的实机现象（2026-08-31）：卡在等待页，怎么点都不动，而队伍其实
+    早就散了。这一页原先**一份点击预算都没有**——只要按钮还写着「准备」就每帧
+    点一次，于是会永远点下去，与「加入按钮连点 11 下」是同一类，只是那边后来
+    补了预算、这边没有。
+
+    判据与别处一致：**数「真的点出去了」的次数，不数帧、也不数意图。** 门控
+    拒绝（窗口失焦、冷却未到）那一下根本没发出去，下一帧就可能过，算进去这道
+    闸会变成摆设。
+
+    清零只认**正面证据**——按钮变成「取消准备」说明这一下生效了。不拿「离开
+    这一页」当清零：页面来回切是常态，那样会把预算清成摆设。
+    """
+
+    def _snapshot(self, button, point=(280, 940)):
+        from wechat_helper.policy.member_policy import MemberWaitingSnapshot
+
+        return MemberWaitingSnapshot(button=button, button_point=point)
+
+    def _press(self, engine, outcome=ActionOutcome.EXECUTED):
+        """走一帧「按钮还写着准备」，把结果回填给引擎。"""
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        intent = engine.step(
+            "MEMBER_WAITING", 0.95, member_waiting=self._snapshot(ReadyButton.READY)
+        )
+        if intent is not None:
+            engine.notify_result(intent, outcome)
+        return intent
+
+    def test_点满预算之前照常点准备(self):
+        engine = _engine()
+
+        for 第几下 in range(1, MAX_READY_ATTEMPTS):
+            with self.subTest(第几下=第几下):
+                intent = self._press(engine)
+                self.assertEqual(intent.action, ACTION_PRESS_READY)
+
+    def test_点满预算就改点退队(self):
+        engine = _engine()
+        for _ in range(MAX_READY_ATTEMPTS):
+            self._press(engine)
+
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        intent = engine.step(
+            "MEMBER_WAITING", 0.95, member_waiting=self._snapshot(ReadyButton.READY)
+        )
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_LEAVE_TEAM)
+
+    def test_准备生效就清零并且绝不退队(self):
+        """按钮变成「取消准备」= 这一下真的生效了，正常等队长开局。"""
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        engine = _engine()
+        for _ in range(MAX_READY_ATTEMPTS):
+            self._press(engine)
+
+        已准备 = engine.step(
+            "MEMBER_WAITING",
+            0.95,
+            member_waiting=self._snapshot(ReadyButton.CANCEL_READY),
+        )
+        self.assertIsNone(已准备, "已准备时这一页不该产生任何动作")
+
+        # 计数清零之后，再回到「准备」要重新数满才退队。
+        self.assertEqual(self._press(engine).action, ACTION_PRESS_READY)
+
+    def test_被门控拒绝的那几下不吃预算(self):
+        """那一下根本没发出去，与「点了没反应」是两回事。"""
+        engine = _engine()
+
+        for _ in range(MAX_READY_ATTEMPTS + 3):
+            intent = self._press(engine, ActionOutcome.REJECTED_COOLDOWN)
+            self.assertEqual(intent.action, ACTION_PRESS_READY)
+
+    def test_新的一轮重新给满预算(self):
+        engine = _engine()
+        for _ in range(MAX_READY_ATTEMPTS):
+            self._press(engine)
+
+        engine.reset_session()
+
+        self.assertEqual(self._press(engine).action, ACTION_PRESS_READY)
+
+    def test_认不出按钮时既不点准备也不点退队(self):
+        """不点只是干等；点退队则是拿一个没读懂的页面去做有后果的事。"""
+        from wechat_helper.policy.member_policy import MemberWaitingSnapshot
+
+        engine = _engine()
+        for _ in range(MAX_READY_ATTEMPTS):
+            self._press(engine)
+
+        for snapshot in (None, MemberWaitingSnapshot()):
+            with self.subTest(快照=snapshot):
+                self.assertIsNone(
+                    engine.step("MEMBER_WAITING", 0.95, member_waiting=snapshot)
+                )
+
+    def test_非彩虹层不受这道闸影响(self):
+        """那颗按钮是纯提示，压根点不动，也就无所谓「点了没反应」。"""
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        engine = _engine()
+        for _ in range(MAX_READY_ATTEMPTS + 2):
+            self.assertIsNone(
+                engine.step(
+                    "MEMBER_WAITING",
+                    0.95,
+                    member_waiting=self._snapshot(ReadyButton.WAITING_CAPTAIN),
+                )
+            )
 
 
 class 难度列表两个方向都能拖Tests(unittest.TestCase):

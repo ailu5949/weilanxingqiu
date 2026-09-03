@@ -91,12 +91,25 @@ def _config(**overrides):
     **「合作模式 → 启用」默认钉成 True**（除非用例自己覆盖）。本模块测的是合作
     模式那条流水线，而那个开关是使用者随时会拨的——关掉它整条线就交给日常任务
     了，于是这里的用例会随配置改动时红时绿，而红的原因跟被测的东西毫无关系。
+
+    **杂项任务也要一起钉掉，光钉 `coop_enabled` 挡不住它。** 那句话是杂项任务
+    这个功能存在之前写的：`engine_router._coop_running` 是
+    `coop_enabled and not _misc_only`，于是使用者开着图腾洗炼时，合作模式**整块
+    被跳过**，`coop_enabled=True` 这个钉子完全绕过去了。实机 2026-08-18 12:57
+    使用者只留图腾洗炼之后，`彩虹层准备按钮的坐标必须换算Tests` 两条当场红——
+    症状是「MEMBER_WAITING 没有任何正在跑的引擎认得这一页」，`pause_orphan_state`
+    之后一个意图都产不出来，而它们想测的其实只是坐标换算。
     """
     import dataclasses
 
     from wechat_helper.config import load_runtime_config
+    from wechat_helper.config import MiscTaskSettings, TotemReforgeSettings
 
     overrides.setdefault("coop_enabled", True)
+    overrides.setdefault(
+        "misc_tasks",
+        MiscTaskSettings(enabled=False, reforge=TotemReforgeSettings(enabled=False)),
+    )
     return dataclasses.replace(load_runtime_config(), **overrides)
 
 
@@ -152,7 +165,7 @@ def _build_runner(
             "召唤按钮": (390, 1010),
             "强化按钮": (200, 1010),
         },
-        window_title="永远的蔚蓝星球",
+        window_titles="永远的蔚蓝星球",
         find_window=lambda title: 100,
         is_window_foreground=lambda hwnd: True,
         click=lambda hwnd, x, y: (clicks if clicks is not None else []).append((x, y)),
@@ -332,7 +345,7 @@ class MergeWiringTests(unittest.TestCase):
         executor = ActionExecutor(
             controller=controller,
             click_points={},
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             find_window=lambda title: 100,
             is_window_foreground=lambda hwnd: True,
             click=lambda hwnd, x, y: None,
@@ -406,7 +419,7 @@ class HeroStarCapWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -464,7 +477,7 @@ class HeroMinKeepWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -552,7 +565,7 @@ class MinHeroesBeforeMergeWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -653,7 +666,7 @@ class ForcedMergeWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -763,7 +776,7 @@ class UnlockFloorWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -896,7 +909,7 @@ class BoardFullWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -996,7 +1009,7 @@ class 队长票不够就改当队员Tests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -1123,7 +1136,7 @@ class 一帧低报不得解除棋盘未满不合成Tests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -1247,7 +1260,7 @@ class MergeDecisionLoggingTests(_明细开着):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -1673,7 +1686,7 @@ class MergeLogVolumeTests(_明细开着):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -1779,7 +1792,7 @@ class RecruitWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -1905,7 +1918,7 @@ class MirroredBoardWiringTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -1980,7 +1993,7 @@ class BattleResultRecordingTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -2135,7 +2148,7 @@ class RecruitPointsAreInClientPixelsTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -2213,7 +2226,7 @@ class SlotIdentityMemoryTests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -2465,7 +2478,7 @@ class 邀请弹框素材留档Tests(unittest.TestCase):
             executor=ActionExecutor(
                 controller=controller,
                 click_points={},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100,
                 is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None,
@@ -2519,7 +2532,7 @@ class 邀请弹框素材留档Tests(unittest.TestCase):
             detector=_FakeDetector(),
             engine=TeamWorkflowEngine(controller=controller, min_confidence=0.6),
             executor=ActionExecutor(
-                controller=controller, click_points={}, window_title="永远的蔚蓝星球",
+                controller=controller, click_points={}, window_titles="永远的蔚蓝星球",
                 find_window=lambda title: 100, is_window_foreground=lambda hwnd: True,
                 click=lambda hwnd, x, y: None, dry_run=True, min_confidence=0.6,
             ),
@@ -2543,3 +2556,328 @@ class 邀请弹框素材留档Tests(unittest.TestCase):
         runner = AutomationRunner.build(_running_controller(), runtime_config=_config())
 
         self.assertIsNotNone(runner._invite_capture_dir)  # noqa: SLF001
+
+
+class 结算宝箱的坐标必须换算Tests(unittest.TestCase):
+    """彩虹层那个宝箱的落点也是**从缩放后的画面上量出来的**，同样要换算回实际客户区。
+
+    实机 2026-08-13：`战斗记录/2026-08-13/` 里每一张彩虹层留档拍到的都是**没开的
+    箱子**。查下来不是等待时长不够——`runner.tick` 重建结算页快照时只换算了
+    `double_reward_point` 与 `back_point`，**漏掉了后加的
+    `chest_point_left`/`chest_point_right`**，它们带着参考尺度的坐标就发出去了。
+
+    表现极难认：点击照常 `executed`，而「返回」与「双倍奖励」都换算过、都点得中，
+    所以流程一路往下走，只有箱子一直没开——**日志上一个字都看不出来**。这与
+    「加入按钮」那次一字不差，只是这次漏的是同一个快照里后加的两个字段。
+
+    所以除了钉住这两个点，另有一条**结构性**断言：`ResultSnapshot` 里凡是名字带
+    `point` 的字段都必须被换算——再加第五个点而忘了接线，当场就红。
+    """
+
+    class _Detector:
+        def detect(self, frame):
+            from wechat_helper.policy.result_policy import ResultSnapshot
+
+            return ResultSnapshot(
+                double_reward_point=None,
+                back_point=(306, 1046),
+                chest_point_left=(180, 560),
+                chest_point_right=(420, 560),
+            )
+
+    def _runner(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.config import TeamMode
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        return AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("VICTORY_RESULT"),
+            detector=_FakeDetector(),
+            result_detector=self._Detector(),
+            engine=TeamWorkflowEngine(
+                controller=controller, min_confidence=0.6, team_mode=TeamMode.MEMBER_JOIN
+            ),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_titles="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+        )
+
+    @staticmethod
+    def _half_size_frame():
+        return Image.new("RGB", (299, 558), (10, 10, 10))
+
+    def test_宝箱落点换算回实际客户区(self):
+        report = self._runner().tick(self._half_size_frame(), 1000.0)
+
+        self.assertEqual(
+            report.intent.point,
+            (90, 280),
+            msg="参考尺度下的 (180, 560) 在半尺寸客户区上是 (90, 280)；没换算就点在箱子下面",
+        )
+
+    def test_尺寸正好等于参考尺度时原样不动(self):
+        report = self._runner().tick(_frame(), 1000.0)
+
+        self.assertEqual(report.intent.point, (180, 560))
+
+    def test_快照里每一个点字段都换算过(self):
+        """**这条才是防复发的那一条。**
+
+        漏掉 chest 那两个点，正是因为换算处手抄了一份字段名单，而字段是后加的。
+        这里从 `dataclasses.fields` 反查，谁也抄不漏。
+        """
+        from dataclasses import fields
+
+        from wechat_helper.policy.result_policy import ResultSnapshot
+
+        raw = ResultSnapshot(
+            **{f.name: (100, 200) for f in fields(ResultSnapshot) if "point" in f.name}
+        )
+        runner = self._runner()
+        runner.sync_client_size((299, 558))
+
+        scaled = runner._scale_points(raw)
+
+        for field in fields(ResultSnapshot):
+            if "point" not in field.name:
+                continue
+            with self.subTest(字段=field.name):
+                self.assertEqual(
+                    (50, 100),
+                    getattr(scaled, field.name),
+                    msg=f"「{field.name}」没有换算回实际客户区，点出去会落在别处",
+                )
+
+
+class 占用却整局认不出的格按布景算Tests(unittest.TestCase):
+    """未解锁的格子露出的是**地图布景**，而布景在某些关卡上骗得过占用判定。
+
+    实机 2026-08-18（彩虹2层，队员侧）：格 0 压着蓝色机关塔 + 白墙，整格饱和度
+    77.8~80.4——低于 `DEFAULT_SCENERY_SATURATION`（88）那道闸，接着上半格纹理
+    0.157 又越过占用门槛，于是**每一帧都被判成「有英雄」**。当天 20 张实机留档
+    里，20 张的「占用却认不出身份」都是格 0；`hero_count` 每帧偏大 1，配的
+    「场上英雄数下限 5」实际只召唤到 4 个真英雄就转去强化。
+
+    **像素判据这条路已经证伪，不要再去调那个阈值。** 试过整格饱和度均值、
+    10%/90% 分位、亮度、「台座灰」像素占比、空台座模板（整格／上60%／四角取
+    次低）、以及**穷举全部比对子区域**——正例 363 个占用格、负例 222 个未解锁格、
+    两块棋盘两天素材，最好的一块间隔仍是 −0.337（重叠）。根因是未解锁格露出的
+    布景**每一层都不一样**：同一个格 0，8-17 那批截图上饱和度 98.5（判对了），
+    今天 78（判错）。
+
+    所以判据换成一条与地图无关的：**这一格整局都给不出任何身份**。格 0 跨几
+    小时、每一帧的身份分最高只有 0.27；而真英雄哪怕落地那一两帧被压住，站起来
+    那一帧就会被认出并写进 `_slot_identities`，之后一直沿用。
+
+    方向也是安全的那一侧：少数一个占用格只会让「坐满」更难成立，而坐满正是
+    僵局强制合成的触发条件——那条通道会让所有合成限制统统让路。
+    """
+
+    class _Board:
+        """格 0 与格 1 占用、格 2 空着，其余锁着。"""
+
+        def __init__(self):
+            from wechat_helper.board_detector import SlotState
+
+            self.slots = tuple(
+                [SlotState.OCCUPIED] * 2 + [SlotState.EMPTY] + [SlotState.LOCKED] * 9
+            )
+            self.occupied_count = 2
+            self.unlocked_count = 3
+            self.empty_count = 1
+
+    def _runner(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.team_workflow import TeamWorkflowEngine
+
+        controller = _running_controller()
+        runner = AutomationRunner(
+            controller=controller,
+            tracker=_FakeTracker("BATTLE"),
+            detector=_FakeDetector(),
+            board_detector=_FakeDetector(self._Board()),
+            resource_detector=_FakeDetector(_resources()),
+            engine=TeamWorkflowEngine(controller=controller, min_confidence=0.6),
+            executor=ActionExecutor(
+                controller=controller,
+                click_points={},
+                window_titles="永远的蔚蓝星球",
+                find_window=lambda title: 100,
+                is_window_foreground=lambda hwnd: True,
+                click=lambda hwnd, x, y: None,
+                dry_run=True,
+                min_confidence=0.6,
+            ),
+        )
+        runner._hero_detector = SlotIdentityMemoryTests._Heroes(None, ("安妮", 1))  # noqa: SLF001
+        runner._star_detector = SlotIdentityMemoryTests._Stars(None, ("安妮", 1))  # noqa: SLF001
+        return runner
+
+    def _snapshot(self, runner):
+        return runner._detect_battle(_frame())  # noqa: SLF001
+
+    def _喂满(self, runner, 帧数: int):
+        for _ in range(帧数):
+            snapshot = self._snapshot(runner)
+        return snapshot
+
+    def test_连着够多帧认不出身份就不再计入场上英雄数(self):
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+
+        snapshot = self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES)
+
+        self.assertEqual(1, snapshot.hero_count, "格 0 是布景，只剩安妮一个真英雄")
+
+    def test_不到那么多帧仍然当英雄算(self):
+        """落地动画那一两帧认不出是常态，那时它还是个英雄。"""
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+
+        snapshot = self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES - 1)
+
+        self.assertEqual(2, snapshot.hero_count)
+
+    def test_已解锁格数跟着一起减_坐满的判定才不会变(self):
+        """两个数一起减，「还有几个空格」才与画面一致。
+
+        只减占用不减已解锁的话，凭空多出一个永远填不满的空位；只减已解锁不减
+        占用则相反，会让「坐满」提前成立——而那正是僵局破例的触发条件。
+        """
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+
+        snapshot = self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES)
+
+        self.assertEqual(1, snapshot.occupied_slots)
+        self.assertEqual(2, snapshot.unlocked_slots)
+        self.assertEqual(
+            snapshot.unlocked_slots - snapshot.occupied_slots,
+            1,
+            "空格数必须和没有这条规则时一样",
+        )
+
+    def test_中途认出过一次就不再算布景(self):
+        """真英雄只要被认出过一次，`_slot_identities` 就会一直沿用它。"""
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+        self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES - 1)
+        runner._hero_detector = SlotIdentityMemoryTests._Heroes(  # noqa: SLF001
+            ("雪姬", 1), ("安妮", 1)
+        )
+        runner._star_detector = SlotIdentityMemoryTests._Stars(  # noqa: SLF001
+            ("雪姬", 1), ("安妮", 1)
+        )
+        self._snapshot(runner)
+        runner._hero_detector = SlotIdentityMemoryTests._Heroes(None, ("安妮", 1))  # noqa: SLF001
+        runner._star_detector = SlotIdentityMemoryTests._Stars(None, ("安妮", 1))  # noqa: SLF001
+
+        snapshot = self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES)
+
+        self.assertEqual(2, snapshot.hero_count, "认出过一次，之后靠记忆沿用")
+
+    def test_这一局里空过的格永远不会被判成布景(self):
+        """**召唤出来的英雄有出生动画，那几帧认不出是常态。**
+
+        布景与它有一条干净的分界：布景从我们看见这块棋盘的第一帧起就一直「占用」，
+        它不可能从空格变过来；而召唤出来的英雄一定经历过 空→占用 这个跳变。
+
+        中途接管（F8 恢复时人已经在战斗里）时这条不成立——那时场上所有英雄都是
+        「一上来就占用」。可那种情况下会被误判的，本来就只有「连着 N 帧一次都认
+        不出的真英雄」，也就是缺模板的那一类，而它的代价只是多召唤几个。
+        """
+        from wechat_helper.board_detector import SlotState
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+        空着 = self._Board()
+        空着.slots = (SlotState.EMPTY,) + 空着.slots[1:]
+        空着.occupied_count, 空着.unlocked_count, 空着.empty_count = 1, 3, 2
+        runner._board_detector = _FakeDetector(空着)  # noqa: SLF001
+        self._snapshot(runner)  # 先看见它空着
+        runner._board_detector = _FakeDetector(self._Board())  # noqa: SLF001
+
+        snapshot = self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES + 3)
+
+        self.assertEqual(2, snapshot.hero_count, "空过的格是真被召唤出来的，不许当布景")
+
+    def test_判成布景之后已解锁下界要跟着重新起算(self):
+        """`BoardUnlockFloor` 取本局历史最大值，而判定之前那几帧喂进去的是**含
+        幽灵的读数**——不重新起算的话，下界会一直卡在那个偏大的数上。
+
+        后果不是「差一格」这么轻：占用降到真值之后，`占用 >= 已解锁` 这一局就
+        再也不成立，于是**僵局通道整局失效**（棋盘真锁死时没人救），「棋盘未满
+        不合成」的英雄也永远等不到那个「满」。
+
+        下界的前提是「格子只会解锁、读少了就是读错了」，所以它只升不降；这里
+        是唯一一处**有正面证据**说明先前读多了的地方，重新起算不违反那条前提。
+        """
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+
+        self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES + 1)
+
+        self.assertEqual(
+            2,
+            runner._unlock_floor.observe(None),  # noqa: SLF001
+            "下界还停在含幽灵的 3 上",
+        )
+
+    def test_新的一局重新数(self):
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+        self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES)
+
+        runner._forget_slot_identities()  # noqa: SLF001
+        snapshot = self._snapshot(runner)
+
+        self.assertEqual(2, snapshot.hero_count)
+
+    def test_判成布景之后不再留档(self):
+        """留档是给「认不出的英雄」用的，布景不是英雄。
+
+        **这一条只挡住判定之后的那些帧。** 判定之前那几帧照留，而
+        `AnomalyArchive` 本来就每局每类只留一张——所以实机上「每局一张全是
+        这一格」的噪声**不会因此消失**，要等这一格在识别层被判对才会。这里
+        不假装解决了那件事。
+        """
+        from wechat_helper.runner import SCENERY_UNIDENTIFIED_FRAMES
+
+        runner = self._runner()
+
+        class _档案:
+            def __init__(self):
+                self.notes = []
+
+            def note(self, kind, frame, detail):
+                self.notes.append((kind, detail))
+
+        archive = _档案()
+        runner._archive = archive  # noqa: SLF001
+        from wechat_helper.runner import ANOMALY_HERO
+
+        self._喂满(runner, SCENERY_UNIDENTIFIED_FRAMES)
+        判定时 = len([n for n in archive.notes if n[0] == ANOMALY_HERO])
+        self._喂满(runner, 5)
+
+        self.assertEqual(
+            判定时,
+            len([n for n in archive.notes if n[0] == ANOMALY_HERO]),
+            "已经判成布景的格不该再当作「认不出的英雄」留档",
+        )
+        self.assertGreater(判定时, 0, "判定之前那几帧是真的还不知道，照留")

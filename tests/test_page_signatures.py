@@ -77,6 +77,7 @@ _EXPECTED_STATE_FILES = (
     ),
     ("MINE_HOME", "矿鼠之家/有没有收的矿，需要一键收矿.png"),
     ("MINE_HIRE_DIALOG", "矿鼠之家/ScreenShot_2026-07-29_021217_704.png"),
+    ("MINE_NO_COMPASS", "矿鼠之家/没有任何罗盘.png"),
     # 兑换黄金罗盘那条支线的两页，都是盖在矿区页之上的弹框。
     (
         "MINE_EXCHANGE_SHOP",

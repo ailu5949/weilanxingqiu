@@ -159,10 +159,15 @@ class RuntimeConfigJsonTests(unittest.TestCase):
     """直接验证 config/runtime.json 文件本身的 UTF-8 可读性与取值。"""
 
     def test_runtime_json_is_utf8_and_contains_chinese_window_title(self):
+        """`window_title` 现在是个数组（两条跑法：微信小程序 / 安卓模拟器）。
+
+        **小程序那条必须排第一**：它是全部模板的取材来源，两个都开着时该用它。
+        字符串那种老写法仍然合法，见 `tests/test_window_config.py`。
+        """
         with DEFAULT_RUNTIME_CONFIG_PATH.open("r", encoding="utf-8") as file:
             data = json.load(file)
 
-        self.assertEqual(data["window_title"], "永远的蔚蓝星球")
+        self.assertEqual(data["window_title"][0], "永远的蔚蓝星球")
 
     def test_runtime_json_default_hotkeys_are_f8_and_f9(self):
         with DEFAULT_RUNTIME_CONFIG_PATH.open("r", encoding="utf-8") as file:
@@ -202,7 +207,7 @@ class LoadRuntimeConfigTests(unittest.TestCase):
         config = load_runtime_config()
 
         self.assertIsInstance(config, RuntimeConfig)
-        self.assertEqual(config.window_title, "永远的蔚蓝星球")
+        self.assertEqual(config.window_titles[0], "永远的蔚蓝星球")
         self.assertEqual(config.start_hotkey, "F8")
         self.assertEqual(config.stop_hotkey, "F9")
         self.assertEqual(config.cache_dir, Path("cache"))

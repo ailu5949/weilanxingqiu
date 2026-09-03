@@ -208,6 +208,13 @@ def _similarity(window: np.ndarray, template: np.ndarray) -> float:
     return float(cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED).max())
 
 
+#: 借用别人星级模板的英雄：`{自己: 借谁的}`。
+#:
+#: 目前只有幻天使借天使——见 `_detect_gray` 里的说明。**这不是通用机制**：
+#: 借用只在「灰度下确实是同一张图」时成立，别拿它去凑别的缺口。
+_STAR_TEMPLATE_ALIAS = {"幻天使": "天使"}
+
+
 class StarDetector:
     """在已占用的棋盘格子上识别英雄星级与朝向。"""
 
@@ -435,6 +442,14 @@ class StarDetector:
         offset: tuple[int, int],
         mirrored: bool = False,
     ) -> StarLevel | None:
+        # **幻天使借用天使的星级模板。** 它与天使是同一个角色模型、只有配色不同
+        # （使用者原话：「就是颜色有点不一样，幻天使的头发是粉色的」），而星级模板
+        # 走灰度、看的是并排几个小人——两者在灰度下本来就是同一张图。
+        #
+        # 不借的话它**没有任何星级模板**，星级恒为 `None`，而 `mergeable` 按设计
+        # 跳过星级未知的格子：万能牌一次都用不出去，日志只会写「没有可合的一对」。
+        # 这正是本项目反复出现的静默失效形态，实测这五格改之前全是 None。
+        hero = _STAR_TEMPLATE_ALIAS.get(hero, hero)
         # 查询窗口留出滑动余量；模板本身按精确格位裁（见 build）。
         patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE, mirrored)
         if patch is None:
@@ -521,7 +536,11 @@ def _synthesise_missing(
     if not root.exists():
         return []
     for hero_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        for path in sorted(hero_dir.glob("*.png")):
+        # `rglob`：皮肤各占英雄目录下的一层子目录（见 `HeroDetector.build`）。
+        # 合成星级模板拿的是**手工单格精灵图**，皮肤换了精灵图也换，缺口同样
+        # 要按皮肤各补一份，所以这里必须递归——只扫一层的话，穿着皮肤的英雄
+        # 会静静地一张合成模板都没有。
+        for path in sorted(hero_dir.rglob("*.png")):
             match = _SPRITE_NAME.match(path.name)
             if match is None:
                 continue

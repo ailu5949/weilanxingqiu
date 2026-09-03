@@ -50,9 +50,9 @@ class BuildCaptureStepTests(unittest.TestCase):
         表现为「按了没反应」而日志上毫无异常。"""
         self.assertIs(self.assembled.step._controller, self.controller)
 
-    def test_window_title_comes_from_the_config(self):
+    def test_window_titles_come_from_the_config(self):
         self.assertEqual(
-            self.assembled.step._window_title, self.assembled.config.window_title
+            self.assembled.step._window_titles, self.assembled.config.window_titles
         )
 
     def test_focus_flag_comes_from_the_config(self):

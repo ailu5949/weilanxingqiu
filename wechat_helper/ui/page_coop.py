@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QTabWidget,
     QVBoxLayout,
@@ -50,6 +51,14 @@ _COOP = "合作模式"
 _ENABLED = "启用"
 _AS_CAPTAIN = "当队长"
 _AS_MEMBER = "当队员"
+
+#: 「合作模式 → 队员 → 抢队节奏」那一节的键名。**整节可缺省**（缺了按出厂值跑），
+#: 所以页面要么显示出厂值、要么把整节写全——不能写一半。
+_MEMBER = "队员"
+_PACE = "抢队节奏"
+_PACE_ATTEMPTS = "连点几下没进队就歇"
+_PACE_REST = "歇多少秒再抢"
+_PACE_SPEED = "点击速度"
 _ACCEPT_INVITE = "接受战斗邀请"
 _SKILL_ORDER = "技能优先级"
 _MERGE_RULES = "英雄合成规则"
@@ -178,6 +187,7 @@ class CoopPage(QWidget):
                 _AS_MEMBER, _AS_MEMBER, "去招募频道抢别人开好的队，花的是队长的票"
             )
         )
+        box.addLayout(self._build_join_pace_row())
         box.addLayout(
             self._switch_row(
                 _ACCEPT_INVITE,
@@ -186,6 +196,110 @@ class CoopPage(QWidget):
             )
         )
         return box
+
+    def _build_join_pace_row(self) -> QHBoxLayout:
+        """抢队节奏：连点 N 下没进队就歇 M 秒。**只对队员有意义**，所以画在
+        「当队员」那一行下面。
+
+        点击的**快慢**不在这里——那由基本页的「点击后等待」加截图间隔叠出来
+        （约 1.0~1.8 秒一下）。这里管的只是「连点几下算够了」与「歇多久」。
+        """
+        from wechat_helper.config import (
+            JOIN_ATTEMPTS_RANGE,
+            JOIN_REST_RANGE,
+            JOIN_SPEED_DEFAULT,
+            JOIN_SPEED_SCALES,
+        )
+        from wechat_helper.team_workflow import JOIN_RETRY_SECONDS, MAX_JOIN_ATTEMPTS
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        label = QLabel("抢队节奏")
+        label.setFixedWidth(110)
+        row.addWidget(label)
+
+        pace = self._pace()
+        self._join_attempts = Spin()
+        self._join_attempts.setRange(*JOIN_ATTEMPTS_RANGE)
+        self._join_attempts.setValue(int(pace.get(_PACE_ATTEMPTS, MAX_JOIN_ATTEMPTS)))
+        # **接上信号**：漏掉的话这个框看着能编辑，值却只停在屏幕上。
+        self._join_attempts.valueChanged.connect(self._on_pace_changed)
+        row.addWidget(QLabel("连点"))
+        row.addWidget(self._join_attempts)
+        row.addWidget(QLabel("下没进队就歇"))
+
+        self._join_rest = Spin()
+        self._join_rest.setRange(int(JOIN_REST_RANGE[0]), int(JOIN_REST_RANGE[1]))
+        self._join_rest.setValue(int(pace.get(_PACE_REST, JOIN_RETRY_SECONDS)))
+        self._join_rest.valueChanged.connect(self._on_pace_changed)
+        row.addWidget(self._join_rest)
+        row.addWidget(QLabel("秒"))
+
+        row.addSpacing(12)
+        row.addWidget(QLabel("点击速度"))
+        # **三选一互斥要靠 QButtonGroup**，光靠同一个父控件在这一行里不成立
+        # （这一行里还有别的控件，而 Qt 的自动分组是按父控件算的）。
+        from PySide6.QtWidgets import QButtonGroup
+
+        self._speed_group = QButtonGroup(self)
+        self._speed_buttons = {}
+        当前 = pace.get(_PACE_SPEED, JOIN_SPEED_DEFAULT)
+        for 名字 in JOIN_SPEED_SCALES:
+            button = QRadioButton(名字)
+            button.setChecked(名字 == 当前)
+            # **接上信号**——与两个 Spin 同一条纪律。
+            button.toggled.connect(self._on_speed_toggled)
+            self._speed_group.addButton(button)
+            self._speed_buttons[名字] = button
+            row.addWidget(button)
+
+        note = QLabel("快 = 基本页「点击后等待」减半；受 0.5 秒动作冷却限制，最快约 0.65 秒一下")
+        note.setProperty("role", "dim")
+        row.addWidget(note)
+        row.addStretch(1)
+        return row
+
+    def _on_speed_toggled(self, checked: bool) -> None:
+        """`toggled` 一次切换会来两下（旧的取消、新的选中），只认选中那一下。"""
+        if checked:
+            self._on_pace_changed(0)
+
+    def join_speed_buttons(self) -> dict:
+        """供测试与外部读：`{档名: QRadioButton}`，顺序与 `JOIN_SPEED_SCALES` 一致。"""
+        return self._speed_buttons
+
+    def _pace(self) -> dict:
+        member = self._coop().setdefault(_MEMBER, {})
+        section = member.get(_PACE)
+        return section if isinstance(section, dict) else {}
+
+    def _on_pace_changed(self, _value: int) -> None:
+        """**整节一起写。** 只写一项的话校验会拒（那一节要求写全），而人看到的是
+        「拨了个数就存不进去」——那种报错完全指不到这里。"""
+        if self._loading:
+            return
+        选中 = next(
+            (名 for 名, 钮 in self._speed_buttons.items() if 钮.isChecked()),
+            None,
+        )
+        section = {
+            _PACE_ATTEMPTS: self._join_attempts.value(),
+            _PACE_REST: self._join_rest.value(),
+        }
+        if 选中 is not None:
+            section[_PACE_SPEED] = 选中
+        self._coop().setdefault(_MEMBER, {})[_PACE] = section
+        self._refresh_state()
+        self.changed.emit()
+
+    def join_attempts_spin(self) -> "Spin":
+        """供测试与外部读：连点几下就歇。"""
+        return self._join_attempts
+
+    def join_rest_spin(self) -> "Spin":
+        """供测试与外部读：歇多少秒。"""
+        return self._join_rest
 
     def _switch_row(self, key: str, label_text: str, note_text: str) -> QHBoxLayout:
         row = QHBoxLayout()

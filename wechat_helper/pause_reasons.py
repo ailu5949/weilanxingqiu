@@ -25,6 +25,11 @@ PAUSE_REASONS: dict[str, str] = {
     USER_REQUEST: "你按了暂停",
     # ——认不出画面——
     "pause_unknown_state": "认不出当前页面，超过宽限时间仍没恢复",
+    # 认出来了，但**没有任何正在跑的引擎管这一页**。与上面那条正相反：那条是
+    # 「看不懂」，这条是「看懂了却没人接手」。分开说是因为要采取的行动完全不同
+    # ——一个补页面签名，一个补引擎接线（或者干脆是「你把某个功能关掉了，而现在
+    # 正停在只有它管得着的页面上」）。
+    "pause_orphan_state": "认出了当前页面，但没有任何正在跑的功能管它（详见日志）",
     "pause_low_confidence": "页面识别的置信度低于阈值，不敢按它下判断",
     # ——窗口——
     "pause_game_window_not_found": "找不到游戏窗口",
@@ -42,6 +47,10 @@ PAUSE_REASONS: dict[str, str] = {
     "pause_upgrade_snapshot_missing": "强化面板认不出卡片信息",
     "pause_merge_points_missing": "认出了要合成的两格，但算不出拖动坐标",
     "pause_difficulty_snapshot_missing": "难度选择弹框认不出层名或勾选状态",
+    # 出特效弹框只有「取消」「确认」两颗按钮是出路，点了却离不开这一页说明
+    # 落点没踩到按钮。**这一页没有别的退路**——红叉从来没量过坐标，盲点一贯
+    # 禁止——所以只能停下来说清楚，不能像杂项任务别处那样「认不出就出去」。
+    "pause_reforge_dialog_stuck": "洗炼出特效弹框点不掉，连点几下都还停在这一页",
 }
 
 

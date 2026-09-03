@@ -49,6 +49,18 @@ ACTION_CLOSE_BATTLE_INVITE = "战斗邀请弹框关闭"
 #: 放弃本轮之后歇多久再重开一轮（秒）。
 INVITE_RETRY_SECONDS = 60.0
 
+#: 这台引擎认领的页面——**只有弹框那一页**。
+#:
+#: 挂件是浮层，能盖在任意非战斗页面上（连 `UNKNOWN` 都检测，那是一次有意的破例），
+#: 所以「挂件在哪些页面上工作」不是页面归属；真正只有它才处理得了的是弹框自己。
+#: 少了这一条，`engine_router` 的孤儿判定会把 `BATTLE_INVITE_DIALOG` 判成没有主人。
+INVITE_STATES = frozenset({"BATTLE_INVITE_DIALOG"})
+
+#: 「这一页怎么退出去」——**只给 `engine_router` 的孤儿自愈用**，理由见
+#: `team_workflow.ESCAPE_ACTIONS` 上方那段。关掉一个没打算接的邀请没有代价：
+#: 邀请本来就限时，接不接是使用者在配置里拍板的事。
+ESCAPE_ACTIONS = {"BATTLE_INVITE_DIALOG": ACTION_CLOSE_BATTLE_INVITE}
+
 _ACTION_NAMES = {
     InviteAction.OPEN_DIALOG: ACTION_OPEN_BATTLE_INVITE,
     InviteAction.ACCEPT: ACTION_ACCEPT_INVITE,

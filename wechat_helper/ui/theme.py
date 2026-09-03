@@ -246,7 +246,53 @@ Switch {{
     qproperty-knobColor: {knob};
 }}
 
-QCheckBox {{ color: {text}; }}
+/* 勾选框与单选钮：**指示器自己画，不指望底层样式。**
+
+   这里原先只有一行 `QCheckBox {{ color }}`，没有任何 `::indicator` 规则，于是那
+   两个小方块／小圆圈一直由 Windows 原生样式用系统灰去画，与这套配色完全无关。
+   实测（`tests/test_ui_indicators.py` 就是照这个量的）：浅色下勾选框边框 #b7b6b4
+   压在底色 #e9e8e5 上、只差 50 个灰阶；单选钮选中的那个点浅色 #595855、深色
+   #8c8b88，**都只有 12 个像素**，而 `accent` 一个像素都没出现过——「有没有选上」
+   在画面上没有任何颜色语言。使用者两套主题都看不出单选钮选没选。
+
+   与 `Spin` 那次同一条：QSS 一旦介入某个控件，该自己画的就必须自己画。
+
+   **选中 = 填上 accent**（勾选框整块填、单选钮填中间那个点），未选中一个强调色
+   像素都没有。边框用 {dim} 而不是 {line}：{line} 是分隔线的灰，压在面板上本来
+   就该若隐若现，而这个框是要让人看清「点得中的地方在哪」。
+
+   尺寸写死 14px 并且**选中前后不变**：靠加粗边框做选中态会让控件宽度跳一下，
+   整行标签跟着抖。 */
+QCheckBox, QRadioButton {{ color: {text}; spacing: 6px; }}
+QCheckBox::indicator, QRadioButton::indicator {{
+    width: 14px;
+    height: 14px;
+    border: 1px solid {dim};
+    background: {input};
+}}
+QCheckBox::indicator {{ border-radius: 3px; }}
+QRadioButton::indicator {{ border-radius: 8px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {accent}; }}
+/* 两者都是**整块填上 accent**，形状本身（圆角方 / 正圆）区分勾选框与单选钮。
+
+   一度试过用 `qradialgradient` 给单选钮画经典的「圈里一个点」，实测**渐变中心
+   会跑偏**——Qt 样式表里那对 `cx/cy` 不是按子元素（`::indicator`）的方框算的，
+   画出来是个偏左的月牙，比原来的灰点还难认。渐变这条路就此放弃：这里要的是
+   「一眼看出选没选」，不是还原原生控件的长相。 */
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
+    background: {accent};
+    border-color: {accent};
+}}
+/* 停用只是压暗，**不是出错**——不许用错误色，也不许和「缺模板」共用一种外观
+   （见上面 `noTemplate` 那条的教训）。 */
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{
+    border-color: {line};
+    background: {panel2};
+}}
+QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled {{
+    background: {line};
+    border-color: {line};
+}}
 QScrollArea {{ border: 0; }}
 QToolTip {{ background: {panel}; color: {text}; border: 1px solid {line}; }}
 """

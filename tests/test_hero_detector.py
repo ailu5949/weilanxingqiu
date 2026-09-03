@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from PIL import Image
 
@@ -239,3 +241,42 @@ class 暴风一列要认得住Tests(unittest.TestCase):
                 )
 
                 self.assertGreaterEqual(best, 0.55, msg="余量太薄，换个动画帧就翻")
+
+
+class 皮肤子目录Tests(unittest.TestCase):
+    """`英雄/{英雄}/{皮肤}/` —— 同一个英雄的多套皮肤各占一个子目录。
+
+    **程序把所有皮肤一起加载，不看配置。** 判定本来就是「取该英雄全部模板的
+    最高分」（见模块说明），多一套皮肤就是多几张候选，穿哪套都认得出。
+
+    不做「配置指定皮肤、只比那一套」是因为两者的失效方式不对称：配错了的表现
+    不是「认不出」，而是**认成另一个人**（别的英雄的模板可能刚好越过 0.45），
+    然后整局按错误身份去合成，而日志上完全看不出来。实测多加一倍模板只多花
+    28 ms／帧（41→82 张，54→82 ms），而截图间隔是 800~1600 ms——省下的那点
+    时间买不到这个风险。真要收窄，把不用的皮肤目录挪走即可，**素材在不在就是
+    唯一权威**，物理上配不错。
+    """
+
+    def test_皮肤子目录里的模板会被加载(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "海王" / "圣诞老人").mkdir(parents=True)
+            块 = np.zeros((20, 20, 3), dtype=np.uint8)
+            块[5:15, 5:15] = 255
+            Image.fromarray(块).save(root / "海王" / "圣诞老人" / "海王_1星_朝左.png")
+
+            detector = HeroDetector.build(root)
+
+            self.assertEqual(
+                ["海王"], sorted({t.hero for t in detector._templates})
+            )
+
+    def test_棋盘参考图不会被当成英雄模板(self):
+        """`build` 从一层 glob 改成递归之后，`棋盘+英雄/` 就落进搜索范围了——
+        那个目录里是整幅棋盘图，混进单格模板会让每一格都拿它去比。
+        """
+        detector = HeroDetector.build()
+
+        self.assertNotIn("棋盘+英雄", {t.hero for t in detector._templates})

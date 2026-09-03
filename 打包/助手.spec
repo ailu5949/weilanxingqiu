@@ -36,7 +36,46 @@ import sys
 
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from tools.asset_manifest import DIRECTORY_RULES, MANIFEST_PATH, load_manifest
+from tools.asset_manifest import (
+    MANIFEST_PATH,
+    files_under_directory_rules,
+    load_manifest,
+)
+from wechat_helper.version import APP_NAME, AUTHOR, __version__
+
+
+def _version_file() -> str:
+    """Windows「属性 → 详细信息」里那几行，由 `wechat_helper.version` 现算。
+
+    **不放一个手写的静态文件**：那样版本号就有了第二份，而它漂移时的表现最坏
+    ——文件属性上写着一个版本，程序里跑的是另一个，偏偏排查时先看的是文件属性。
+
+    `filevers`/`prodvers` 只收四元组整数，而我们的号是三段，所以末尾补一个 0。
+    """
+    数字 = tuple(int(part) for part in __version__.split(".")) + (0,)
+    数字 = (数字 + (0, 0, 0, 0))[:4]
+    资源 = f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={数字}, prodvers={数字}, mask=0x3f, flags=0x0,
+                    OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('080404b0', [
+        StringStruct('CompanyName', '{AUTHOR}'),
+        StringStruct('LegalCopyright', '作者：{AUTHOR}'),
+        StringStruct('FileDescription', '永远的蔚蓝星球 合作副本辅助'),
+        StringStruct('FileVersion', '{__version__}'),
+        StringStruct('InternalName', '{APP_NAME}'),
+        StringStruct('OriginalFilename', '{APP_NAME}.exe'),
+        StringStruct('ProductName', '{APP_NAME}'),
+        StringStruct('ProductVersion', '{__version__}'),
+    ])]),
+    VarFileInfo([VarStruct('Translation', [0x0804, 1200])]),
+  ]
+)
+"""
+    路径 = PROJECT_ROOT / "build" / "版本信息.txt"
+    路径.parent.mkdir(parents=True, exist_ok=True)
+    路径.write_text(资源, encoding="utf-8")
+    return str(路径)
 
 
 def _datas():
@@ -50,11 +89,16 @@ def _datas():
         if source.is_file():
             items.append((str(source), str(Path(relative).parent)))
 
-    # 整份带走的目录。
-    for rule in DIRECTORY_RULES:
-        source = PROJECT_ROOT / rule
-        if source.is_dir():
-            items.append((str(source), rule))
+    # 整份带走的目录——**逐个文件加，不能整目录扔给 PyInstaller**。
+    #
+    # 原先是 `items.append((str(PROJECT_ROOT / rule), rule))`，那样 PyInstaller 会把
+    # 整个目录原样复制，`DIRECTORY_RULE_EXCEPTIONS` 一个字都不起作用。2026-08-17
+    # 加例外时就踩了：清单那边算得好好的、测试全绿，**包里却一张没少**——因为那
+    # 几条测试验的是清单逻辑，验不到这个文件。是量打包产物才发现的。
+    for relative in sorted(files_under_directory_rules(skip_lazy=False)):
+        source = PROJECT_ROOT / relative
+        if source.is_file():
+            items.append((str(source), str(Path(relative).parent)))
 
     # config/ 要打**两份**，因为那个目录里混着两类东西：
     #
@@ -104,10 +148,11 @@ exe = EXE(
     pyz,
     a.scripts,
     exclude_binaries=True,
-    name="蔚蓝助手",
+    name=APP_NAME,
     debug=False,
     strip=False,
     upx=False,  # UPX 压缩会显著提高杀软误报率，而这个程序本来就已经很像被误报的样子
+    version=_version_file(),
     # **先出带控制台的版本。** windowed 模式下 print 与未捕获异常全部消失，
     # 朋友遇到问题只会说「双击没反应」——那是最难查的形态。实机验收干净之后
     # 再改成 False。
@@ -120,5 +165,9 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="蔚蓝助手",
+    # **文件夹名带版本号**：`dist/蔚蓝助手-<版本>/`。发出去的是一整个文件夹，
+    # 而朋友那边多半会同时存着两三个版本；名字一样的话，谁也说不清正在跑的是哪个，
+    # 覆盖解压还会把两版的文件混在一起。exe 本身不带版本号——路径里已经有了，
+    # 而快捷方式与「找不到 xx.exe」这类提示照着固定名字说更省事。
+    name=f"{APP_NAME}-{__version__}",
 )

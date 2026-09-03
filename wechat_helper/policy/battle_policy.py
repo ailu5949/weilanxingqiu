@@ -267,6 +267,45 @@ def _pick_pair(
     return hero, star, first, second
 
 
+#: 幻天使——**同星级的万能牌**，可以和任意同星级的英雄合成（使用者 2026-08-31
+#: 确认）。它**不是天使的皮肤**：做成皮肤的话身份识别会把它认成「天使」，于是
+#: 只会被拿去跟天使配对，恰好抹掉它全部的价值。
+#:
+#: 名字写死在这里，与「4 星不可合成」同类——那是游戏规则，不是个人打法，不进配置。
+WILDCARD_HERO = "幻天使"
+
+
+def _wildcard_pair(
+    pool: dict[tuple[str, int], list[int]],
+    priority: Sequence[str],
+) -> tuple[str, int, int, int] | None:
+    """拿一个幻天使去配一个同星级的别人；`pool` 是**已经过筛**的候选池。
+
+    **只在凑不出普通对子时才调用**（使用者拍板）：它稀有又能配任何人，早用掉
+    等于把万能牌换成一次「本来晚一点也做得成」的普通合成；留着则可能在僵局
+    那一刻救场——坐满且未开满 12 格时凑不出对子就再也召唤不了。代价是滚雪球
+    慢一点，这是明说的取舍。
+
+    **两个幻天使互合不走这里**：那本来就是「同英雄同星级」，普通配对就处理了。
+
+    搭档按 `merge_priority` 挑，与 `_pick_pair` 同一套排序——**同一份顺序管
+    所有配对**，否则「我配的优先级在这条路上不生效」又会成为一个看不出来的坑。
+    """
+    order = {hero: index for index, hero in enumerate(priority)}
+    候选 = []
+    for (hero, star), indexes in pool.items():
+        if hero != WILDCARD_HERO or not indexes:
+            continue
+        for (搭档, 星), 位 in pool.items():
+            if 搭档 == WILDCARD_HERO or 星 != star or not 位:
+                continue
+            候选.append((order.get(搭档, len(order)), star, indexes[0], 位[0], 搭档))
+    if not 候选:
+        return None
+    _rank, star, first, second, 搭档 = min(候选)
+    return 搭档, star, first, second
+
+
 #: 盲拖候选的占位星级。真星级未知，用一个不可能出现的值占住 `_pick_pair` 的
 #: 键位；它排在所有真实星级之前，但每个英雄只有一条，排序结果与它无关。
 _UNKNOWN_STAR = -1
@@ -297,6 +336,8 @@ def decide_merge(
     heroes_on_board: int | None = None,
     unlocked_slots: int | None = None,
     board_full: bool | None = None,
+    board_stuck: bool | None = None,
+    stuck_note: str = "",
 ) -> MergeDecision:
     """在「每格是哪个英雄、几星」中选出一对可合成的格子，**并说明理由**。
 
@@ -390,21 +431,43 @@ def decide_merge(
         if len(indexes) < 2:
             continue
         rule = rules.for_hero(hero)
-        why = None
+        # **挡下的理由要凑齐，不能只说碰上的第一条。**
+        #
+        # 判定本身短路是对的（挡下就是挡下），错在报告跟着短路。实机
+        # 2026-09-02 09:53:52：剑仙同时配着 `最少保留=4` 与 `棋盘未满不合成`，
+        # 日志只说了前者；照它把保留调下去，剑仙**照样不合**，而第二条理由在
+        # 那之前的任何一帧日志里都没出现过。
+        #
+        # 与「星级读不出所以配不成对必须写进日志」、「气泡没认出来和点了没进去
+        # 不能共用一句话」是同一条：**日志缺的那一句，恰恰是使用者唯一需要的
+        # 那一句。**
+        #
+        # 顺序按判定顺序，不按「哪条更重要」——使用者要照着配置界面一条条核对，
+        # 而界面上就是这个顺序。
+        whys: list[str] = []
         # 合成会把星级 +1，因此「已经到达上限」就不能再合了。
         if star >= rule.max_star:
-            why = f"最高星级={rule.max_star}"
+            whys.append(f"最高星级={rule.max_star}")
         # 合成会让该英雄少 2 个，且产出未必还是它——按最坏情况保证保留数量。
-        elif on_board[hero] - _MERGE_CONSUMES < rule.min_keep:
-            why = f"最少保留={rule.min_keep}，在场只有 {on_board[hero]} 个"
-        elif rule.max_total_star and total_star[hero] >= rule.max_total_star:
-            why = f"总星级已达 {total_star[hero]}/{rule.max_total_star}"
-        elif rule.merge_only_when_full and not board_full:
-            why = "棋盘未满不合成"
-        if why is None:
+        if on_board[hero] - _MERGE_CONSUMES < rule.min_keep:
+            whys.append(f"最少保留={rule.min_keep}，在场只有 {on_board[hero]} 个")
+        if rule.max_total_star and total_star[hero] >= rule.max_total_star:
+            whys.append(f"总星级已达 {total_star[hero]}/{rule.max_total_star}")
+        if rule.merge_only_when_full and not board_full:
+            whys.append("棋盘未满不合成")
+        if not whys:
             allowed[(hero, star)] = indexes
         else:
-            rejected.append(f"{hero}{star}星被挡（{why}）")
+            # **一个候选仍然只占一行**：拆成多行的话，人会以为场上有好几组剑仙
+            # 分别被不同的规则挡着。
+            #
+            # 两条以上时先报个数——`runner` 拼接多个候选用的也是 `；`，同一层级
+            # 的分隔符撞在一起时，读日志的人正是会**在第一条就停下**的那种人，
+            # 而这整条改动要修的就是这件事。一条时逐字不变。
+            细目 = "；".join(whys)
+            if len(whys) > 1:
+                细目 = f"{len(whys)} 条都挡着：{细目}"
+            rejected.append(f"{hero}{star}星被挡（{细目}）")
 
     # **星级读不出而配不成对的，也要说出来。** 不说的话日志自相矛盾：场面上
     # 明明列着两个美人鱼，结论却是「没有可合的一对」，或者更糟——僵局里绕过它
@@ -422,19 +485,79 @@ def decide_merge(
             "星级不明的不参与配对）"
         )
 
+    # 幻天使配对的池子单独算，**因为它消耗的是「各 1 个」而不是「同一个英雄 2 个」**。
+    #
+    # 直接复用上面那份筛选是错的：`最少保留` 那条写的是
+    # `on_board[hero] - 2 < min_keep`，对只有一个的搭档恒成立（1-2 = -1），
+    # 于是**每一个单独的搭档都会被挡掉**，万能牌一次都用不出去——而且日志上
+    # 只会写「没有可合的一对」，看不出是被这条挡的。
+    wildcard_pool: dict[tuple[str, int], list[int]] = {}
+    for (hero, star), indexes in sorted(mergeable.items()):
+        rule = rules.for_hero(hero)
+        if star >= rule.max_star:
+            continue
+        # **幻天使自己豁免「最少保留」。** 出厂默认是 1，而它天生稀有、场上几乎
+        # 永远只有一个（用掉就剩 0），于是这条默认规则把整个功能关掉，日志上还
+        # 只写「凑不出一对」——实机 2026-08-31 16:17 就是这么空转的。
+        #
+        # 使用者也改不了它：公共库只列有模板目录的英雄，而幻天使按设计没有自己的
+        # 模板目录（靠颜色与天使区分），永远不会出现在配置界面里。
+        #
+        # 豁免是安全的：留着一张万能牌没有任何价值，它的价值就是被用掉，而「省着
+        # 用」已经由「凑不出普通对子才动它」那条策略保证了。**搭档那一侧照常受
+        # 全部限制**——那才是使用者真正在配的东西。
+        if hero != WILDCARD_HERO and on_board[hero] - 1 < rule.min_keep:
+            continue
+        if rule.max_total_star and total_star[hero] >= rule.max_total_star:
+            continue
+        if rule.merge_only_when_full and not board_full:
+            continue
+        wildcard_pool[(hero, star)] = indexes
+
     frozen_rejected = tuple(rejected)
 
     # 1. 棋盘僵局：坐满了、格子又没开满 12——不合成就再也召唤不了。
     #    **先在合法候选里挑**，一个都没有时才放开限制：「让路」的本意是别让
     #    棋盘锁死，不是破例越多越好。实机上曾因不分轮次，在场上另有完全合法
     #    的一对时，仍去合了违反星级上限的那一对。
-    if _board_is_stuck(total, unlocked_slots):
+    # **僵局判定允许调用方覆盖，而「坐满」（`board_full`）不允许。**
+    #
+    # 两者的误判代价完全不对称。`merge_only_when_full` 是普通偏好，误判成「满」
+    # 会解除它、合掉一对使用者明确不想合的（不可逆）；僵局是**最后一道兜底**，
+    # 误判成「不满」会让整局卡死——而它破例之前先在合法候选里挑过一轮，
+    # 真到破例那一步时本来就什么都做不了了，代价有界。
+    #
+    # 2026-08-10 把 `merge_only_when_full` 统一到下界，依据是「真锁死了还有僵局
+    # 通道破例」——**而僵局通道用的是同一个数，一起失效了**（实机 2026-09-02：
+    # 占用 10、本帧已解锁 10、下界 11，两条一起不成立，剑仙一对合不出来，一局
+    # 报废）。安全网不能和它保护的规则挂在同一根绳上，所以这里留一个口子；
+    # 什么时候用它由调用方按**时间**判断（遮挡是瞬时的，真僵局是永久的），
+    # 见 `runner.PERSISTENT_STUCK_FRAMES`。
+    if board_stuck is None:
+        board_stuck = _board_is_stuck(total, unlocked_slots)
+    僵局说明 = stuck_note or f"坐满 {total}/{unlocked_slots} 格且未开满 12"
+    if board_stuck:
         picked = _pick_pair(allowed, rules.merge_priority)
         if picked is not None:
             hero, star, first, second = picked
             return MergeDecision(
                 pair=(first, second),
-                reason=f"棋盘僵局（坐满 {total}/{unlocked_slots} 格且未开满 12）：合 {hero}{star}星，该对未违反任何设置",
+                reason=f"棋盘僵局（{僵局说明}）：合 {hero}{star}星，该对未违反任何设置",
+                forced=True,
+                rejected=frozen_rejected,
+            )
+        # 僵局里同样是「普通对子优先」：上面那一轮已经在 `allowed` 里挑过了。
+        # 幻天使排在**破例**之前——它是一次完全合法的合成，而破例要让所有
+        # 逐英雄限制统统让路，代价大得多。
+        搭 = _wildcard_pair(wildcard_pool, rules.merge_priority)
+        if 搭 is not None:
+            搭档, star, first, second = 搭
+            return MergeDecision(
+                pair=(first, second),
+                reason=(
+                    f"棋盘僵局（{僵局说明}）："
+                    f"凑不出普通对子，用 {WILDCARD_HERO}{star}星配 {搭档}{star}星"
+                ),
                 forced=True,
                 rejected=frozen_rejected,
             )
@@ -455,7 +578,7 @@ def decide_merge(
             if picked is None:
                 return MergeDecision(
                     pair=None,
-                    reason=f"棋盘僵局（坐满 {total}/{unlocked_slots} 格）但凑不出任何可合的一对（4 星不可合成）",
+                    reason=f"棋盘僵局（{僵局说明}）但凑不出任何可合的一对（4 星不可合成）",
                     forced=True,
                     rejected=frozen_rejected,
                 )
@@ -463,7 +586,7 @@ def decide_merge(
             return MergeDecision(
                 pair=(first, second),
                 reason=(
-                    f"棋盘僵局（坐满 {total}/{unlocked_slots} 格）："
+                    f"棋盘僵局（{僵局说明}）："
                     f"凑不出一对星级**都**读得出的，盲合两个{hero}以免棋盘锁死"
                     "（真是两个 4 星则原地弹回，代价只有一次白拖）"
                 ),
@@ -474,7 +597,7 @@ def decide_merge(
         return MergeDecision(
             pair=(first, second),
             reason=(
-                f"棋盘僵局（坐满 {total}/{unlocked_slots} 格且未开满 12）："
+                f"棋盘僵局（{僵局说明}）："
                 f"没有合法候选，破例合 {hero}{star}星以免棋盘锁死"
             ),
             forced=True,
@@ -503,6 +626,19 @@ def decide_merge(
     #    仍然退回先合低星——`_pick_pair` 对空顺序天然就是这个行为。
     picked = _pick_pair(allowed, rules.merge_priority)
     if picked is None:
+        # **凑不出普通对子了，这才动幻天使**（使用者拍板 2026-08-31）。
+        # 顺序写在这里就是那条策略本身：`allowed` 先挑，挑不出来才轮到万能牌。
+        搭 = _wildcard_pair(wildcard_pool, rules.merge_priority)
+        if 搭 is not None:
+            搭档, star, first, second = 搭
+            return MergeDecision(
+                pair=(first, second),
+                reason=(
+                    f"凑不出普通对子，用 {WILDCARD_HERO}{star}星配 {搭档}{star}星"
+                    "（万能牌，产出随机）"
+                ),
+                rejected=frozen_rejected,
+            )
         return MergeDecision(
             pair=None,
             # 被挡下的明细由 `rejected` 单独承载，不在这里重复一遍。

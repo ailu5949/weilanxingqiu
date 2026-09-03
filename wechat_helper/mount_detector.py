@@ -53,6 +53,20 @@ from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 #: 不另建清单文件（与英雄、技能卡片同一条）。
 DEFAULT_ICON_ROOT = Path(__file__).resolve().parent.parent / "坐骑技能"
 
+#: 图标要比的尺度。**这个图标会「弹一下」**：四张取材截图的客户区尺寸完全一样
+#: （561x1040），而六边形在三张里是 68x76、在 `03坐骑技能-仙人天降.png` 里是
+#: 77x86——大 13%，那一张正好拍在动画顶点上。
+#:
+#: 后果极难认（实机 2026-08-29 查明）：那张模板于是只认识「弹到最大」的一帧，
+#: 稳态时匹配只有 **0.246**（门槛 0.70）。「仙人天降」从上线起**一次都没被认出来**，
+#: 84 张实机战斗帧里它一次都没出现，而使用者看到的是「配了第 7 波却从不释放」，
+#: 连报三次都被我按「队列被挡住」误诊。**自比 1.000 什么也证明不了**——这张模板
+#: 当初就只做过自比。
+#:
+#: 只补一张稳态模板挡不住下一次拍在动画中段，所以改成多尺度：模板存稳态（68x76），
+#: 往上找到 1.15 倍覆盖顶点。步长 0.05 足够——实测 1.13 倍时按 1.15 比也有 0.94。
+ICON_SCALES = (1.0, 1.05, 1.10, 1.15)
+
 #: 图标搜索区域：登记框四周各留约 8~10 像素的滑动余量。
 #: 登记框（参考尺度像素）为 x 511~585、y 567~647。
 ICON_SEARCH_REGION = Region(503 / 598, 558 / 1116, 91 / 598, 99 / 1116)
@@ -145,14 +159,32 @@ class MountSkillDetector:
 
         scored = []
         for skill, template in self._templates.items():
-            if (
-                template.shape[0] > window.shape[0]
-                or template.shape[1] > window.shape[1]
-            ):
-                continue
-            result = cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED)
-            _, score, _, location = cv2.minMaxLoc(result)
-            scored.append((float(score), skill, location, template.shape))
+            best = None
+            # **在一小段尺度里找**：这个图标会「弹一下」，实测六边形在
+            # 68x76 ↔ 77x86 之间变（大 13%），而模板匹配没有尺度不变性。见
+            # `ICON_SCALES` 的说明——这一条是「仙人天降从上线起从没被认出来」
+            # 的根治办法，只补一张模板挡不住下一次动画顶点。
+            for scale in ICON_SCALES:
+                scaled = (
+                    template
+                    if scale == 1.0
+                    else cv2.resize(
+                        template,
+                        (
+                            max(1, round(template.shape[1] * scale)),
+                            max(1, round(template.shape[0] * scale)),
+                        ),
+                        interpolation=cv2.INTER_LINEAR,
+                    )
+                )
+                if scaled.shape[0] > window.shape[0] or scaled.shape[1] > window.shape[1]:
+                    continue
+                result = cv2.matchTemplate(window, scaled, cv2.TM_CCOEFF_NORMED)
+                _, score, _, location = cv2.minMaxLoc(result)
+                if best is None or score > best[0]:
+                    best = (float(score), skill, location, scaled.shape)
+            if best is not None:
+                scored.append(best)
         if not scored:
             return None
 

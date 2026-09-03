@@ -122,7 +122,7 @@ def _build_executor(
     executor = ActionExecutor(
         controller=controller,
         click_points=click_points if click_points is not None else {"confirm_button": (10, 20)},
-        window_title="永远的蔚蓝星球",
+        window_titles="永远的蔚蓝星球",
         find_window=window.find_window,
         is_window_foreground=window.is_foreground,
         click=clicker,
@@ -331,7 +331,7 @@ class OptionalDoubleRewardTests(unittest.TestCase):
             controller=controller,
             click_points={"双倍奖励按钮": (10, 20)},
             forbidden_actions=resolve_forbidden_actions(claim_double_reward=True),
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             find_window=lambda title: 100,
             is_window_foreground=lambda hwnd: True,
             click=lambda hwnd, x, y: clicks.append((x, y)),
@@ -550,7 +550,7 @@ class MinConfidenceRequiredTests(unittest.TestCase):
             ActionExecutor(
                 controller=controller,
                 click_points={"confirm_button": (10, 20)},
-                window_title="永远的蔚蓝星球",
+                window_titles="永远的蔚蓝星球",
                 find_window=window.find_window,
                 is_window_foreground=window.is_foreground,
                 click=clicker,
@@ -574,7 +574,7 @@ class ActionLogTests(unittest.TestCase):
 
 
 class BuildFactoryTests(unittest.TestCase):
-    def test_build_reads_dry_run_and_window_title_from_runtime_config(self):
+    def test_build_reads_dry_run_and_window_titles_from_runtime_config(self):
         controller = _running_controller()
         # 从真实配置派生，只改本用例关心的字段——手抄一份字段清单已经三次
         # 因新增配置项而让无关用例失败，报的还是「缺少必填字段」。
@@ -584,7 +584,7 @@ class BuildFactoryTests(unittest.TestCase):
 
         runtime_config = dataclasses.replace(
             load_runtime_config(),
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             dry_run=True,
             max_error_screenshots=10,
             min_state_confidence=0.88,
@@ -664,7 +664,7 @@ class ActionLogIsBoundedTests(unittest.TestCase):
         params = dict(
             controller=_running_controller(),
             click_points={"主城合作模式入口": (10, 20)},
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             find_window=lambda title: 1,
             is_window_foreground=lambda hwnd: True,
             click=lambda hwnd, x, y: None,

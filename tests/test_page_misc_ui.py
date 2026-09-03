@@ -11,11 +11,13 @@
 """
 from __future__ import annotations
 
+import json
 import re
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests._live_config import live_user_payload
 
 try:  # pragma: no cover - 装没装 Qt 是环境差异，不是分支
     from PySide6.QtWidgets import QApplication
@@ -33,11 +35,30 @@ def _app():
 
 
 def _temp_user_config() -> Path:
-    """把真实配置复制一份到临时目录再改。**不能直接拿仓库里那份**——界面的
-    一部分改动会立刻落盘，真拿仓库那份跑测试会把使用者的配置改掉。"""
+    """把真实配置复制一份到临时目录再改，并**去掉「杂项任务」那一节**。
+
+    复制是因为界面的一部分改动会立刻落盘，真拿仓库那份跑会把使用者的配置改掉。
+
+    **去掉那一节则是这一整组用例的输入前提**：它们测的全是「这一节还不存在时，
+    页面怎么把它建出来」——不产生半吊子对象、勾了哪几个位置就写哪几个、改了
+    算不算未保存。留着使用者自己那一节的话，页面一打开六个位置就全是勾上的，
+    于是「勾两个 → 应该只有两个」当场就错。
+
+    这正是 CLAUDE.md 那条「**测试不许挂在使用者的配置选择上**」：使用者
+    2026-08-13 在界面上打开图腾洗炼、勾满六个部位之后，这一组一次红了 9 条，
+    而那既不是回归也不是配置错误。用来验证逻辑的**输入**要写在测试里，不能
+    从使用者当前拨成什么去读。
+    """
     tmp = Path(tempfile.mkdtemp())
-    shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", tmp / "用户设置.json")
-    return tmp / "用户设置.json"
+    # **另外两条流水线的开关也要钉回出厂姿势**（`live_user_payload()`）：摘掉
+    # 「杂项任务」之后，使用者若恰好把合作模式与日常任务也关着，就凑成了
+    # 「三条全关」——`config.py` 拒绝这种配置，于是保存那几条用例报的是
+    # 「程序没有任何事情可做」，与被测的东西毫无关系（实机 2026-08-18 12:57）。
+    payload = live_user_payload()
+    payload.pop("杂项任务", None)
+    path = tmp / "用户设置.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
 
 
 class 不扫素材目录Tests(unittest.TestCase):
@@ -106,12 +127,15 @@ class MiscPageTests(unittest.TestCase):
 
     # ---------------------------------------------------------- 打开就该干净
 
-    def test_真实配置里没有这一节_打开页面不产生半吊子对象(self):
+    def test_配置里没有这一节时_打开页面不产生半吊子对象(self):
         """这是本页最容易踩的坑：`doc.data.setdefault(...)` 只要在 `reload_from_document`
-        里被调用一次，就会往真配置里留下一个不完整的「杂项任务」/「图腾洗炼」对象——
+        里被调用一次，就会往配置里留下一个不完整的「杂项任务」/「图腾洗炼」对象——
         那个对象比缺失更糟：解析器一看到对象存在就要求写全，「一个字段都没碰过」反而
-        会在保存时报错。仓库里那份 `用户设置.json` 目前确实没有「杂项任务」这一节，
-        这条测试直接照实机场景走。"""
+        会在保存时报错。
+
+        输入由 `_temp_user_config()` 造出来（那一节被摘掉），**不是读使用者当前
+        配了什么**——原先这条叫「真实配置里没有这一节」，而使用者一旦在界面上把
+        图腾洗炼打开，它就红了。"""
         self.assertNotIn("杂项任务", self._doc.data)
 
     def test_打开后仍然能用真解析器存下去(self):

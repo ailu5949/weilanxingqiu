@@ -88,9 +88,19 @@ def _面板(*names: str) -> EffectPanel:
     return EffectPanel(present=True, count=len(names), names=frozenset(names))
 
 
-def _引擎(设置=None, 时钟=None) -> MiscTaskEngine:
+class _假控制器:
+    """只记下暂停理由。引擎在别处根本不碰 controller，所以这点就够了。"""
+
+    def __init__(self) -> None:
+        self.暂停理由: list[str] = []
+
+    def pause(self, reason: str) -> None:
+        self.暂停理由.append(reason)
+
+
+def _引擎(设置=None, 时钟=None, 控制器=None) -> MiscTaskEngine:
     engine = MiscTaskEngine(
-        controller=None, settings=设置 or _设置(), clock=时钟 or _假时钟()
+        controller=控制器, settings=设置 or _设置(), clock=时钟 or _假时钟()
     )
     engine.reset_round()
     return engine
@@ -123,10 +133,18 @@ class 逃生路径Tests(unittest.TestCase):
     一条真正产生动作的退路——空手 `return None` 会让引擎永久卡在半路。
     """
 
-    def test_leave之后国王视图走返回箭头(self):
+    def test_leave之后国王视图走底栏领地而不是左下返回箭头(self):
+        """**国王视图那一页底部是导航栏，没有左下返回箭头。**
+
+        `左下返回箭头` 的坐标是 (0.122, 0.945)，在国王视图上那儿是底栏第 1 格
+        「商城」——退出去的动作反而会走进商城。强化页与洗炼页确实有真的 ←
+        箭头（截图核对过），只有这一页不一样。
+
+        底栏「领地」一步就回领地页，比逐层退更短、也更确定。
+        """
         engine = _引擎()
         engine.leave()
-        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_BACK_ARROW)
+        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_NAV_TERRITORY)
 
     def test_leave之后强化页走返回箭头(self):
         engine = _引擎()
@@ -158,7 +176,7 @@ class 逃生路径Tests(unittest.TestCase):
         self.assertTrue(engine.finished)
         escape = engine.step("KING_VIEW", 0.95)
         self.assertIsNotNone(escape)
-        self.assertEqual(escape.action, ACTION_BACK_ARROW)
+        self.assertEqual(escape.action, ACTION_NAV_TERRITORY)
 
     def test_强化页进场点不中预算耗尽后仍能逃生(self):
         engine = _引擎()
@@ -401,7 +419,7 @@ class 点击预算Tests(unittest.TestCase):
         self.assertTrue(engine.finished)
         # 收手之后不能停在原地：必须产生逃生动作，不能是 None——否则会永久
         # 卡在这一页，回不到领地页（详见 `逃生路径Tests`）。
-        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_BACK_ARROW)
+        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_NAV_TERRITORY)
 
     def test_永久拒绝只吃预算不做副作用(self):
         # rejected_unregistered_action 是装配层漏登记，重试一万次也过不了；
@@ -413,7 +431,7 @@ class 点击预算Tests(unittest.TestCase):
                 break
             engine.notify_result(intent, ActionOutcome.REJECTED_UNREGISTERED_ACTION)
         self.assertTrue(engine.finished)
-        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_BACK_ARROW)
+        self.assertEqual(engine.step("KING_VIEW", 0.95).action, ACTION_NAV_TERRITORY)
 
     def test_门控拒绝不吃预算(self):
         engine = _引擎()
@@ -421,3 +439,216 @@ class 点击预算Tests(unittest.TestCase):
             intent = engine.step("KING_VIEW", 0.95)
             self.assertIsNotNone(intent)
             engine.notify_result(intent, ActionOutcome.REJECTED_WINDOW_LOST_FOCUS)
+
+
+class 闸门弹框Tests(unittest.TestCase):
+    """「当前洗炼获得特殊效果，是否确认继续洗炼？」——这个框有**两种来路**。
+
+    实机 2026-08-18 15:27 刷了一整屏「洗炼 → 取消 → 洗炼 → 取消」，而两小时前后
+    材料行都是 `507366/526` ——**一分材料都没花，说明根本没有洗炼发生过**。
+
+    根因是那个框不止一种含义：
+
+    - **闸门**：当前「洗炼后」已经带着一条特效了，再点洗炼会把它覆盖掉，所以
+      游戏先问一句。此时点「取消」＝这次洗炼作废，什么都不发生；于是回到页面
+      一比对「不是目标」，又去点洗炼，又弹同一个框——死循环，零材料、零进展。
+    - **结果**：确实洗出了一条新特效，问你要不要接着洗掉它继续。这时才该点取消，
+      回页面比对目标。
+
+    两者长得一模一样，而弹框把「洗炼后」面板整个盖住了，材料行也因为压暗读不出
+    （实测 `ReforgeDetector` 在这一帧上 `material_owned=None`）。**唯一可靠的
+    判据是我们自己点洗炼那一刻「洗炼后」面板有没有内容**：有内容 → 这一下必然
+    只弹闸门；没内容 → 是真的在洗。
+    """
+
+    def _到弹框(self, *, after):
+        """点一次洗炼，把引擎推到弹框那一帧。返回引擎。"""
+        engine = _引擎()
+        intent = engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(after=after))
+        self.assertEqual(intent.action, ACTION_REFORGE)
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return engine
+
+    def test_洗炼后已经有特效时_弹框上点确认(self):
+        """这一下点洗炼只可能弹闸门——点取消等于原地打转。"""
+        from wechat_helper.misc_workflow import ACTION_CONFIRM_HIT
+
+        engine = self._到弹框(after=_面板("射手增伤"))
+
+        self.assertEqual(engine.step("REFORGE_HIT_DIALOG", 0.95).action, ACTION_CONFIRM_HIT)
+
+    def test_洗炼后是空的时候_弹框仍然点取消(self):
+        """这一下是真的在洗，弹出来的是结果，要取消掉才能回页面比对目标。"""
+        engine = self._到弹框(after=EffectPanel())
+
+        self.assertEqual(engine.step("REFORGE_HIT_DIALOG", 0.95).action, ACTION_CANCEL_HIT)
+
+    def test_确认只点一次_接下来的弹框回到取消(self):
+        """点完确认，自动洗炼就开始滚了——**再弹出来的那个是结果，不是闸门**。
+
+        一直当闸门点确认的话，真洗出目标属性的那一次会被当场洗掉。
+        """
+        from wechat_helper.misc_workflow import ACTION_CONFIRM_HIT
+
+        engine = self._到弹框(after=_面板("射手增伤"))
+        intent = engine.step("REFORGE_HIT_DIALOG", 0.95)
+        self.assertEqual(intent.action, ACTION_CONFIRM_HIT)
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual(engine.step("REFORGE_HIT_DIALOG", 0.95).action, ACTION_CANCEL_HIT)
+
+    def test_材料一直没掉就收手_不再无限打转(self):
+        """**保险丝原先被自己拆掉了。**
+
+        代码里本来有「点了洗炼但材料没变化，试 `MAX_NOT_STARTED_RETRIES` 次就
+        放弃」这道闸，可点取消那一支写着「弹框出现过 ⇒ 洗炼确实启动了」，于是
+        每一轮都把计数清零——保险丝永远烧不断。那句假设是错的：闸门弹框不花
+        一分材料。
+
+        现在的判据是**材料有没有真的掉**，而不是「弹框出没出现」。
+        """
+        from wechat_helper.misc_workflow import (
+            MAX_NOT_STARTED_RETRIES,
+            REFORGE_WAIT_SECONDS,
+        )
+
+        时钟 = _假时钟()
+        engine = _引擎(时钟=时钟)
+        for _ in range((MAX_NOT_STARTED_RETRIES + 1) * 2):
+            快照 = _快照(after=_面板("射手增伤"), owned=507366)
+            intent = engine.step("EQUIP_REFORGE", 0.95, reforge=快照)
+            if intent is not None:
+                engine.notify_result(intent, ActionOutcome.EXECUTED)
+                dialog = engine.step("REFORGE_HIT_DIALOG", 0.95)
+                if dialog is not None:
+                    engine.notify_result(dialog, ActionOutcome.EXECUTED)
+            # 心跳等满一轮才判「到底洗没洗」——闸门这条路 2 秒就走完了，
+            # 所以实机上是「等 15 秒 → 材料没动 → 记一次没启动」。
+            时钟.前进(REFORGE_WAIT_SECONDS + 1)
+            engine.step("EQUIP_REFORGE", 0.95, reforge=快照)
+            if engine.finished:
+                break
+
+        self.assertTrue(engine.finished, "材料一直没变化，早就该收手了")
+
+    def test_材料掉了就把计数清零(self):
+        """真的在洗的时候不许把这一轮误判成「没启动」——正常一轮会洗很多次。"""
+        engine = _引擎()
+        owned = 507366
+        for _ in range(6):
+            intent = engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(after=EffectPanel(), owned=owned))
+            self.assertIsNotNone(intent, "材料在掉，不该收手")
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+            owned -= 526
+            dialog = engine.step("REFORGE_HIT_DIALOG", 0.95)
+            engine.notify_result(dialog, ActionOutcome.EXECUTED)
+
+        self.assertFalse(engine.finished)
+
+
+class 弹框按钮落点Tests(unittest.TestCase):
+    """弹框会随「当前：」下面列了几条特效往下长，按钮跟着挪——**坐标要现量**。
+
+    实机 2026-08-18 15:55:21~33 连点 9 下「取消」，弹框纹丝不动：三条特效那一版
+    的按钮比登记坐标低了半颗按钮高，点击落在上沿之外。识别层那一半在
+    `tests/test_reforge_detector.出特效弹框按钮Tests`，这里管接线。
+    """
+
+    def _到弹框(self, *, after):
+        engine = _引擎()
+        intent = engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(after=after))
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return engine
+
+    def test_量出来的取消坐标压过登记坐标(self):
+        from wechat_helper.reforge_detector import HitDialogSnapshot
+
+        engine = self._到弹框(after=EffectPanel())
+        intent = engine.step(
+            "REFORGE_HIT_DIALOG",
+            0.95,
+            hit_dialog=HitDialogSnapshot(cancel_point=(163, 646), confirm_point=(399, 646)),
+        )
+        self.assertEqual(intent.action, ACTION_CANCEL_HIT)
+        self.assertEqual(intent.point, (163, 646))
+
+    def test_量出来的确认坐标压过登记坐标(self):
+        from wechat_helper.misc_workflow import ACTION_CONFIRM_HIT
+        from wechat_helper.reforge_detector import HitDialogSnapshot
+
+        engine = self._到弹框(after=_面板("射手增伤"))
+        intent = engine.step(
+            "REFORGE_HIT_DIALOG",
+            0.95,
+            hit_dialog=HitDialogSnapshot(cancel_point=(163, 646), confirm_point=(399, 646)),
+        )
+        self.assertEqual(intent.action, ACTION_CONFIRM_HIT)
+        self.assertEqual(intent.point, (399, 646))
+
+    def test_量不出来时退回登记坐标而不是不点(self):
+        """**这一页唯一的出路就是这两颗按钮，「量不出来就不动」＝永久卡死。**
+
+        与难度列表那条一字不差：那一页唯一的出路是拖动，所以读不出来也要照
+        上一次的方向再拖一行。何况登记坐标本身是照真弹框量出来的（只是照着
+        「一条特效」那一版），不是盲点；而新加的弹框点击预算给它兜了底。
+        """
+        from wechat_helper.reforge_detector import HitDialogSnapshot
+
+        engine = self._到弹框(after=EffectPanel())
+        intent = engine.step("REFORGE_HIT_DIALOG", 0.95, hit_dialog=HitDialogSnapshot())
+        self.assertEqual(intent.action, ACTION_CANCEL_HIT)
+        self.assertIsNone(intent.point, "退回登记坐标 = 不带 point")
+
+    def test_没接识别器时照旧走登记坐标(self):
+        engine = self._到弹框(after=EffectPanel())
+        intent = engine.step("REFORGE_HIT_DIALOG", 0.95)
+        self.assertEqual(intent.action, ACTION_CANCEL_HIT)
+        self.assertIsNone(intent.point)
+
+
+class 弹框点击预算Tests(unittest.TestCase):
+    """**这两颗按钮原先一份预算都没有。**
+
+    当初豁免的理由写着「洗炼/取消那一对已经有 `judge_wait` +
+    `MAX_NOT_STARTED_RETRIES` 这条专属的『点了没反应』判据」——可那条判据只在
+    **洗炼页**上跑。人卡在弹框页时它一次都轮不到，于是点空之后没有任何东西
+    拦得住，实机连点 9 下直到人按暂停。与「加入按钮连点 11 下」同一类。
+    """
+
+    def _到弹框(self, 控制器):
+        engine = _引擎(控制器=控制器)
+        intent = engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(after=EffectPanel()))
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+        return engine
+
+    def test_同一个弹框连点到上限就暂停(self):
+        from wechat_helper.misc_workflow import MAX_HIT_DIALOG_CLICKS
+
+        控制器 = _假控制器()
+        engine = self._到弹框(控制器)
+        for _ in range(MAX_HIT_DIALOG_CLICKS):
+            intent = engine.step("REFORGE_HIT_DIALOG", 0.95)
+            self.assertIsNotNone(intent)
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertIsNone(engine.step("REFORGE_HIT_DIALOG", 0.95))
+        self.assertEqual(控制器.暂停理由, ["pause_reforge_dialog_stuck"])
+
+    def test_弹框关掉了预算就清零(self):
+        """点一下就关掉是正常节奏，几十轮下来不该累积成「卡住」。"""
+        from wechat_helper.misc_workflow import MAX_HIT_DIALOG_CLICKS
+
+        控制器 = _假控制器()
+        engine = self._到弹框(控制器)
+        for _ in range(MAX_HIT_DIALOG_CLICKS * 3):
+            intent = engine.step("REFORGE_HIT_DIALOG", 0.95)
+            self.assertIsNotNone(intent, "正常一点就关，不该被预算拦下")
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+            # 回到洗炼页 = 弹框确实关掉了。
+            engine.step("EQUIP_REFORGE", 0.95, reforge=_快照(after=EffectPanel()))
+        self.assertEqual(控制器.暂停理由, [])
+
+    def test_暂停理由有中文说明(self):
+        from wechat_helper.pause_reasons import describe_pause_reason
+
+        self.assertIn("弹框", describe_pause_reason("pause_reforge_dialog_stuck"))

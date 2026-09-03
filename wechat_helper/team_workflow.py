@@ -85,6 +85,9 @@ import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
+#: 左下返回箭头是**三处共用的同一颗**（合作模式待机页、组队大厅、矿区页），
+#: 所以只登记一个动作名、一处坐标，权威在 `daily_workflow`。
+from wechat_helper.daily_workflow import ACTION_BACK_ARROW
 from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
@@ -208,12 +211,26 @@ MAX_RESULT_CHEST_ATTEMPTS = 3
 
 #: 左右两个宝箱都确认开完之后，等这么久再判断「返回」（或「双倍奖励」）。
 #:
-#: 使用者实测：开箱有约 5 秒动画，动画没跑完时页面点不动。这道闸与
+#: 使用者实测：开箱有 5~10 秒动画，动画没跑完时页面点不动。这道闸与
 #: `RESULT_RETURN_RETRY_SECONDS`（点了「返回」没反应，隔多久再点一次）
 #: 是两件事：那道闸防的是**连续点返回**，这道闸防的是**还没点过返回、
-#: 但箱子刚确认开完**的第一下——不等这 5 秒，第一次点返回大概率正落在
+#: 但箱子刚确认开完**的第一下——不等够时间，第一次点返回大概率正落在
 #: 动画播放中间，跟原先「不先开箱就点返回」一样点了没反应。
-RESULT_CHEST_SETTLE_SECONDS = 5.0
+#:
+#: **它同时决定战斗留档拍到的是开没开的箱子**：留档存的就是「决定点返回」
+#: 的那一帧（`runner._record_battle_result`），两件事共用这一个时刻。
+#:
+#: **5 秒 → 10 秒（2026-08-13）。** 实机 `战斗记录/2026-08-13/` 那 14 张里，
+#: 4 张彩虹层**全部**拍到没开的箱子，与 `用户游戏截图/彩虹关卡胜利结算，
+#: 需要先开宝箱.png` 长得一模一样。**算下来自己那个箱子当时只等到 7 秒**：
+#: 这个闸从**最后一次**开箱点击（右箱）起算，而右箱被 `RESULT_CHEST_RETRY_SECONDS`
+#: 推后 2 秒，所以左箱只多拿到那 2 秒。使用者给的区间是 5~10 秒，保险取上界。
+#: 有测试钉住「左箱从点下去到留档 ≥ 10 秒」——钉的是那个真实间隔而不是这个
+#: 字面值，这里与那 2 秒节流任何一个被改小都会红。
+#:
+#: 代价是每一局彩虹层多停 5 秒；非彩虹层不受影响（`_chest_settled_at` 一直
+#: 是 `None`，这道闸天然不生效）。
+RESULT_CHEST_SETTLE_SECONDS = 10.0
 
 #: 好友列表连着这么多帧一模一样就当拖到底了。
 #:
@@ -298,6 +315,26 @@ ACTION_JOIN_TEAM = "加入按钮"
 #: 从彩虹1层起，队员进去不是干等，而是要先点「准备」队长才开得了局。不点的表现
 #: 是双方一直干等，而日志上看不出任何异常——正是本项目一直在防的静默失效。
 ACTION_PRESS_READY = "准备按钮"
+
+#: 等待页那颗「退队」按钮。**只有一种情形会点它**：连着几下「准备」都没反应。
+#:
+#: 实机 2026-08-31：队伍其实早就散了，游戏那边却没把人踢出队，于是「准备」
+#: 点下去毫无反应，而这一页原先**一份点击预算都没有**——按钮还写着「准备」
+#: 就每帧点一次，永远点下去。与「加入按钮连点 11 下」是同一类，只是那边后来
+#: 补了预算、这边没有。
+#:
+#: **坐标沿用页面签名里那个已有的「退队二字」锚点。** 它是 `MEMBER_WAITING`
+#: 三个必中锚点之一：按钮真要是随队伍人数移位，这一页压根就认不出来，也就
+#: 走不到这一步——所以这个固定坐标的可信度恰好等于这一页本身。
+ACTION_LEAVE_TEAM = "退队按钮"
+
+#: 「准备」连着点几下没反应就退队。数的是**真的点出去了**的次数（`EXECUTED`），
+#: 不数帧、也不数意图：门控拒绝那一下根本没发出去，下一帧就可能过，算进去这道
+#: 闸会变成摆设（与 `MAX_JOIN_ATTEMPTS` 一字不差）。
+#:
+#: 3 下约 5~8 秒。取「次数」而不是「秒数」，是因为点击被门控挡下时不该算数，
+#: 而按秒算分不出「点了没反应」与「压根没点成」。
+MAX_READY_ATTEMPTS = 3
 
 #: 战斗页右侧那个坐骑技能图标。**坐标由意图自带**（`CLICK_AT`），理由同上：
 #: 图标位置实测有 ±2 像素抖动，按登记坐标点会越点越偏。
@@ -421,6 +458,69 @@ JOIN_RETRY_SECONDS = 20.0
 UPGRADE_STATES: dict[str, bool] = {
     "UPGRADE_SELECTION": True,
     "UPGRADE_BONUS_SELECTION": False,
+}
+
+#: 这台引擎认领的页面。**「认领」= 落到这一页时它会给出下一步**，哪怕这一帧的
+#: 结论是「什么都不做」（等队友、体力不够安静等着）。
+#:
+#: 加它是为了让 `engine_router` 能回答一个此前没人回答的问题：**这一帧的页面
+#: 有没有主人？** 没有主人的已确认页面是个静默永久卡死的黑洞——不产生动作、
+#: 没有任何日志、而且因为状态是**认出来的**，未知页面那条宽限（`pause_unknown_state`）
+#: 也永远不触发。实机 2026-08-12 21:07~22:35 就这么卡了一个多小时，见
+#: `tests/test_orphan_state.py`。
+#:
+#: `DAILY_STATES`/`MISC_STATES` 是引擎自己 `step` 开头就在查的那一份，漏一个当场
+#: 就不工作；队伍引擎的分支是一长串 `if state == "..."`，没有这样一份自查，所以
+#: 这份名单由 `tests/test_orphan_state.py` 扫源码钉住，别手工维护它。
+TEAM_STATES = (
+    frozenset(
+        {
+            # 进副本之前
+            "HOME",
+            "MAIN_CITY",
+            "COOP_IDLE",
+            "TEAM_LOBBY_EMPTY",
+            "TEAM_READY",
+            # 队员路线：去招募频道抢队
+            "CHAT_OTHER_CHANNEL",
+            "RECRUIT_CHANNEL",
+            "RECRUIT_DIFFICULTY_PICKER",
+            "MEMBER_WAITING",
+            # 战斗与结算
+            "BATTLE",
+            "BOSS_CHEST",
+            "VICTORY_RESULT",
+            "FAILURE_RESULT",
+            "DOUBLE_REWARD_CONFIRM",
+            "DOUBLE_REWARD_CLAIMED",
+        }
+    )
+    | INVITE_DIALOG_STATES
+    | frozenset(UPGRADE_STATES)
+)
+
+#: 「这一页怎么退出去」——**只给 `engine_router` 的孤儿自愈用**，正常跑合作模式
+#: 时一次都不会读到它。
+#:
+#: 由来：只开图腾洗炼时，本模块认领的这些页面全都成了「没人管」的孤儿，上一次
+#: 运行停在哪一页、这一次就在哪一页当场 `pause_orphan_state`（实机 2026-08-16
+#: 01:23:40 停在招募频道）。分界线是**有没有一条量过的路走出去**，不是归谁管。
+#:
+#: **表放在本模块而不是 router 里**：坐标是这里量的，退法也只有这里知道。
+#: router 手抄一份的话必然漂移——`DAILY_STATES` 被抄漏过一次，代价是整页静默
+#: 卡死（见 `daily_workflow.DAILY_STATES` 上方那段）。
+#:
+#: **战斗中、等队友、结算页刻意不在表里**：票在开局时就扣掉了，中途走人白赔
+#: 一张，而它们对应的「退出去」本来就该是打完这一局。那几页宁可停下来让人知道。
+ESCAPE_ACTIONS = {
+    "COOP_IDLE": ACTION_BACK_ARROW,
+    "TEAM_LOBBY_EMPTY": ACTION_BACK_ARROW,
+    # 聊天窗是浮层，左下那颗返回箭头压在暗层下面但确实在（见招募频道那张取材图）。
+    "CHAT_OTHER_CHANNEL": ACTION_BACK_ARROW,
+    "RECRUIT_CHANNEL": ACTION_BACK_ARROW,
+    "RECRUIT_DIFFICULTY_PICKER": ACTION_CLOSE_DIFFICULTY_PICKER,
+    "INVITE_DIALOG": ACTION_CLOSE_INVITE_DIALOG,
+    "INVITE_DIALOG_FRIENDS": ACTION_CLOSE_INVITE_DIALOG,
 }
 
 #: 未知页面的默认宽限时长（秒）。
@@ -563,6 +663,8 @@ class TeamWorkflowEngine:
         unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
         difficulty_layers: tuple[str, ...] = (),
         mount_plan: Mapping[str, int] | None = None,
+        join_attempts: int = MAX_JOIN_ATTEMPTS,
+        join_rest_seconds: float = JOIN_RETRY_SECONDS,
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -584,6 +686,10 @@ class TeamWorkflowEngine:
         # 但合成拖动的目标又必须是具体坐标，因此用回调把这件事交出去。
         self._slot_point = slot_point
         self._unknown_grace_seconds = unknown_grace_seconds
+        #: 抢队节奏（`config.JoinPace`，由装配层传入）。**默认就是那两个模块
+        #: 常量**，所以直接构造引擎的老调用方行为一字不变。
+        self._join_attempts_limit = join_attempts
+        self._join_rest_seconds = join_rest_seconds
         #: 队员路线要在招募频道勾上的难度层，来自「角色配置 → 队员 → 难度层数」。
         self._difficulty_layers = tuple(difficulty_layers)
         #: 合作券不够、又没处可降（配置里没开「当队员」）时落这个闩：队长路线
@@ -611,6 +717,8 @@ class TeamWorkflowEngine:
         self._invite_rounds = 0
         #: 好友列表连着拖了几次都没找到指定好友。
         self._friend_scroll_misses = 0
+        #: 这一支队伍里「准备」已经真的点出去几下（见 MAX_READY_ATTEMPTS）。
+        self._ready_attempts = 0
         #: 看见队友（「请离」按钮出现）的时刻，用于「不准备就请离」的计时。
         self._teammate_since: float | None = None
         #: 这一轮的招募方式说过了没有。每轮说一次，不是每帧。
@@ -654,6 +762,15 @@ class TeamWorkflowEngine:
         self._mount_plan = dict(mount_plan or {})
         #: 上一次记过日志的「这一波放了哪个技能」，避免同一帧反复刷屏。
         self._last_mount_logged: tuple[str, int] | None = None
+        #: 「这一局的坐骑技能为什么没放」那句话，按**图标**去重（见
+        #: `_log_mount_hold`）。图标一换说明队列往前走了一格，那时要重说一次。
+        self._mount_hold_logged: str | None = None
+        #: 「右侧认不出图标」那句话每局只说一次。
+        self._mount_blind_logged = False
+        #: 这一局**已经放出去**的坐骑技能。只用于「疏通队列」那条例外——为一个
+        #: 已经放过的技能让路是没有意义的（详见 `mount_policy._blocks_someone_due`）。
+        #: 记的是发生过的事实，不是推算出来的队列位置。
+        self._mount_released: set[str] = set()
 
     @property
     def team_mode(self) -> TeamMode:
@@ -741,7 +858,13 @@ class TeamWorkflowEngine:
         self._friend_scroll_misses = 0
         self._teammate_since = None
         self._recruit_modes_logged = False
+        # 「这一局坐骑技能为什么没放」跨局要重说：人看的是**这一局**的日志。
+        self._mount_hold_logged = None
+        # 每局一轮，四个技能重新来过。
+        self._mount_released = set()
+        self._mount_blind_logged = False
         self._reset_join_budget()
+        self._ready_attempts = 0
         self.session.reset()
         self._waiting_since = None
         self._invite_timed_out = False
@@ -1034,9 +1157,25 @@ class TeamWorkflowEngine:
         只是干等（与非彩虹层的正常行为一样），点错则是准备→取消→准备的死循环，
         而且日志上看不出任何异常。
         """
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        if snapshot is not None and snapshot.button is ReadyButton.CANCEL_READY:
+            # **清零只认正面证据**：按钮变成「取消准备」说明先前那一下真的生效
+            # 了。不拿「离开这一页」当清零——页面来回切是常态，那样会把预算清成
+            # 摆设（招募频道那个「加入」预算踩过这个坑）。
+            self._ready_attempts = 0
         if not should_press_ready(snapshot):
             self._log_wait_once("已加入队伍，等队长点挑战——这一页不点任何东西")
             return None
+        if self._ready_attempts >= MAX_READY_ATTEMPTS:
+            # 点了这么多下按钮还写着「准备」，说明这一下压根没生效——多半是队伍
+            # 已经散了而游戏没把人踢出队。**走结果通道**：它解释的是这一局为什么
+            # 重来，与「体力只剩 N 点」同一条分界线。
+            logger.info(
+                "连着点了 %d 下「准备」都没反应，多半是队伍已经散了——退队重抢",
+                self._ready_attempts,
+            )
+            return self._make_intent(ACTION_LEAVE_TEAM, state, confidence)
         self._log_wait_once("彩虹层：点「准备」，之后等队长开局")
         return replace(
             self._make_intent(ACTION_PRESS_READY, state, confidence),
@@ -1374,6 +1513,15 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_SCROLL_FRIEND_LIST:
             # 拖了一次还没找到人。连着 `MAX_FRIEND_SCROLL_REPEATS` 次就当到底了。
             self._friend_scroll_misses += 1
+        elif intent.action == ACTION_PRESS_READY:
+            # **跟随执行结果**，理由与 `ACTION_JOIN_TEAM` 一字不差：门控拒绝那
+            # 一下根本没发出去，与「点了没反应」是两回事，不该吃预算。
+            self._ready_attempts += 1
+        elif intent.action == ACTION_LEAVE_TEAM:
+            # 退队之后页面退回合作模式待机页，既有队员路线自己会再去抢一支。
+            # **预算要清掉**，否则下一支队伍一进去就直接退队。
+            self._ready_attempts = 0
+            self.reset_session()
         elif intent.action == ACTION_START_BATTLE:
             self.session.challenge_started = True
         elif intent.action == ACTION_CLAIM_DOUBLE_REWARD:
@@ -1398,18 +1546,29 @@ class TeamWorkflowEngine:
                 self.session.difficulty_ticked.add(layer)
                 # 勾到东西说明方向没错，先前那些拖动不算"白拖"。
                 self.session.difficulty_scrolls = 0
+        elif intent.action == ACTION_RELEASE_MOUNT:
+            # **跟随执行结果**：门控拒绝那一下根本没发出去，技能还在屏幕上，
+            # 记成「放过了」会让疏通规则以为队列已经往前走了（与点击预算同一条）。
+            if intent.reason:
+                名 = intent.reason.split("「")[-1].rstrip("」")
+                if 名:
+                    self._mount_released.add(名)
         elif intent.action == ACTION_JOIN_TEAM:
             # **跟随执行结果，不跟随意图产生**：门控拒绝那一下根本没发出去，
             # 与「点了没反应」是两回事，不该吃预算（`rejected_unregistered_action`
             # 那一课的反面——那种是永久拒绝，才必须吃）。
             self._join_attempts += 1
-            if self._join_attempts >= MAX_JOIN_ATTEMPTS and self._join_rest_until is None:
-                self._join_rest_until = self._clock() + JOIN_RETRY_SECONDS
+            if (
+                self._join_attempts >= self._join_attempts_limit
+                and self._join_rest_until is None
+            ):
+                self._join_rest_until = self._clock() + self._join_rest_seconds
+                # **印实例值而不是常量**：两者不一致时，对着日志根本复现不出行为。
                 logger.info(
                     "这一轮点了 %s 下「加入」还没进队，先放下，%.0f 秒后再抢——"
                     "多半是队伍已满，或者点在了刚滚走的那一条上",
                     self._join_attempts,
-                    JOIN_RETRY_SECONDS,
+                    self._join_rest_seconds,
                 )
         elif intent.action == ACTION_SCROLL_DIFFICULTY_LIST:
             self.session.difficulty_scrolls += 1
@@ -1787,8 +1946,11 @@ class TeamWorkflowEngine:
         其余部分一致：放不放技能都不影响这一局能不能打完。
         """
         if not should_release(
-            MountSnapshot(skill=battle.mount_skill, wave=battle.wave), self._mount_plan
+            MountSnapshot(skill=battle.mount_skill, wave=battle.wave),
+            self._mount_plan,
+            released=frozenset(self._mount_released),
         ):
+            self._log_mount_hold(battle)
             return None
         if battle.mount_point is None:
             logger.warning(
@@ -1800,12 +1962,25 @@ class TeamWorkflowEngine:
         marker = (battle.mount_skill, battle.wave)
         if marker != self._last_mount_logged:
             self._last_mount_logged = marker
-            logger.info(
-                "第 %s 波，放坐骑技能「%s」（配置第 %s 波起）",
-                battle.wave,
-                battle.mount_skill,
-                self._mount_plan[battle.mount_skill],
-            )
+            配的 = self._mount_plan[battle.mount_skill]
+            if battle.wave < 配的:
+                # **提前放，必须说出来**：这一下与使用者配的波次不符，静默做掉的话
+                # 人对着日志会以为程序读错了配置。理由也一并写清楚——它挡着一个
+                # 已经到点的技能，而游戏一次只给一个图标（见 `mount_policy`）。
+                logger.info(
+                    "第 %s 波，**提前**放掉坐骑技能「%s」（它配的是第 %s 波）"
+                    "——它挡着已经到点的技能，游戏一次只露一个图标，不放掉它后面的永远轮不到",
+                    battle.wave,
+                    battle.mount_skill,
+                    配的,
+                )
+            else:
+                logger.info(
+                    "第 %s 波，放坐骑技能「%s」（配置第 %s 波起）",
+                    battle.wave,
+                    battle.mount_skill,
+                    配的,
+                )
         return ActionIntent(
             action=ACTION_RELEASE_MOUNT,
             kind=ActionKind.CLICK_AT,
@@ -1814,6 +1989,89 @@ class TeamWorkflowEngine:
             confidence=confidence,
             point=battle.mount_point,
             reason=f"第{battle.wave}波放「{battle.mount_skill}」",
+        )
+
+    def _log_mount_hold(self, battle: BattleSnapshot) -> None:
+        """说清这一局的坐骑技能**为什么没放**。走结果通道，不是明细。
+
+        实机 2026-08-26：使用者给「仙人天降」配了第 7 波、每局都没放，查下来行为
+        完全正确——游戏规则是「用掉前一个，后一个的图标才出现」，而排在它前面的
+        「幽冥践踏」配的是第 10 波，于是仙人天降这一局物理上不可能露面。**日志里
+        当时一个字都没有**：放出去那一路有一句，没放的这一路一声不响。
+
+        分界线与 `_log_wait_once` 的 `important` 一样：不是「频繁不频繁」，而是
+        「它解释的是不是整个程序为什么不动」——这一句解释的正是**一整局**都没有
+        动静。所以哪怕明细关着也要说。
+
+        **按图标去重**：图标会停几百帧，每帧一句就是刷屏；一换说明队列往前走了
+        一格，那一刻才是新信息。一局最多四个技能，最多四句。
+
+        技能或波次任一读不出就**什么都不说**——没有判断依据时硬说一句
+        「当前第 None 波」只会把排查引偏（与「读出一个确定的错数比读不出更危险」
+        同一条）。
+        """
+        if battle.mount_skill is None:
+            self._log_mount_blind(battle.wave)
+            return
+        if battle.mount_skill == self._mount_hold_logged:
+            return
+        self._mount_hold_logged = battle.mount_skill
+
+        if battle.wave is None:
+            # **必须说「波次读不出」，而不是什么都不说。** 这一条是实机 2026-08-28
+            # 那次「打完第 7 波、日志里坐骑相关一行都没有」的直接修复：当时两条
+            # 诊断日志都卡在同一句 `if wave is None: return` 上，于是三个版本的
+            # 排查全落空。不编造波次是对的，闭嘴不是。
+            logger.info(
+                "坐骑技能：现在露出的是「%s」，但**顶部的波次读不出**，"
+                "没有判据就不放（波次区域被挡住或字模对不上时会这样）",
+                battle.mount_skill,
+            )
+            return
+
+        planned = self._mount_plan.get(battle.mount_skill)
+        if planned is None:
+            # **最糟的一种**：没配的技能永远不会被放掉，而后面的技能要等它放掉
+            # 才会出现——于是整条队列就此堵死，一局一个技能都放不了。
+            logger.info(
+                "坐骑技能：现在露出的是「%s」，**没配波次**，这一局它不会放；"
+                "排在它后面的技能要等它放掉才会出现",
+                battle.mount_skill,
+            )
+            return
+        logger.info(
+            "坐骑技能：现在露出的是「%s」（配第 %s 波），当前第 %s 波，先等着；"
+            "排在它后面的技能要等它放掉才会出现",
+            battle.mount_skill,
+            planned,
+            battle.wave,
+        )
+
+    def _log_mount_blind(self, wave: int | None) -> None:
+        """波次读得出、右侧却认不出任何图标，而这一局还有技能没放——说一句。
+
+        **「认不出图标」与「四个都放完了」原先长得一模一样：都是一声不响。**
+        实机 2026-08-28 使用者第三次报「仙人天降没放」，而他是按游戏顺序把波次
+        递增配的、本该正常工作；最可疑的正是那个图标压根没被认出来（84 张实机帧里
+        另外三个技能都出现过，唯独它一次都没有，而它的图标模板从未在非取材帧上
+        验证过）。那时程序什么都不说，使用者只能反复来问——正是本项目一再强调的
+        静默失效。
+
+        **只在「这一局还有没放的技能」时说**：四个都放完之后右侧本来就没有图标，
+        那时每局喊一句是纯噪声。每局一次。
+        """
+        if self._mount_blind_logged:
+            return
+        没放 = [name for name in self._mount_plan if name not in self._mount_released]
+        if not 没放:
+            return
+        self._mount_blind_logged = True
+        logger.info(
+            "坐骑技能：右侧那个图标**认不出**（也可能是这一局已经没有可放的了）%s，"
+            "而这一局还没放：%s。认不出的话多半是图标模板对不上——"
+            "把当时的战斗截图发回来就能补",
+            "，而且**顶部波次也读不出**" if wave is None else f"，当前第 {wave} 波",
+            "、".join(没放),
         )
 
     def _make_merge_intent(
@@ -1874,6 +2132,11 @@ class TeamWorkflowEngine:
             can_refresh=can_refresh,
         )
         if decision.action == "refresh":
+            # **走结果通道，不走明细。** 刷新每局只有一次、而且用掉就没了，
+            # 「为什么刷的」是事后唯一能回答「这次机会花得值不值」的东西；
+            # 尤其是配了一个没有卡片模板的必抢技能时，这里会每局说一次，
+            # 而那正是「它永远认不出来、于是每局白烧一次」的现场证据。
+            logger.info("强化面板刷新一次：%s", decision.reason)
             return self._make_intent(ACTION_REFRESH_UPGRADE, state, confidence)
 
         index = decision.card_index or 0

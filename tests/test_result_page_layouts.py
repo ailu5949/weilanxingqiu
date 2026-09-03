@@ -54,6 +54,11 @@ _FAILURE = _SHOTS / "战斗失败.png"
 #: 彩虹层的胜利结算：头像下面多一个宝箱，**不先开箱直接点返回没有用**；
 #: 而且这一页**没有右上角那个「加好友」图标**。
 _RAINBOW = _SHOTS / "彩虹关卡胜利结算，需要先开宝箱.png"
+#: 按钮里那张双倍券的图标会换（取材那张是深蓝色，这两张是紫色的「双倍」券）。
+#: 两张都是实机留档：08-16 那张是使用者报的那一局，08-11 那张是翻留档时找到的
+#: **同一个 bug 的更早一次**（整颗按钮当模板时只有 0.7991，比 08-16 那张还低）。
+_PURPLE_TICKET = _SHOTS / "胜利结算_双倍奖励_紫色券.png"
+_PURPLE_TICKET_2 = _SHOTS / "胜利结算_双倍奖励_紫色券2.png"
 
 
 def _frame(path: Path) -> Image.Image:
@@ -224,7 +229,12 @@ class 结算页识别器Tests(unittest.TestCase):
         double, back = self._relative(_LAYOUT_A)
 
         self.assertIsNotNone(double)
-        self.assertAlmostEqual(double[0], 0.291, delta=0.02)
+        # **落点是那四个字的中心，不是按钮的正中心**（按钮 x 0.138~0.447，
+        # 正中心 0.291）——模板改成只取字之后必然如此，而字本来就在按钮里。
+        # 这里断言的是「落在按钮上」而不是某个具体坐标：具体坐标会随裁框微调
+        # 而变，而真正要保证的一直是这一条。
+        self.assertTrue(0.138 < double[0] < 0.447, f"落点 {double[0]:.3f} 跑到按钮外面了")
+        self.assertTrue(0.915 < double[1] < 0.966, f"落点 {double[1]:.3f} 跑到按钮外面了")
         self.assertAlmostEqual(back[0], 0.729, delta=0.02)
 
     def test_次数用完时报告它不在(self):
@@ -239,6 +249,26 @@ class 结算页识别器Tests(unittest.TestCase):
 
         self.assertIsNotNone(double)
         self.assertAlmostEqual(back[0], 0.726, delta=0.02)
+
+    def test_换了一张双倍券图标照样找得到(self):
+        """实机 2026-08-16 14:27：彩虹1层打赢了，双倍奖励按钮**明明在画面上**，
+        程序却直接点了「返回」。
+
+        按钮里那张券的图标会变（取材那张是深蓝色，这两张是紫色的「双倍」券），
+        而模板取的是**整颗按钮、连图标一起**：分数从 1.000 掉到 **0.7997**，
+        而门槛正好是 0.80——差 **0.0003**。翻遍 282 张实机结算留档，有按钮的
+        219 张里最低 0.7991，**已经低于自己的门槛**，也就是说这不是第一次漏，
+        只是以前没人对着日志查。
+
+        与「返回」认两个字不认整颗按钮是同一条：**认那四个不会变的字**。
+        改完之后有按钮的 219 张最低 0.8447、没按钮的 63 张最高 0.3680。
+        """
+        for path in (_PURPLE_TICKET, _PURPLE_TICKET_2):
+            with self.subTest(截图=path.name):
+                double, _back = self._relative(path)
+                self.assertIsNotNone(double, "看得见却认不出＝这一局的双倍白丢")
+                self.assertAlmostEqual(double[0], 0.291, delta=0.06)
+                self.assertAlmostEqual(double[1], 0.941, delta=0.02)
 
 
 class 宝箱排在最前Tests(unittest.TestCase):

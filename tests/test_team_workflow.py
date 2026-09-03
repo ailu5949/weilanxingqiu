@@ -1213,6 +1213,44 @@ class 彩虹层结算要先开宝箱Tests(unittest.TestCase):
 
         self.assertEqual(after.action, ACTION_RETURN_TO_LOBBY)
 
+    def test_自己那个箱子至少有十秒开箱时间(self):
+        """**留档那一张就是决定点「返回」的那一帧**，所以这个等待时长同时决定了
+        战斗记录里箱子开没开。
+
+        实机 2026-08-13 的 14 张 `战斗记录/2026-08-13/` 留档里，4 张彩虹层**全部**
+        拍到的是**没开的箱子**（与 `用户游戏截图/彩虹关卡胜利结算，需要先开宝箱.png`
+        长得一模一样）。当时左箱只等到约 7 秒：settle 5 秒是从**最后一次**开箱点击
+        （右箱）起算的，右箱又被 2 秒节流推后，所以左箱只多拿到那 2 秒。
+
+        使用者实测开箱动画要 5~10 秒，保险取 10 秒。这条测试钉的是**左箱（自己那
+        一侧）从点下去到留档之间的真实间隔**，不是那个常量的字面值——常量与节流
+        任何一个被改小，这里都会红。
+        """
+        engine, _controller, clock = _build_engine()
+        left = engine.step("VICTORY_RESULT", confidence=0.95,
+                           result=self._snapshot(chest=True))
+        engine.notify_result(left, ActionOutcome.EXECUTED)
+        点左箱的时刻 = clock.value
+
+        # 之后每 0.5 秒走一帧，直到真的产生「返回」——那一帧才是留档用的画面。
+        for _ in range(200):
+            clock.advance(0.5)
+            intent = engine.step("VICTORY_RESULT", confidence=0.95,
+                                 result=self._snapshot(chest=True))
+            if intent is None:
+                continue
+            engine.notify_result(intent, ActionOutcome.EXECUTED)
+            if intent.action == ACTION_RETURN_TO_LOBBY:
+                break
+        else:  # pragma: no cover - 只在死循环时触发
+            self.fail("一直没产生「返回」")
+
+        self.assertGreaterEqual(
+            clock.value - 点左箱的时刻,
+            10.0,
+            msg="留档那一帧离开箱不足 10 秒，箱子多半还没开完",
+        )
+
     def test_同一局连着很多帧看得见箱子也只各点一次(self):
         """回归测试：原 bug 是只要这一帧还看得见箱子就再点一次，永远不停。
 

@@ -301,6 +301,50 @@ def _parse_misc_tasks(value: object) -> MiscTaskSettings:
     return MiscTaskSettings(enabled=True, reforge=_parse_totem_reforge(value.get("图腾洗炼")))
 
 
+#: 抢队节奏能配的范围。**上下限都不是拍脑袋的**：
+#:
+#: - 次数上限 20——配了个大数等于没有闸，而这道闸挡的正是「点了没反应还一直点」
+#:   （实机连点 11 下之后游戏窗口没了）；
+#: - 休息下限 3 秒——0 秒是点满立刻清零重来，与「永远点下去」没有区别。
+#:   **能配的最积极姿势也仍然得是一道闸**。
+JOIN_ATTEMPTS_RANGE = (1, 20)
+JOIN_REST_RANGE = (3.0, 300.0)
+
+#: 抢队时「加入」那一颗的点击速度：**基本页那个「点击后等待」的倍率**，不是另一
+#: 张绝对值表。再写一张表就有了第二份权威，改了基本页却发现抢队不跟着变，而谁说
+#: 了算在配置里看不出来。倍率还让「中」= 1.0 = **与这个功能上线前逐字相同**。
+#:
+#: **快档的实际收益比看上去小**：真正卡住上限的是 `action_cooldown_seconds`
+#: （0.5 秒，按动作名算），同一颗按钮两次之间再快也得隔半秒，早到的那一下会被门控
+#: 以 `rejected_cooldown` 挡掉（好在门控拒绝不吃点击预算）。800~1600 → 400~800 是
+#: 从约 0.95 秒缩到约 0.65 秒，不是快一倍。
+JOIN_SPEED_SCALES = {"快": 0.5, "中": 1.0, "慢": 2.0}
+JOIN_SPEED_DEFAULT = "中"
+
+
+@dataclass(frozen=True)
+class JoinPace:
+    """队员在招募频道里抢队的节奏：连点几下没进队就歇、歇多少秒再抢。
+
+    **点击的快慢不在这里**——那由「点击后等待毫秒」加截图间隔加动作冷却叠出来
+    （约 1.0~1.8 秒一下）。这里管的只是「连点几下算够了」与「歇多久」。
+    """
+
+    #: 连点几下「加入」还没进队就收手。
+    attempts: int
+    #: 收手之后歇多少秒。**不暂停**——招募列表自己在刷新，等一等就有新队伍，
+    #: 而暂停会让整条挂机路线断掉（这一页的既定取舍是「读不出来也不暂停」）。
+    rest_seconds: float
+    #: 「加入」那一颗的点击速度：`快`／`中`／`慢`。**可缺省 = `中`**，所以只写了
+    #: 前两项的配置行为一字不变。
+    click_speed: str = JOIN_SPEED_DEFAULT
+
+    @property
+    def delay_scale(self) -> float:
+        """点击后等待的倍率。表在 `JOIN_SPEED_SCALES`。"""
+        return JOIN_SPEED_SCALES[self.click_speed]
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
     """运行时配置：窗口信息、热键、截图、置信度、组队路线与各项行为开关。
@@ -311,7 +355,18 @@ class RuntimeConfig:
     调错会直接让识别失效，不应暴露给使用者。
     """
 
-    window_title: str
+    #: 按哪些标题去找游戏窗口，**顺序即优先级**。
+    #:
+    #: 两条跑法：Windows 微信小程序（标题就是「永远的蔚蓝星球」）与安卓模拟器
+    #: （雷电的顶层窗口标题是「雷电模拟器」，游戏名只是它画在标签页上的字，
+    #: `GetWindowTextW` 读不到）。两个都开着时按这里的先后定，不按窗口 z 序
+    #: ——否则「今天抓到哪一个」全看运气，而抓错的那个宽高比完全不同。
+    window_titles: tuple[str, ...]
+    #: 各窗口客户区要裁掉的一圈 `(左, 上, 右, 下)`，按标题子串匹配；缺省不裁。
+    #:
+    #: 模拟器的客户区里混着它自己的壳（顶部标签栏、可能还有工具条），而全套区域
+    #: 都是相对坐标——不裁掉就整体偏移。小程序那条路必须保持全 0。
+    client_insets: dict[str, tuple[int, int, int, int]]
     client_size: tuple[int, int]
     start_hotkey: str
     stop_hotkey: str
@@ -404,6 +459,9 @@ class RuntimeConfig:
     #: 一份的话两份不一致时没有任何提示）。队员那边一层都不勾时等于不限难度，
     #: 那时会被拉进任意层——这一点在运行日志、`--check` 与配置界面三处都要说出来。
     accept_battle_invite: bool
+    #: 队员在招募频道抢队的节奏（`JoinPace`）。**整节可缺省**，缺了就是
+    #: `team_workflow` 那两个常量——旧配置直接复制进新版本就该能跑。
+    join_pace: "JoinPace"
     #: 逐角色的设置：`{"队长": RoleSettings, "队员": RoleSettings}`。
     #:
     #: 两个开关都打开时按**票券驱动**切换：有挑战票就当队长发起，票用完了转当
@@ -457,12 +515,28 @@ class RuntimeConfig:
         """
         return _active_role(self.team_mode)
 
-    def next_post_action_delay_seconds(self) -> float:
+    def next_post_action_delay_seconds(self, action: str | None = None) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
 
         两端相等时恒定返回该值，因此想固定节奏只需把 min/max 设成一样。
+
+        **只有招募频道那颗「加入」按倍率缩放**（`join_pace.click_speed`）：抢队想
+        快一点是队员路线自己的事，别处的点击（战斗、收矿、洗炼）节奏不该跟着变。
+        判断放在这里**一份**——两条主循环各自 sleep 一次，规则写在两边必然漂移。
+
+        `action` 缺省时不缩放，老调用方行为一字不变。
         """
-        return random.randint(self.post_action_delay_min_ms, self.post_action_delay_max_ms) / 1000.0
+        base = random.randint(
+            self.post_action_delay_min_ms, self.post_action_delay_max_ms
+        ) / 1000.0
+        if action is None:
+            return base
+
+        from wechat_helper.team_workflow import ACTION_JOIN_TEAM
+
+        if action != ACTION_JOIN_TEAM:
+            return base
+        return base * self.join_pace.delay_scale
 
 
 @dataclass(frozen=True)
@@ -482,6 +556,61 @@ class CaptureConfig:
 # 合法热键格式：字母 F 加数字（例如 F1～F24），仅校验格式本身，
 # 是否与系统保留键（如 F12）冲突由运行时逻辑另行处理。
 _HOTKEY_PATTERN = re.compile(r"^F([1-9]|1[0-9]|2[0-4])$")
+
+def _parse_window_titles(value: object) -> tuple[str, ...]:
+    """`window_title` 允许写一个字符串，也允许写一个数组。
+
+    **字符串那种写法必须一直认**：使用者手上已有的 `runtime.json` 全是那种，
+    改成只认数组等于升级即起不来——与「新加的配置节一律可缺省」是同一条纪律，
+    那条纪律就是升级路径本身。
+
+    空串会命中第一个可见窗口（`"" in 任何字符串` 恒为真），所以显式拒掉：
+    那种错法的表现是「抓到了一个完全不相干的窗口」，比找不到窗口难查得多。
+    """
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, list) or not values:
+        raise ConfigError(
+            "运行时配置中的 window_title 必须是非空字符串，或非空的字符串数组"
+            "（多条跑法时按先后定优先级）"
+        )
+    titles: list[str] = []
+    for item in values:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(
+                f"运行时配置中的 window_title 里有空项或非字符串：{item!r}"
+            )
+        titles.append(item.strip())
+    return tuple(titles)
+
+
+def _parse_client_insets(value: object) -> dict[str, tuple[int, int, int, int]]:
+    """`client_inset`：按窗口标题配「客户区要裁掉的一圈」，**整节可缺**。
+
+    缺省等于一个像素都不裁，也就是微信小程序那条路的现状。
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(
+            "运行时配置中的 client_inset 必须是「窗口标题 → [左, 上, 右, 下]」的对象"
+        )
+    insets: dict[str, tuple[int, int, int, int]] = {}
+    for title, edges in value.items():
+        if not isinstance(title, str) or not title.strip():
+            raise ConfigError(f"运行时配置中的 client_inset 有空的窗口标题：{title!r}")
+        if (
+            not isinstance(edges, list)
+            or len(edges) != 4
+            or not all(isinstance(e, int) and not isinstance(e, bool) and e >= 0 for e in edges)
+        ):
+            # 负数等于往外扩，会把窗口外面的桌面抓进来当游戏画面。
+            raise ConfigError(
+                f"运行时配置中 client_inset[{title}] 必须是四个非负整数 "
+                f"[左, 上, 右, 下]，当前值：{edges!r}"
+            )
+        insets[title.strip()] = (int(edges[0]), int(edges[1]), int(edges[2]), int(edges[3]))
+    return insets
+
 
 _RUNTIME_CONFIG_REQUIRED_KEYS = (
     "window_title",
@@ -1064,6 +1193,61 @@ def role_preset_path(role: str, name: object, *, preset_root: Path) -> Path:
     return Path(preset_root) / role / f"{trimmed}.json"
 
 
+def _parse_join_pace(coop: dict) -> "JoinPace":
+    """「合作模式 → 队员 → 抢队节奏」。整节可缺省，缺了沿用出厂那两个数。
+
+    默认值直接取 `team_workflow` 的常量而不是在这里再写一遍：两份数迟早不一致，
+    而不一致的表现是「缺省时的行为」与「文档里写的」对不上，没有任何提示。
+    """
+    from wechat_helper.team_workflow import JOIN_RETRY_SECONDS, MAX_JOIN_ATTEMPTS
+
+    member = coop.get("队员")
+    section = member.get("抢队节奏") if isinstance(member, dict) else None
+    if section is None:
+        return JoinPace(attempts=MAX_JOIN_ATTEMPTS, rest_seconds=JOIN_RETRY_SECONDS)
+
+    if not isinstance(section, dict):
+        raise ConfigError("用户设置的「合作模式 → 队员 → 抢队节奏」必须是对象")
+
+    # **写了这一节就要写全**：只写一半、剩下的悄悄取默认，会让「这一项到底配成
+    # 什么样」需要同时记住默认值才拼得出来（与「英雄合成规则」那条同一个理由）。
+    expected = {"连点几下没进队就歇", "歇多少秒再抢"}
+    # 「点击速度」是**后加的、可缺省的**第三项：今天写好的配置只有前两项，
+    # 升级后必须照样起得来（与「新加的节一律可缺省」同一条）。
+    if set(section) - {"点击速度"} != expected:
+        raise ConfigError(
+            "用户设置的「合作模式 → 队员 → 抢队节奏」必须同时含"
+            "「连点几下没进队就歇」与「歇多少秒再抢」两项"
+        )
+
+    attempts = section["连点几下没进队就歇"]
+    低, 高 = JOIN_ATTEMPTS_RANGE
+    if isinstance(attempts, bool) or not isinstance(attempts, int) or not 低 <= attempts <= 高:
+        raise ConfigError(
+            f"用户设置的「合作模式 → 队员 → 抢队节奏 → 连点几下没进队就歇」"
+            f"必须是 {低}~{高} 之间的整数"
+        )
+
+    rest = section["歇多少秒再抢"]
+    低秒, 高秒 = JOIN_REST_RANGE
+    if not _is_number(rest) or not 低秒 <= float(rest) <= 高秒:
+        raise ConfigError(
+            f"用户设置的「合作模式 → 队员 → 抢队节奏 → 歇多少秒再抢」"
+            f"必须是 {低秒:.0f}~{高秒:.0f} 之间的数。"
+            f"再短就等于没有这道闸——点满立刻重来与一直点下去没有区别"
+        )
+
+    speed = section.get("点击速度", JOIN_SPEED_DEFAULT)
+    if speed not in JOIN_SPEED_SCALES:
+        # **静默当成中档是不行的**：人配了「极快」却毫无变化，且没有任何提示。
+        raise ConfigError(
+            "用户设置的「合作模式 → 队员 → 抢队节奏 → 点击速度」只能是"
+            f"{'、'.join(JOIN_SPEED_SCALES)} 之一"
+        )
+
+    return JoinPace(attempts=attempts, rest_seconds=float(rest), click_speed=speed)
+
+
 def _parse_roles(value: object, path: Path, preset_root: Path) -> dict[str, RoleSettings]:
     """解析「合作模式」下的两个角色小节。
 
@@ -1209,6 +1393,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "play_as_captain": coop["当队长"],
         "play_as_member": coop["当队员"],
         "accept_battle_invite": coop["接受战斗邀请"],
+        "join_pace": _parse_join_pace(coop),
         "roles": _parse_roles(coop, path, preset_root),
         "daily_tasks": daily_tasks,
         "misc_tasks": misc_tasks,
@@ -1245,9 +1430,8 @@ def load_runtime_config(
 
     user = _parse_user_config(Path(user_path), Path(preset_root))
 
-    window_title = data["window_title"]
-    if not isinstance(window_title, str) or not window_title.strip():
-        raise ConfigError("运行时配置中的 window_title 必须是非空字符串")
+    window_titles = _parse_window_titles(data["window_title"])
+    client_insets = _parse_client_insets(data.get("client_inset"))
 
     client_size = data["client_size"]
     if (
@@ -1318,7 +1502,8 @@ def load_runtime_config(
     )
 
     return RuntimeConfig(
-        window_title=window_title,
+        window_titles=window_titles,
+        client_insets=client_insets,
         client_size=(int(client_size[0]), int(client_size[1])),
         start_hotkey=start_hotkey,
         stop_hotkey=stop_hotkey,
@@ -1346,6 +1531,7 @@ def load_runtime_config(
         play_as_captain=user["play_as_captain"],
         play_as_member=user["play_as_member"],
         accept_battle_invite=user["accept_battle_invite"],
+        join_pace=user["join_pace"],
         roles=user["roles"],
         daily_battle_limit=user["daily_battle_limit"],
         record_battle_results=user["record_battle_results"],

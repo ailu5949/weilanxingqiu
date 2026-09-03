@@ -57,6 +57,7 @@ from wechat_helper.config_presets import (
 from wechat_helper.config_presets import delete_preset as remove_preset
 from wechat_helper.config_presets import load_preset as read_preset
 from wechat_helper.config_presets import save_preset as write_preset
+from wechat_helper.version import credit_line
 from wechat_helper.ui.log_bridge import LogBridge
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
@@ -136,7 +137,9 @@ class MainWindow(QMainWindow):
             self._load_error = str(exc)
             logger.error("用户设置载入失败：%s", exc)
 
-        self.setWindowTitle("挂机脚本 · 设置")
+        # 版本号进标题栏：朋友截图报问题时，那一行几乎总在画面里，
+        # 而「你用的是哪一版」是排查的第一句话。
+        self.setWindowTitle(f"{credit_line()} · 设置")
         self.resize(1000, 760)
         self._build()
         self.apply_theme(self._theme)

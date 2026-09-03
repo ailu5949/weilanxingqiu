@@ -14,6 +14,7 @@ import unittest
 
 from wechat_helper.policy.battle_policy import BattleSnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.actions import ActionOutcome
 from wechat_helper.team_workflow import (
     ACTION_RELEASE_MOUNT,
     ActionKind,
@@ -127,6 +128,41 @@ class MountReleaseInBattleTests(unittest.TestCase):
         _step(engine, _battle(mount_skill="幽冥践踏", mount_point=None, wave=None))
 
         self.assertIs(engine._controller.state, RuntimeState.RUNNING)
+
+
+class 放过之后不再为它让路Tests(unittest.TestCase):
+    """引擎要**记住这一局放过谁**，否则「疏通队列」会在递增配置下帮倒忙。
+
+    实机配置是按游戏顺序递增配的（雄鹦4 → 喜从4 → 仙人7 → 幽冥10）。第 4 波把
+    雄鹦、喜从放掉之后，轮到配第 7 波的仙人天降——那时**不该**再有任何提前放。
+    """
+
+    def _engine_with(self, plan):
+        return _engine(plan)
+
+    def test_放过之后同波次不再提前放(self):
+        engine = self._engine_with({"雄鹦出击": 4, "仙人天降": 7})
+
+        # 第 4 波：雄鹦出击到点，放掉
+        intent = _step(engine, _battle(mount_skill="雄鹦出击", wave=4, mount_point=(548, 607)))
+        self.assertIsNotNone(intent, "雄鹦出击第 4 波该放")
+        engine.notify_result(intent, ActionOutcome.EXECUTED)
+
+        # 同样第 4 波，换成仙人天降（配 7）：雄鹦已经放过，没有谁在等它让路
+        后 = _step(engine, _battle(mount_skill="仙人天降", wave=4, mount_point=(548, 607)))
+
+        self.assertIsNone(后, "递增配置下这一步不该提前放")
+
+    def test_门控拒绝不算放过(self):
+        """没发出去的那一下技能还在屏幕上，记成「放过了」会让疏通规则误判。"""
+        engine = self._engine_with({"雄鹦出击": 4, "仙人天降": 7})
+
+        intent = _step(engine, _battle(mount_skill="雄鹦出击", wave=4, mount_point=(548, 607)))
+        engine.notify_result(intent, ActionOutcome.REJECTED_COOLDOWN)
+
+        后 = _step(engine, _battle(mount_skill="仙人天降", wave=4, mount_point=(548, 607)))
+
+        self.assertIsNotNone(后, "雄鹦出击还没真的放出去，仍该为它让路")
 
 
 if __name__ == "__main__":

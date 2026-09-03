@@ -78,7 +78,12 @@ class AutomationWorker(QThread):
                     # 点击会让画面进入切换过程，立刻抓下一帧只会拍到中间态——既浪费
                     # 一次识别，又容易把过场误判成未知页面。等待时长在配置区间内随机：
                     # 固定间隔本身就是「非人操作」的特征。
-                    time.sleep(config.next_post_action_delay_seconds())
+                    # **带上动作名**，与控制台入口那句一致，见 `app.run_resident`。
+                    time.sleep(
+                        config.next_post_action_delay_seconds(
+                            report.intent.action if report.intent is not None else None
+                        )
+                    )
                 time.sleep(config.capture_interval_ms / 1000.0)
         except Exception as exc:  # noqa: BLE001 - 线程绝不能静默退出
             # `CaptureLoopStep.run_once` 已经兜住了 tick 内部的异常，能到这里的是它

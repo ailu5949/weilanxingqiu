@@ -16,6 +16,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._live_config import write_pinned_user_config
+
 try:  # pragma: no cover - 装没装 Qt 是环境差异，不是分支
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtWidgets import QApplication
@@ -54,7 +56,9 @@ def _temp_user_config() -> Path:
     真拿仓库那份跑测试会把使用者的配置改掉。这事已经发生过一次。
     """
     tmp = Path(tempfile.mkdtemp())
-    shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", tmp / "用户设置.json")
+    # **不是 shutil.copy**：直接抄那份文件会把使用者当天拨的三个功能开关一起
+    # 抄进来，而整节关掉时 Qt 会把那一页的子控件全判成 `isEnabled()==False`。
+    write_pinned_user_config(tmp / "用户设置.json")
     return tmp / "用户设置.json"
 
 
@@ -733,7 +737,7 @@ class SavePresetButtonTests(unittest.TestCase):
 
         _app()
         self._root = Path(tempfile.mkdtemp())
-        shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", self._root / "用户设置.json")
+        write_pinned_user_config(self._root / "用户设置.json")
         shutil.copytree(_PROJECT_ROOT / "config" / "方案", self._root / "方案")
         self._window = MainWindow(
             user_path=self._root / "用户设置.json", preset_root=self._root / "方案"
@@ -831,7 +835,7 @@ class DeleteLastPresetTests(unittest.TestCase):
 
         _app()
         self._root = Path(tempfile.mkdtemp())
-        shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", self._root / "用户设置.json")
+        write_pinned_user_config(self._root / "用户设置.json")
         for role in ("队长", "队员"):
             save_preset(
                 role,
@@ -967,6 +971,125 @@ class SkillOrderPromoteTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_QT, "没装 PySide6")
+class 必抢技能标记Tests(unittest.TestCase):
+    """打了标的技能：本局没出现它就花掉那次刷新去找它。
+
+    **标记存在条目自己身上**（落盘是 `★技能_英雄`），而界面内部把它拆成
+    「顺序」与「哪几条打了标」两份——存带标记的原串的话，去重、`index()`、
+    「已在顺序中」、比模板文件名每一处都得记着先摘一次，漏掉任何一处都是静默
+    的错答。这一组用例钉的就是这条边界：**内部裸键、落盘带标记**。
+    """
+
+    def setUp(self) -> None:
+        from wechat_helper.ui.widget_skill_order import SkillOrderWidget
+
+        _app()
+        self._entries = ("冰霜核心_雪姬", "★御剑_剑仙", "身强体壮_安妮")
+        self._widget = SkillOrderWidget(self._entries)
+        self._changes = []
+        self._widget.changed.connect(lambda: self._changes.append(1))
+
+    def tearDown(self) -> None:
+        self._widget.deleteLater()
+
+    def test_读进来再写出去一字不差(self):
+        self.assertEqual(self._entries, self._widget.entries())
+
+    def test_打了标的那一行看得出来(self):
+        self.assertIn("★", self._widget._order.item(1).text())
+        self.assertNotIn("★", self._widget._order.item(0).text())
+
+    def test_行数据里存的是裸键(self):
+        """带 ★ 的键拿去比卡片模板文件名会全部落空，那是个确信的错答。"""
+        from PySide6.QtCore import Qt
+
+        self.assertEqual("御剑_剑仙", self._widget._order.item(1).data(Qt.UserRole))
+
+    def test_切换标记不改动顺序(self):
+        """必抢与「排第几」正交：取消一下标记不该顺手把优先级改掉。"""
+        self._widget._order.setCurrentRow(0)
+
+        self._widget.toggle_must_have()
+
+        self.assertEqual(
+            ("★冰霜核心_雪姬", "★御剑_剑仙", "身强体壮_安妮"), self._widget.entries()
+        )
+
+    def test_再切一次就取消(self):
+        self._widget._order.setCurrentRow(1)
+
+        self._widget.toggle_must_have()
+
+        self.assertEqual(self._entries[:1] + ("御剑_剑仙",) + self._entries[2:], self._widget.entries())
+
+    def test_切换会通知外面有改动(self):
+        """不发信号的话这一步不算「未保存改动」，保存按钮一直是灰的。"""
+        self._widget._order.setCurrentRow(0)
+
+        self._widget.toggle_must_have()
+
+        self.assertEqual(1, len(self._changes))
+
+    def test_切换之后选中的还是那一条(self):
+        self._widget._order.setCurrentRow(2)
+
+        self._widget.toggle_must_have()
+
+        self.assertEqual(2, self._widget._order.currentRow())
+
+    def test_没选中时什么都不做(self):
+        self._widget._order.setCurrentRow(-1)
+
+        self._widget.toggle_must_have()
+
+        self.assertEqual(self._entries, self._widget.entries())
+        self.assertEqual([], self._changes)
+
+    def test_删掉再加回来不会带着上次的标记(self):
+        """标记是个使用者看不见的状态，悄悄留着的后果是每局白烧一次刷新。"""
+        self._widget._order.setCurrentRow(1)
+        self._widget._remove_selected()
+
+        self._widget._add("御剑_剑仙")
+
+        self.assertEqual(
+            ("冰霜核心_雪姬", "身强体壮_安妮", "御剑_剑仙"), self._widget.entries()
+        )
+
+    def test_缺模板又打了标的条目会说清它更糟在哪(self):
+        """普通条目缺模板只是「永远轮不到」，打了标的会**每局白烧一次刷新**。"""
+        from wechat_helper.ui.widget_skill_order import SkillOrderWidget
+
+        widget = SkillOrderWidget(("★" + _缺模板条目(),))
+        try:
+            tip = widget._order.item(0).toolTip()
+            self.assertIn("没有卡片模板", tip)
+            self.assertIn("刷新", tip)
+        finally:
+            widget.deleteLater()
+
+
+@unittest.skipUnless(HAS_QT, "没装 PySide6")
+def _缺模板条目() -> str:
+    """返回一个**保证库里没有卡片模板**的条目。
+
+    原先这两条测试直接写死 `混天绫_哪吒` 当「不存在的技能」——**2026-08-31 它
+    变成真的了**（补哪吒技能卡时进的库），两条当场变红，而它们要测的东西
+    （缺模板要说明原因）一点没坏。
+
+    挑一个名字去赌它永远不存在是不成立的：游戏会加英雄、会加技能，而这个项目
+    的公共库权威**就是素材目录本身**。所以这里现算，并且**断言它真的没有模板**
+    ——万一哪天真出现同名素材，红的是这一句，看得懂。
+    """
+    from wechat_helper.skill_catalog import SkillStatus, classify_skill
+
+    条目 = "永不存在的技能_永不存在的英雄"
+    assert classify_skill(条目) is SkillStatus.NO_TEMPLATE, (
+        f"「{条目}」居然有卡片模板了，换一个占位名字"
+    )
+    return 条目
+
+
 class SkillCardPreviewTests(unittest.TestCase):
     """悬停在技能上要能看到那张卡长什么样。
 
@@ -981,7 +1104,7 @@ class SkillCardPreviewTests(unittest.TestCase):
         from wechat_helper.ui.widget_skill_order import SkillOrderWidget
 
         _app()
-        self._widget = SkillOrderWidget(("御剑_剑仙", "混天绫_哪吒"))
+        self._widget = SkillOrderWidget(("御剑_剑仙", _缺模板条目()))
 
     def tearDown(self) -> None:
         self._widget.deleteLater()

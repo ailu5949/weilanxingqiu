@@ -87,7 +87,7 @@ class ConfigSplitTests(unittest.TestCase):
     def test_both_files_exist_and_load(self):
         config = load_runtime_config()
 
-        self.assertEqual(config.window_title, "永远的蔚蓝星球")
+        self.assertEqual(config.window_titles[0], "永远的蔚蓝星球")
         self.assertIsInstance(config.dry_run, bool)
         self.assertTrue(config.merge_rules.heroes)
 

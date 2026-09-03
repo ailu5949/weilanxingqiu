@@ -260,6 +260,15 @@ class DiagnosticsPage(QWidget):
             missing_any = True
             self._line(f"{who}：{len(missing)} 条没有卡片模板、永远选不上", "error")
             self._line(_wrap_items(missing), "error")
+        # 打了必抢标记却没有模板：糟一档——它永远认不出来，于是**每局白烧一次
+        # 刷新**去找它。混进上面那批「永远选不上」里就没人看得见这个区别了。
+        for who, missing in self._by_role(report.get("必抢技能缺卡片模板", {})):
+            missing_any = True
+            self._line(
+                f"{who}：{len(missing)} 条标了必抢却没有卡片模板，每局白烧一次刷新",
+                "error",
+            )
+            self._line(_wrap_items(missing), "error")
         for who, unused in self._by_role(report.get("有模板未进优先级", {})):
             missing_any = True
             self._line(

@@ -24,6 +24,7 @@ from wechat_helper.window import (
     ForegroundKeeper,
     capture_client,
     find_window_by_title,
+    set_client_insets,
 )
 
 #: 表示「确实发出了输入或通过了全部门控」的结果——只有这类才需要等界面稳定。
@@ -32,6 +33,8 @@ from wechat_helper.window import (
 #: 点完要不要等，两份判定必然漂移。演练模式（DRY_RUN）也算，因为演练的意义就是
 #: 预演真实运行，节奏不同就预演不准。
 EXECUTED_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
+
+logger = logging.getLogger(__name__)
 
 
 def normalize_window(hwnd: int, target: tuple[int, int]) -> None:
@@ -90,9 +93,44 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
     # **日志开关只在这一处拨。** 两个入口（控制台、配置界面）各拨一次的话，迟早
     # 出现「界面里安静、命令行里刷屏」——而那种不一致查起来毫无头绪。
     set_verbose(runtime_config.verbose_log)
+    # **客户区内边距也只在这一处拨**，与上面那个日志开关同一条理由。它管的是
+    # 「模拟器自己那圈壳要裁掉多少」，而截图、点击、拖动三条路全都经过
+    # `window.get_client_bounds`——设在这里就不可能有哪一条漏掉。
+    set_client_insets(runtime_config.client_insets)
 
     size_checked = False
+    inset_probed = False
     foreground_keeper = ForegroundKeeper()
+
+    def _probe_inset(hwnd) -> bool:
+        """首帧量一次模拟器那圈壳，量到就当场装上。返回**是否装上了**。
+
+        只在「这个窗口没配内边距」时做——配了就以配置为准，自动量出来的东西
+        绝不覆盖人手填的数。判据与采信条件见 `chrome_inset`：几何与像素两条
+        独立判据都成立才用，对不上就不裁、由 `check_client_size` 照旧告警。
+        """
+        from wechat_helper.chrome_inset import measure_top_chrome
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+        from wechat_helper.window import get_window_title, inset_for_title
+
+        title = get_window_title(hwnd)
+        if not title or inset_for_title(title) != (0, 0, 0, 0):
+            return False
+        with capture_client(hwnd, apply_insets=False) as raw:
+            measured = measure_top_chrome(raw, REFERENCE_CLIENT_SIZE)
+        if measured.inset is None:
+            logger.debug("没有自动裁边：%s", measured.reason)
+            return False
+        set_client_insets({**runtime_config.client_insets, title: measured.inset})
+        # **走结果通道**：它解释的是「从这一帧起，画面被裁掉了一条」——那是
+        # 会影响每一次点击的事。顺便把该固化进配置的那一行印出来，免得每次
+        # 启动都重量一遍（量不出来的那一天，人才知道原来该填什么）。
+        logger.info(
+            "自动裁掉了窗口「%s」顶部的壳：%s。"
+            '固化进 config/runtime.json 的写法："client_inset": { "%s": %s }',
+            title, measured.reason, title, list(measured.inset),
+        )
+        return True
 
     def _first_frame_check(frame) -> None:
         """首帧自检客户区尺寸——尺寸不符会让所有相对坐标整体偏移。"""
@@ -102,8 +140,14 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
             size_checked = True
 
     def _capture(hwnd):
+        nonlocal inset_probed
         if not size_checked and runtime_config.normalize_window_size:
             normalize_window(hwnd, runtime_config.client_size)
+        if not inset_probed:
+            # 量壳要在首帧自检**之前**，否则第一帧报的是没裁的尺寸，
+            # 而那条告警恰恰是「比例不对」——自己把自己修好了还在喊。
+            inset_probed = True
+            _probe_inset(hwnd)
         # `capture_client` 是上下文管理器；这里取出图像交给 CaptureLoopStep，
         # 由它在用完后关闭（见其 `finally` 分支）。
         with capture_client(hwnd) as frame:
@@ -115,7 +159,7 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
         capture=_capture,
         tick=runner.tick,
         ensure_foreground=foreground_keeper.ensure,
-        window_title=runtime_config.window_title,
+        window_titles=runtime_config.window_titles,
         focus_game_window=runtime_config.focus_game_window,
         on_frame=_first_frame_check,
     )

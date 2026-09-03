@@ -41,3 +41,49 @@ class AssetCatalogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 皮肤子目录Tests(unittest.TestCase):
+    """一个英雄可以有多套皮肤，每套一个子目录：`英雄/{英雄}/{皮肤}/`。
+
+    **层级只能是「英雄在前、皮肤在后」。** `英雄/` 的一级子目录名就是
+    `game_catalog.heroes()` 的权威——界面的英雄列表、方案里逐英雄那四项设置、
+    `--check` 全靠它。皮肤放第一层的话，「圣诞老人」会被当成一个英雄列进配置界面。
+
+    没有皮肤的英雄保持现状（文件直接放在英雄目录下），**一个文件都不用挪**。
+    """
+
+    def _素材(self, tmp_dir: str) -> Path:
+        root = Path(tmp_dir)
+        (root / "剑仙").mkdir()
+        (root / "剑仙" / "剑仙_1星_朝左.png").touch()  # 没皮肤：原样放在英雄目录下
+        (root / "海王" / "圣诞老人").mkdir(parents=True)
+        (root / "海王" / "圣诞老人" / "海王_1星_朝左.png").touch()
+        (root / "海王" / "默认").mkdir(parents=True)
+        (root / "海王" / "默认" / "海王_1星_朝左.png").touch()
+        return root
+
+    def test_两套皮肤各自索引_不互相覆盖(self):
+        """**这一条是防静默失效的**：`hero_templates` 原先按 (英雄,星级,朝向)
+        做键，两套皮肤会撞成一条，后扫到的把先扫到的顶掉——`--check` 报的模板
+        数会少，而少了哪一张完全看不出来。
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            catalog = AssetCatalog(self._素材(tmp_dir))
+
+            self.assertIn(HeroTemplate("海王", 1, "朝左", "圣诞老人"), catalog.hero_templates)
+            self.assertIn(HeroTemplate("海王", 1, "朝左", "默认"), catalog.hero_templates)
+
+    def test_没有皮肤的英雄皮肤名为空(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            catalog = AssetCatalog(self._素材(tmp_dir))
+
+            self.assertIn(HeroTemplate("剑仙", 1, "朝左"), catalog.hero_templates)
+
+    def test_皮肤名不会被当成英雄(self):
+        from wechat_helper.game_catalog import heroes
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            名单 = heroes(asset_root=self._素材(tmp_dir))
+
+            self.assertEqual(("剑仙", "海王"), 名单)

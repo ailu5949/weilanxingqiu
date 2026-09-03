@@ -123,3 +123,45 @@ class 动作登记Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 出特效弹框确认按钮Tests(unittest.TestCase):
+    """「确认」＝洗掉当前特效接着洗，它紧挨着那个**绝对不能点**的勾选框。
+
+    坐标量法与已登记的「出特效弹框取消」互相印证：同一套颜色分割在
+    `ScreenShot_2026-08-18_152851_309.png` 上量出取消（绿）
+    `x 0.137~0.444 / y 0.564~0.620`，与登记值 `[0.135, 0.561, 0.31, 0.063]`
+    逐位吻合——说明这套量法本身可信，再拿它去量确认（黄）才有意义。
+
+    **这条测试证明不了游戏会接受这一下点击**（真正的验收只能在实机），它只
+    证明落点落在黄色按钮里、而且离那个勾选框足够远——与「矿鼠之家入口点在
+    牌子上而不是建筑上」那次留下的测试同一路数。
+    """
+
+    #: 那个不可逆勾选框在这张实机截图上的位置（561x1040，颜色分割量出来的）。
+    _危险框 = (197, 220, 548, 571)
+    #: 「确认」按钮本体（同一张图，黄色连通块）。
+    _按钮 = (311, 487, 585, 648)
+
+    def _落点(self) -> tuple[float, float]:
+        from wechat_helper.misc_workflow import ACTION_CONFIRM_HIT
+
+        region = load_regions_config()[ACTION_CONFIRM_HIT]
+        return region.x + region.width / 2, region.y + region.height / 2
+
+    def test_落点在按钮框里(self) -> None:
+        x, y = self._落点()
+        左, 右, 上, 下 = self._按钮
+
+        self.assertTrue(左 / 561 < x < 右 / 561, f"横向落在按钮外：{x:.3f}")
+        self.assertTrue(上 / 1040 < y < 下 / 1040, f"纵向落在按钮外：{y:.3f}")
+
+    def test_离那个不可逆的勾选框足够远(self) -> None:
+        """勾上它之后弹框再也不出现，自动洗炼会一路烧到材料见底。"""
+        x, y = self._落点()
+        左, 右, 上, 下 = self._危险框
+
+        横向余量 = x * 561 - 右
+        纵向余量 = y * 1040 - 下
+        self.assertGreater(横向余量, 60, "离那个框太近了")
+        self.assertGreater(纵向余量, 30, "离那个框太近了")

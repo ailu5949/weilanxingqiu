@@ -35,6 +35,11 @@ from PySide6.QtWidgets import (
 # 「有哪些英雄、每个英雄有哪些技能」走公共库；「配了能不能用」（缺卡片模板）
 # 走 skill_catalog。前者是游戏事实，后者是这份配置的体检结论，别混。
 from wechat_helper.game_catalog import hero_skills
+from wechat_helper.policy.skill_policy import (
+    MUST_HAVE_MARK,
+    format_skill_entry,
+    split_skill_entry,
+)
 from wechat_helper.skill_catalog import (
     card_template_path,
     entries_without_templates,
@@ -67,11 +72,17 @@ class SkillOrderWidget(QWidget):
 
     def __init__(self, entries: tuple[str, ...] = (), parent=None) -> None:
         super().__init__(parent)
-        self._entries = list(entries)
+        #: **内部一律存裸键**（`技能_英雄`），必抢标记单独放在 `_must_have` 里，
+        #: 只在 `entries()` 落盘时才拼回 `★技能_英雄`。存带标记的原串的话，
+        #: 去重、`index()`、「已在顺序中」、比模板文件名——每一处都得记着先摘一次，
+        #: 漏掉任何一处都是静默的错答。
+        self._entries: list[str] = []
+        self._must_have: set[str] = set()
         self._loading = False
         #: 缺卡片模板条目的文字色，由 QSS 注入（同 HeroRulesTable 的 dimColor）。
         self._warn_color = QColor("#a8231d")
         self._by_hero = hero_skills()
+        self._take(entries)
         self._build()
         self.reload()
 
@@ -154,6 +165,13 @@ class SkillOrderWidget(QWidget):
         right.addWidget(self._order, stretch=1)
 
         buttons = QHBoxLayout()
+        must = QPushButton(f"必抢 {MUST_HAVE_MARK}")
+        must.setToolTip(
+            "标记／取消标记选中的技能。打了标的技能：本局三张卡里没出现它时，"
+            "会花掉每局唯一那次刷新去找它；出现了就一定选它，哪怕它排在表底。"
+        )
+        must.clicked.connect(self.toggle_must_have)
+        buttons.addWidget(must)
         top = QPushButton("置顶")
         top.setToolTip("把选中的技能挪到第一位，其余顺序不变")
         top.clicked.connect(self.promote_selected)
@@ -173,6 +191,8 @@ class SkillOrderWidget(QWidget):
         note = QLabel(
             "越靠上越优先：三张卡里排名最靠前的那张会被选中；三张都不在表里时每局自动"
             "刷新一次，刷新后仍无匹配则选左侧第一张。鼠标停在任一条上可以看到那张卡的图。"
+            f"打了 {MUST_HAVE_MARK} 的是必抢技能：本局没出现它就先把那次刷新用掉去找它，"
+            "出现了则一定选它；可以标多个，出现任意一个就不刷新。"
             "标红的条目没有卡片模板，"
             "强化面板认不出、永远选不上——要用它得先往 技能/提取卡片/英雄名/ 补图。"
         )
@@ -187,14 +207,32 @@ class SkillOrderWidget(QWidget):
     # ---------- 数据 ----------
 
     def entries(self) -> tuple[str, ...]:
-        return tuple(self._entries)
+        """落盘用的原串：打了必抢标记的那几条带着 `★` 前缀。"""
+        return tuple(
+            format_skill_entry(key, key in self._must_have) for key in self._entries
+        )
 
     def set_entries(self, entries: tuple[str, ...] | list[str]) -> None:
-        self._entries = list(entries)
+        self._take(entries)
         self.reload()
+
+    def _take(self, entries: tuple[str, ...] | list[str]) -> None:
+        """把配置里的原串拆成「顺序」与「哪几条打了标」。"""
+        self._entries = []
+        self._must_have = set()
+        for entry in entries:
+            key, marked = split_skill_entry(entry)
+            self._entries.append(key)
+            if marked:
+                self._must_have.add(key)
 
     def reload(self) -> None:
         """按当前 `_entries` 重建两栏。"""
+        # 顺序表里已经没有的键，标记也跟着丢掉。删掉一条再加回来时不该带着上次
+        # 的标记回来——那是使用者看不见的状态（列表上什么都没显示过），而后果是
+        # 每局白烧一次刷新。删除的路子有好几条（按钮、拖出去），在这唯一的漏斗
+        # 上收口比逐条去补靠得住。
+        self._must_have &= set(self._entries)
         self._loading = True
         try:
             current_hero = self._hero_list.currentItem()
@@ -247,7 +285,9 @@ class SkillOrderWidget(QWidget):
         missing = set(entries_without_templates(tuple(self._entries)))
         for index, key in enumerate(self._entries, start=1):
             skill, hero = key.rsplit("_", 1)
-            item = QListWidgetItem(f"{index:02d}　{skill}　（{hero}）")
+            必抢 = key in self._must_have
+            mark = f"{MUST_HAVE_MARK}　" if 必抢 else ""
+            item = QListWidgetItem(f"{index:02d}　{mark}{skill}　（{hero}）")
             item.setData(Qt.UserRole, key)
             if key in missing:
                 item.setForeground(QBrush(self._warn_color))
@@ -256,11 +296,19 @@ class SkillOrderWidget(QWidget):
                 item.setToolTip(
                     "没有卡片模板：强化面板会把这张卡判成「认不出」，这一条永远选不上。"
                     "要用它得先往 技能/提取卡片/英雄名/ 里补 技能名_英雄名.png"
+                    + (
+                        "　而且它打着必抢标记，于是**每局还要为它白烧一次刷新**。"
+                        if 必抢
+                        else ""
+                    )
                 )
             else:
-                item.setToolTip(_preview_html(key, f"{skill}（{hero}）"))
+                caption = f"{MUST_HAVE_MARK} 必抢 · {skill}（{hero}）" if 必抢 else f"{skill}（{hero}）"
+                item.setToolTip(_preview_html(key, caption))
             self._order.addItem(item)
         parts = [f"共 {len(self._entries)} 条"]
+        if self._must_have:
+            parts.append(f"{len(self._must_have)} 条必抢")
         if missing:
             parts.append(f"其中 {len(missing)} 条缺卡片模板、永远选不上")
         unused = templates_not_configured(tuple(self._entries))
@@ -353,6 +401,25 @@ class SkillOrderWidget(QWidget):
         self._entries.insert(0, self._entries.pop(row))
         self.reload()
         self._order.setCurrentRow(0)
+        self.changed.emit()
+
+    def toggle_must_have(self) -> None:
+        """给选中那条打上／取消必抢标记。
+
+        **不改动顺序。** 必抢与「排第几」是两件正交的事：标了它也仍然在表里的
+        原位置上，取消标记之后顺序不该跟着变——否则「我只是想试一下取消」会
+        顺手把这张表的优先级改掉。
+        """
+        row = self._selected_index()
+        if row is None:
+            return
+        key = self._entries[row]
+        if key in self._must_have:
+            self._must_have.discard(key)
+        else:
+            self._must_have.add(key)
+        self.reload()
+        self._order.setCurrentRow(row)
         self.changed.emit()
 
     def _selected_index(self) -> int | None:

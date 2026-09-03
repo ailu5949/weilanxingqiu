@@ -38,14 +38,23 @@ import logging
 import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
-from wechat_helper.daily_workflow import ACTION_BACK_ARROW, DAILY_STATES
+from wechat_helper.daily_workflow import (
+    ACTION_BACK_ARROW,
+    DAILY_STATES,
+    ESCAPE_ACTIONS as _DAILY_ESCAPES,
+)
 from wechat_helper.invite_workflow import (
     ACTION_ACCEPT_INVITE,
     ACTION_CLOSE_BATTLE_INVITE,
     ACTION_OPEN_BATTLE_INVITE,
+    ESCAPE_ACTIONS as _INVITE_ESCAPES,
+    INVITE_STATES,
 )
+from wechat_helper.misc_workflow import MISC_STATES
+from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.invite_policy import invites_apply
 from wechat_helper.policy.mine_policy import MineBadge, MineSnapshot, detour_due
+from wechat_helper.team_workflow import ESCAPE_ACTIONS as _TEAM_ESCAPES, TEAM_STATES
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +69,40 @@ _INVITE_ACTIONS = frozenset(
 #: 顺带一提，它们也正是**左下返回箭头存在**的两页——出去要靠点它，接缝在别处
 #: 也没有出口可用。
 DETOUR_SEAM_STATES = frozenset({"TEAM_LOBBY_EMPTY", "COOP_IDLE"})
+
+#: 每台引擎认领的页面。**孤儿判定的唯一依据**，一处都不许手抄——名单只能来自
+#: 引擎自己那份。
+#:
+#: 「认领」= 落到这一页时那台引擎会给出下一步，哪怕这一帧的结论是「什么都不做」
+#: （等队友、体力不够安静等着都算）。
+_CLAIMED_STATES = {
+    "team": TEAM_STATES,
+    "daily": DAILY_STATES,
+    "misc": MISC_STATES,
+    "invite": INVITE_STATES,
+}
+
+#: 孤儿页面里能自己走出去的那一类：杂项任务引擎知道这几页各自怎么退
+#: （`leave()` 那条路），所以杂项没在跑时落上去也能自愈回领地页。
+#:
+#: **算出来的，不是抄的**——`MISC_STATES` 里的 `MAIN_CITY`/`HOME` 同时也归日常与
+#: 队伍引擎，它们永远不会成为孤儿；剩下的正是洗炼那四页。游戏日后加洗炼页面时
+#: 这里自动跟着变。
+_MISC_ONLY_STATES = MISC_STATES - TEAM_STATES - DAILY_STATES - INVITE_STATES
+
+#: 孤儿页面的退法总表，由三台引擎各自那份合并而来——**不在这里手抄**，理由见
+#: `team_workflow.ESCAPE_ACTIONS` 上方那段。杂项那四页不进这张表：它们走的是
+#: `MiscTaskEngine.leave()`，那台引擎知道的比一个动作名多。
+_ESCAPE_ACTIONS = {
+    **_TEAM_ESCAPES,
+    **_DAILY_ESCAPES,
+    **_INVITE_ESCAPES,
+}
+
+#: 孤儿自愈最多点几下。杂项引擎的逃生动作**故意不吃它自己那份预算**（预算耗尽
+#: 正是触发逃生的原因之一，见 `misc_workflow._is_budgeted`），所以这份只能由
+#: router 来管——否则坐标点不中时会永远点下去，那正是这次要修的病本身。
+MAX_ORPHAN_ESCAPES = 8
 
 #: 绕道途中，这些页面归日常任务引擎管。
 #:
@@ -87,6 +130,7 @@ class EngineRouter:
         play_as_captain: bool = False,
         misc_engine=None,
         misc_active: bool = False,
+        controller=None,
     ) -> None:
         self._team = team_engine
         self._daily = daily_engine
@@ -99,6 +143,9 @@ class EngineRouter:
         #: 「杂项任务（图腾洗炼）」那台引擎。没接就是没这个功能。
         self._misc = misc_engine
         self._misc_active = misc_active
+        #: 暂停用。**只在孤儿页面上用得到**——其余暂停都由各引擎自己发起。
+        #: 允许为 `None`（不少测试直接拼装 router），那时孤儿只记日志不暂停。
+        self._controller = controller
         self._clock = clock
         #: 「打了几局」直接跟着既有的每日进度走，**不另数一遍**。两处各数各的话，
         #: 迟早会出现一处漏记而另一处照记的分歧日，而这类分歧没有任何报错。
@@ -109,6 +156,12 @@ class EngineRouter:
         self._games_since_check = 0
         #: 本帧「换引擎交接」时用的状态标识，见 `current_state` 的说明。每帧开头清掉。
         self._handoff: tuple[str, int] | None = None
+        #: 孤儿页面上已经点了几下自愈。**离开孤儿页面就清零**，否则第二次落进去
+        #: 时预算已经是空的、只会直接暂停。
+        self._orphan_escapes = 0
+        #: 已经就当前这一段孤儿说过话了。同一段只说一次——每帧刷一行的话，人回来
+        #: 看到几千行同样的话，真正的线索被冲掉（与截图失败那条闩同一个理由）。
+        self._orphan_noted = ""
         #: 「启动时先做一遍」还没做。做完（`_end_detour`）就永久落下。
         #:
         #: 需要这个标记而不是「把 `_last_check_at` 往前拨一个间隔」，是因为那样只是
@@ -292,6 +345,7 @@ class EngineRouter:
         result=None,
         invite_dialog=None,
         reforge=None,
+        hit_dialog=None,
     ) -> ActionIntent | None:
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
@@ -306,11 +360,19 @@ class EngineRouter:
         if intent is not None:
             return intent
 
+        if self._is_orphan(state):
+            # **这一帧的页面没有主人**——不处理的话就是静默永久卡死，见
+            # `_step_orphan` 的说明。排在邀请之后：邀请挂件能浮在任意页面上，
+            # 有邀请可接时先把它接了，那本来就是走出去的一条路。
+            return self._step_orphan(state, confidence)
+        self._orphan_escapes = 0
+        self._orphan_noted = ""
+
         if self._misc_only:
             # 杂项任务是**替换**常驻引擎，不是并列的第四条：合作模式整块跳过，
             # 三条进副本的路一条都不走。日常任务照旧按自己的间隔绕道打断。
             return self._step_misc(state, confidence, mine=mine, badge=badge, shop=shop,
-                                    reforge=reforge)
+                                    reforge=reforge, hit_dialog=hit_dialog)
 
         if not self._daily_enabled:
             # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
@@ -351,6 +413,146 @@ class EngineRouter:
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
             invite_dialog,
         )
+
+    # ------------------------------------------------------- 没有主人的页面
+
+    def _running_engines(self) -> tuple[str, ...]:
+        """这一帧哪几台引擎在跑。名字与 `_CLAIMED_STATES` 的键对应。
+
+        邀请那台的判据与 `_step_invite` 用的是**同一个** `invites_apply`——另写
+        一份的话，「当队长时不看邀请」这条改一处忘一处，表现是弹框被判成孤儿、
+        程序直接暂停。
+        """
+        running = []
+        if self._misc_only:
+            # 杂项任务是**替换**常驻引擎，不是并列的第四条——`_coop_running`
+            # 那时本来就恒为 False，这里写成 elif 只是让这条互斥显式。
+            running.append("misc")
+        elif self._coop_running:
+            running.append("team")
+        if self._daily_enabled:
+            running.append("daily")
+        if self._invite is not None and invites_apply(
+            accept_enabled=self._accept_battle_invite,
+            coop_enabled=self._coop_running,
+            play_as_captain=self._play_as_captain,
+        ):
+            running.append("invite")
+        return tuple(running)
+
+    def _is_orphan(self, state: str) -> bool:
+        """这一帧的已确认页面，是不是没有任何**正在跑的**引擎认领？
+
+        `UNKNOWN` 不算：页面切换本来就会经过认不出的画面，那一类有自己的宽限
+        逻辑（`TeamWorkflowEngine._handle_unknown_state`），在这里抢答等于把
+        宽限拆掉。
+        """
+        if state == UNKNOWN_STATE:
+            return False
+        for name in self._running_engines():
+            if state in _CLAIMED_STATES[name]:
+                return False
+        return True
+
+    def _step_orphan(self, state: str, confidence: float) -> ActionIntent | None:
+        """页面认得出、却没有任何在跑的引擎会处理它。
+
+        **这是最难查的一类故障**：不产生动作（没有被拒记录）、没有任何日志，而且
+        因为状态是**认出来的**，未知页面那条宽限（`pause_unknown_state`）永远不
+        触发——三样东西同时不发生，人看到的就是「界面显示运行中，但什么都不再
+        发生」。实机 2026-08-12 21:07~22:35 卡在国王页一个多小时，靠的是
+        `cache/战斗邀请素材/` 那 20 张整帧留档才看出停在哪一页。
+
+        起因是给签名表加了洗炼那四页而**只有杂项任务引擎认得它们**，使用者没开
+        杂项任务。加签名之前那一页是 `UNKNOWN` → 宽限 → 暂停，人至少收得到提示：
+        **多认识一个页面反而更糟**，这是这类 bug 最反直觉的地方。
+
+        两种处置，分界线是「有没有一条量过的路走出去」：
+
+        - 洗炼那四页交给杂项引擎按 `leave()` 走（它本来就知道每一页怎么退），
+          自愈回领地页之后合作模式的循环自己接上。挂机的前提是人不在电脑前，
+          能自己走出来就别停；
+        - 其余一律**暂停**。那些页面上没人量过任何坐标，随便点一下可能落在任何
+          东西上——盲点是这个项目一贯禁止的事，而暂停至少让人知道程序为什么不动。
+        """
+        # **孤儿这一帧绕开了所有引擎，所以状态得由 router 自己报。** 不报的话
+        # `current_state` 会落到 `_active` 上，而那台引擎这一帧根本没看过这个
+        # 页面——报出来的是上一次停留的**陈旧页面**。自愈那一支紧接着会被
+        # `_misc_step` 用意图自己的标签覆盖掉（那才是要拿去过 `confirm_state`
+        # 的那一份），这里给的是暂停那一支的兜底。
+        self._handoff = (state, self._active.state_version)
+
+        走杂项 = state in _MISC_ONLY_STATES and self._misc is not None
+        退路 = None if 走杂项 else _ESCAPE_ACTIONS.get(state)
+        可自愈 = 走杂项 or 退路 is not None
+        预算还有 = self._orphan_escapes < MAX_ORPHAN_ESCAPES
+
+        if 走杂项 and 预算还有:
+            self._note_orphan(
+                f"{state}|自愈",
+                "停在「%s」——这一页只有杂项任务（图腾洗炼）引擎认得，而它这次"
+                "没在跑。正在自己走回领地页" % state,
+            )
+            self._misc.leave()
+            self._orphan_escapes += 1
+            return self._misc_step(state, confidence, None)
+
+        if 退路 is not None and 预算还有:
+            self._note_orphan(
+                f"{state}|自愈",
+                "停在「%s」，没有任何正在跑的引擎认得这一页——这一页有量过的退路，"
+                "正在自己退回领地页" % state,
+            )
+            self._orphan_escapes += 1
+            return self._escape(state, confidence, 退路)
+
+        if 可自愈:
+            话 = (
+                "点了 %s 下也没能从「%s」走出去，先停下来"
+                % (self._orphan_escapes, state)
+            )
+        else:
+            话 = (
+                "停在「%s」，没有任何正在跑的引擎认得这一页——这一页上没人量过"
+                "坐标，宁可停下也不盲点" % state
+            )
+        self._note_orphan(f"{state}|暂停", 话)
+        if self._controller is not None:
+            self._controller.pause("pause_orphan_state")
+        return None
+
+    def _escape(self, state: str, confidence: float, action: str) -> ActionIntent:
+        """孤儿页面上「照那一页自己登记的退法退一步」。
+
+        与 `_back_arrow` 一样要记 `_handoff`：这一帧绕开了所有引擎，状态得由
+        router 自己报，否则 `current_state` 会落到一台**从没看过这一页**的引擎
+        上，意图与状态对不上、被判 `rejected_stale_intent` 扔掉，而且每帧重来
+        一次——实机上就是整屏被拒、程序卡死。
+        """
+        self._handoff = (state, self._active.state_version)
+        return ActionIntent(
+            action=action,
+            kind=ActionKind.CLICK,
+            state=state,
+            state_version=self._active.state_version,
+            confidence=confidence,
+            reason="没有引擎认领这一页，按它自己的退法退回领地页",
+        )
+
+    def _note_orphan(self, 闩: str, 话: str) -> None:
+        """同一段孤儿只说一次。
+
+        每帧刷一行的话，人回来看到几千行同样的话，真正的线索被冲掉——与截图失败
+        那条闩同一个理由。闩带着**说的是哪一句**：自愈那句说过之后，「点了 N 下
+        还是出不去、先停下来」仍然要说得出来，它解释的正是接下来什么都不会发生。
+
+        **一律走 WARNING**，不受「详细日志」开关影响：程序完全不动了这件事，正是
+        出事时唯一的线索。
+        """
+        if self._orphan_noted == 闩:
+            return
+        self._orphan_noted = 闩
+        logger.warning("%s", 话)
 
     def _step_invite(self, state, confidence, invite) -> ActionIntent | None:
         """有人邀请我打副本吗？没有就返回 None，一切照旧。"""
@@ -417,10 +619,10 @@ class EngineRouter:
             self._daily.reset_round()
         return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
 
-    def _step_misc(self, state, confidence, *, mine, badge, shop, reforge):
+    def _step_misc(self, state, confidence, *, mine, badge, shop, reforge, hit_dialog=None):
         """杂项任务当常驻，日常任务照旧按间隔绕道打断。"""
         if not self._daily_enabled:
-            return self._misc_step(state, confidence, reforge)
+            return self._misc_step(state, confidence, reforge, hit_dialog)
         self._sync_games()
 
         if self._detouring:
@@ -431,7 +633,7 @@ class EngineRouter:
                     self._misc.resume()
                 return intent
             # 路上落到洗炼那几页：交给杂项引擎，它 `leave()` 之后会自己往外退。
-            return self._misc_step(state, confidence, reforge)
+            return self._misc_step(state, confidence, reforge, hit_dialog)
 
         if self._detour_due() and self._misc.interruptible:
             # **只在可打断的那两个点上走**：自动洗炼跑到一半离开，可能扔掉一次
@@ -440,10 +642,15 @@ class EngineRouter:
             self._detouring = True
             self._daily.reset_round()
             self._misc.leave()
-        return self._misc_step(state, confidence, reforge)
+        # **`hit_dialog` 一个分支都不能漏。** 这一句是主路径（日常任务开着、
+        # 没在绕道、也不到点），先前漏了它，于是量出来的弹框按钮坐标到不了
+        # 杂项引擎，永远退回登记坐标——而登记的是「一条特效」那一版的中心，
+        # 三条时正好差半颗按钮，实机 2026-08-18 15:55 连点 9 下取消、弹框纹丝
+        # 不动。**当时的修复只在关掉日常任务时才生效**，因为只有那条分支传了。
+        return self._misc_step(state, confidence, reforge, hit_dialog)
 
-    def _misc_step(self, state, confidence, reforge):
-        intent = self._misc.step(state, confidence, reforge=reforge)
+    def _misc_step(self, state, confidence, reforge, hit_dialog=None):
+        intent = self._misc.step(state, confidence, reforge=reforge, hit_dialog=hit_dialog)
         if intent is not None:
             # 与邀请那条一字不差：用意图**自己**的标签登记交接，不去问引擎再要
             # 一份——要相等才有意义，问出来的可能又是另一个。
@@ -511,6 +718,19 @@ class EngineRouter:
         """
         if self._invite is not None and intent.action in _INVITE_ACTIONS:
             self._invite.notify_result(intent, outcome)
+            return
+        if (
+            self._misc is not None
+            and intent.state in _MISC_ONLY_STATES
+            and self._is_orphan(intent.state)
+        ):
+            # 孤儿页面上的自愈是杂项引擎产出的，结果也只能回填给它——按当前归属
+            # 分派的话，那一下会落到一台**从没看过这一页**的引擎名下。
+            #
+            # **只限杂项那四页。** 其余孤儿页面的退法是 router 自己按
+            # `_ESCAPE_ACTIONS` 发出去的（`_escape`），预算在发出那一刻就记过了；
+            # 交给杂项引擎的话，那一下会落到一台连这个页面都不认识的引擎名下。
+            self._misc.notify_result(intent, outcome)
             return
         if self._misc_only:
             # **绕道途中且是日常那份的状态才归日常，否则一律归杂项。** 用

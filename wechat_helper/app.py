@@ -20,6 +20,9 @@ from wechat_helper.policy.stamina_policy import (
 from wechat_helper.runtime import RuntimeController, START_HOTKEY, STOP_HOTKEY
 from wechat_helper.console import use_utf8_output
 from wechat_helper.first_run import ensure_user_config
+from wechat_helper.config import JOIN_SPEED_SCALES
+from wechat_helper.version import credit_line
+from wechat_helper.chrome_inset import InsetMeasurement
 from wechat_helper.window import enable_dpi_awareness
 
 
@@ -240,6 +243,37 @@ def report_misc_tasks(settings) -> None:
         f"    材料行：读得出（拥有 {snapshot.material_owned} / 单次 {snapshot.material_cost}，"
         f"取自 {_MISC_MATERIAL_SAMPLE}）"
     )
+    _report_material_glyph_gaps()
+
+
+def _report_material_glyph_gaps() -> None:
+    """材料行还缺哪几个数字的字模——**这一条比上面那句「读得出」重要得多**。
+
+    上面那句拿一张固定的出厂截图去试，而实机上的拥有量每洗一次就变一个数：
+    那张截图里恰好没有缺的数字，于是它永远说「读得出」，而实机每一轮都空转。
+    实机 2026-08-18 12:57 就是这样——`546290` 的最后一位没有字模，日志只写
+    「材料行读不出，按不够处理」，`--check` 却报「读得出」。
+
+    **两半要分开说**：它们是两套独立字模（见 `reforge_detector` 模块说明），
+    合成一句「材料行缺 3」会让人去翻花费那半的截图，而缺口在拥有量那半。
+    """
+    from wechat_helper.reforge_detector import material_missing_digits
+
+    owned_missing, cost_missing = material_missing_digits()
+    if not (owned_missing or cost_missing):
+        return
+    for 半, 缺 in (("拥有量", owned_missing), ("单次花费", cost_missing)):
+        if not 缺:
+            continue
+        print(
+            f"    ⚠ 材料行·{半} 还缺数字 {'、'.join(缺)} 的字模"
+            "——读到含它的数就整个读不出，而读不出一律按「材料不够」处理，"
+            "那一轮洗炼直接空转"
+        )
+    print(
+        "       补法：截一张材料行含这些数字的洗炼页图，加进 "
+        "reforge_detector._MATERIAL_OWNED_SAMPLES / _MATERIAL_COST_SAMPLES"
+    )
 
 
 def describe_misc_startup_notice(active: bool) -> str | None:
@@ -284,11 +318,14 @@ def preflight_check() -> dict:
     report["client_size"] = tuple(config.client_size)
     report["dry_run"] = config.dry_run
     report["verbose_log"] = config.verbose_log
-    report["window_title"] = config.window_title
+    report["window_titles"] = config.window_titles
     report["team_mode"] = config.team_mode.value
     report["accept_battle_invite"] = config.accept_battle_invite
     report["record_battle_results"] = config.record_battle_results
     report["play_as_captain"] = config.play_as_captain
+    # **两个角色都要放进报告**。只放队长那个的话，凡是「只对队员有意义」的
+    # 行（抢队节奏）会永远打不出来——而漏打是静默的，报告看着一切正常。
+    report["play_as_member"] = config.play_as_member
     report["can_demote_to_member"] = config.play_as_member
     if config.play_as_captain and config.play_as_member:
         # 两个开关都开时的既定设计是「票券驱动轮换」。**现在只实现了单向的
@@ -320,6 +357,12 @@ def preflight_check() -> dict:
         _captain_modes.friend_name if _captain_modes else ""
     )
     report["指定好友缺图"] = named_friend_gap(_captain_modes)
+    # **键恒存在**（与上面几项同一条）：条件性存在的键会让消费方自己猜默认值。
+    report["抢队节奏"] = (
+        config.join_pace.attempts,
+        config.join_pace.rest_seconds,
+        config.join_pace.click_speed,
+    )
     # 配了没有字模的难度层不会报错，只会永远勾不上：招募频道里那一行被判成
     # 「认不出」并跳过（`recruit_detector._row_layer` 刻意不凑最接近的）。配置
     # 界面能把这类层置灰，但控制台入口的使用者看不到界面，这里是唯一说得出这件
@@ -392,6 +435,21 @@ def preflight_check() -> dict:
     report["有模板未进优先级"] = {
         role: templates_not_configured(entries)
         for role, entries in _priorities.items()
+    }
+    # 必抢技能：本局没出现它就花掉那次刷新去找。**缺模板时要单独说**——普通条目
+    # 缺模板只是「永远轮不到」，打了标的缺模板会**每局白烧一次刷新**去找一个永远
+    # 认不出来的东西，糟一档，混在上面那批里就没人看得见了。
+    _must_have = {
+        role: tuple(
+            f"{item.skill_name}_{item.hero_name}"
+            for item in settings.skill_priorities
+            if item.must_have
+        )
+        for role, settings in config.roles.items()
+    }
+    report["必抢技能"] = _must_have
+    report["必抢技能缺卡片模板"] = {
+        role: entries_without_templates(entries) for role, entries in _must_have.items()
     }
     # 坐骑技能：与技能卡片那两类完全对应的两个缺口。**认不出的技能名不是配置
     # 错误**（游戏加坐骑时「配置先写、模板后补」是正常的中间状态，报错会让程序
@@ -525,7 +583,14 @@ def run_resident() -> int:
                 #
                 # 等待时长在配置区间内随机：固定间隔本身就是「非人操作」的特征。
                 # 随机化不影响任何判定——等待只是让界面稳定，等多等少都不改变决策。
-                time.sleep(runtime_config.next_post_action_delay_seconds())
+                # **带上动作名**：抢队那颗「加入」按配置的速度档缩放，别处不变。
+                # 界面入口那条 `while` 里有一模一样的一句，两处必须一致——有测试
+                # 扫源码盯着（漏一处的表现是「那个入口下速度档完全不生效」）。
+                time.sleep(
+                    runtime_config.next_post_action_delay_seconds(
+                        report.intent.action if report.intent is not None else None
+                    )
+                )
             time.sleep(runtime_config.capture_interval_ms / 1000.0)
 
     thread = threading.Thread(target=worker, name="game-worker", daemon=True)
@@ -552,6 +617,144 @@ def run_resident() -> int:
     return 0
 
 
+def window_report(  # noqa: PLR0913
+    *,
+    titles: tuple[str, ...],
+    matched_title: str | None,
+    raw_size: tuple[int, int] | None,
+    inset: tuple[int, int, int, int],
+    measurement: "InsetMeasurement | None" = None,
+    minimized: bool = False,
+) -> list[str]:
+    """`--window` 那份报告的正文。**纯函数**，Win32 那几句留在调用方。
+
+    它要回答的就一个问题：**模拟器那圈壳该裁掉多少**。这个数只能实测——
+    `GetClientRect` 到底含不含那条标签栏，各家模拟器不一样，猜一个填进配置
+    的后果是坐标整体偏移，而**点击照常 executed、日志一个字都看不出来**。
+    """
+    from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+    from wechat_helper.window import apply_inset, suggest_inset, ClientBounds
+
+    lines = [f"按标题找窗口：{'、'.join(titles)}（顺序即优先级）"]
+    if matched_title is None or raw_size is None:
+        lines.append("没找到——这几个名字都没有匹配上任何可见窗口。游戏开着吗？")
+        lines.append(
+            "  模拟器那条要填它**顶层窗口**的标题（雷电就是「雷电模拟器」），"
+            "不是它画在标签页上的游戏名——那个 GetWindowTextW 读不到"
+        )
+        return lines
+
+    参考比 = REFERENCE_CLIENT_SIZE[0] / REFERENCE_CLIENT_SIZE[1]
+    lines.append(f"找到「{matched_title}」")
+    if minimized:
+        # 最小化的窗口 `GetClientRect` 报的是个没有意义的小矩形（实测 144x20），
+        # 底下那一整串数字全都不作数。不点破的话，人会对着「宽高比 7.2」发愁。
+        lines.append("  ⚠ 这个窗口现在是**最小化**的，量出来的尺寸不作数——先把它还原再跑一次")
+        return lines
+    lines.append(
+        f"  客户区（未裁）：{raw_size[0]}x{raw_size[1]}"
+        f"　宽高比 {raw_size[0] / raw_size[1]:.4f}"
+    )
+    裁后 = apply_inset(ClientBounds(0, 0, raw_size[0], raw_size[1]), inset)
+    实际 = (裁后.width, 裁后.height)
+    lines.append(f"  当前内边距（左上右下）：{list(inset)}")
+    lines.append(
+        f"  裁剪后：{实际[0]}x{实际[1]}"
+        f"　宽高比 {实际[0] / 实际[1]:.4f}　← 参考 {参考比:.4f}"
+    )
+
+    from wechat_helper.runner import AutomationRunner
+
+    if abs(实际[0] / 实际[1] - 参考比) <= AutomationRunner.ASPECT_TOLERANCE:
+        lines.append("  ✅ 宽高比一致，识别前会等比缩放到参考尺度——这块可以直接跑")
+        return lines
+
+    lines.append("  ⚠ 宽高比对不上：缩到参考尺度会把画面拉伸变形，模板匹配随之变差")
+    if measurement is not None:
+        # **有实测就以实测为准**：`suggest_inset` 只用比例反推，而它永远给得出
+        # 一个数；`measure_top_chrome` 还要求那个位置上真有一条断层。两者不一致
+        # 时该信后者——多出来的那几十像素到底是不是一条壳，只有像素说得清。
+        lines.append(f"  实测：{measurement.reason}")
+        if measurement.inset is None:
+            return lines
+        合计 = tuple(a + b for a, b in zip(inset, measurement.inset))
+        lines.append("  程序**会自动裁**掉它。想固化进 config/runtime.json 就填这一行：")
+        lines.append(f'      "client_inset": {{ "{matched_title}": {list(合计)} }}')
+        return lines
+    建议 = suggest_inset(实际, REFERENCE_CLIENT_SIZE)
+    if 建议 is None:
+        lines.append(
+            "  反推不出上边距——画面比应有的还矮，说明左右也有壳，"
+            "或者模拟器的分辨率本身就设错了。**该去改分辨率，不是加边距**"
+        )
+        return lines
+    合计 = (
+        inset[0], inset[1] + 建议[1], inset[2], inset[3],
+    )
+    lines.append(f"  若壳只在顶部（雷电就是那条标签栏），把这一段填进 config/runtime.json：")
+    lines.append(f'      "client_inset": {{ "{matched_title}": {list(合计)} }}')
+    return lines
+
+
+def run_window_check() -> int:
+    """`--window`：报一下现在认到的是哪个窗口、客户区多大、内边距该填多少。"""
+    from wechat_helper.config import load_runtime_config
+    from wechat_helper.window import (
+        client_insets,
+        find_window_by_title,
+        get_client_bounds,
+        get_window_title,
+        inset_for_title,
+        is_window_minimized,
+        set_client_insets,
+    )
+
+    # 任何窗口查询之前都要先声明 DPI 感知，否则量到的是逻辑像素——那正是
+    # 「所有识别都不可信」那条的成因，而这份报告的全部意义就是量准。
+    enable_dpi_awareness()
+    config = load_runtime_config()
+    set_client_insets(config.client_insets)
+    print(credit_line())
+
+    hwnd = find_window_by_title(config.window_titles)
+    matched = get_window_title(hwnd) if hwnd else None
+    minimized = bool(hwnd) and bool(is_window_minimized(hwnd))
+    raw = None
+    if hwnd:
+        bounds = get_client_bounds(hwnd, apply_insets=False)
+        raw = (bounds.width, bounds.height)
+    inset = inset_for_title(matched) if matched else (0, 0, 0, 0)
+    measurement = None
+    if hwnd and not minimized:
+        from wechat_helper.chrome_inset import measure_top_chrome
+        from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+        from wechat_helper.window import capture_client as _capture_raw
+
+        with _capture_raw(hwnd, apply_insets=False) as 未裁:
+            measurement = measure_top_chrome(未裁, REFERENCE_CLIENT_SIZE)
+    for line in window_report(
+        titles=config.window_titles,
+        matched_title=matched,
+        raw_size=raw,
+        inset=inset,
+        measurement=measurement,
+        minimized=minimized,
+    ):
+        print(line)
+
+    if hwnd and not minimized:
+        # 存的是**程序实际会拿去识别的那张图**（已裁）。看图比看数字快得多：
+        # 裁多了裁少了一眼就看得出来。
+        from wechat_helper.window import capture_client
+
+        target = config.cache_dir / "窗口自检.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with capture_client(hwnd) as frame:
+            frame.save(target)
+        print(f"  已存 {target}（这就是程序实际会拿去识别的那张图）")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="永远的蔚蓝星球窗口辅助工具")
     parser.add_argument("--check", action="store_true", help="只检查素材，不启动常驻程序")
@@ -560,14 +763,36 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="打开配置界面（它同时也是运行入口；等同于 python -m wechat_helper.ui）",
     )
+    # **单独一个开关，不只是塞进 --check 的抬头。** 朋友那边出问题时第一句话
+    # 永远是「你用的是哪一版」，而 `--check` 要跑完整套素材检查才印得出来。
+    #
+    # **不用 argparse 的 `action="version"`**：那个动作在 `parse_args` 里就
+    # 直接 print 并退出，跑在下面 `use_utf8_output()` **前面**，于是这一条支路
+    # 用的是简中 Windows 的 GBK 而别的支路是 UTF-8——实测打包版 `--version`
+    # 吐的确实是 GBK 字节，`--check` 是 UTF-8。今天两边都还看得懂（程序名在
+    # GBK 里有），但这正是 `--check` 当年那个 `UnicodeEncodeError` 的同一个坑：
+    # 哪天版本行里出现一个 GBK 没有的字，它就会在打印那一刻抛异常。
+    parser.add_argument("--version", action="store_true", help="只报版本号")
+    parser.add_argument(
+        "--window",
+        action="store_true",
+        help="只查窗口：认到的是哪个、客户区多大、client_inset 该填多少（模拟器用）",
+    )
     args = parser.parse_args(argv)
     # **第一件事**：把输出切到 UTF-8。整份报告都是中文，而简中 Windows 控制台
     # 默认 GBK——报告里那个「⚠」会让 print 直接抛 UnicodeEncodeError，程序以
     # 退出码 1 结束在最后一行上。见 `wechat_helper.console`。
     use_utf8_output()
+    if args.version:
+        # 排在 `ensure_user_config()` 之前：报个版本号不该顺带在 exe 旁边
+        # 铺开一份配置——那是「要跑起来了」才该做的事。
+        print(credit_line())
+        return 0
     # 打包版首次启动时，exe 旁边还没有 config/。**三条支路都要在读配置之前铺**
     # ——`--check` 与常驻入口同样会读配置。源码模式下这一句什么都不做。
     ensure_user_config()
+    if args.window:
+        return run_window_check()
     if args.gui:
         # 界面入口延后导入：它会拉起 PySide6，而控制台入口不该因为没装 Qt 就起不来。
         from wechat_helper.ui.__main__ import main as gui_main
@@ -577,11 +802,22 @@ def main(argv: list[str] | None = None) -> int:
         return run_resident()
     project_root = Path(__file__).resolve().parents[1]
     summary = build_asset_summary(project_root / "英雄")
+    # 抬头印版本：这份报告多半是复制给别人看的，而「哪一版」是读它的人第一个要问的。
+    print(credit_line())
     print("素材检查完成")
     print(f"单格英雄模板：{summary['hero_template_count']} 张")
     print(f"棋盘参考图：{summary['board_reference_count']} 张")
 
     report = preflight_check()
+    # 缺的那几类要**点名**。「覆盖 27/28 类」说不出少的是谁，而少的那一类正是
+    # 静默失效本身：那个英雄那个星级永远读不出，程序照跑、日志安静。报告存在
+    # 的全部意义是告诉人下一步该去补哪张图，只给个比值等于把这件事咽回去。
+    # 合成出来的那几类不算缺（它们认得出，只是素材是拼的），所以要减掉。
+    星级缺口 = [
+        名
+        for 名 in report["star_class_missing"]
+        if 名 not in report["star_class_synthetic"]
+    ]
     print(
         f"星级模板：{report['star_template_count']} 条真实取材，"
         f"覆盖 {report['star_class_covered']}/{report['star_class_total']} 类"
@@ -591,7 +827,16 @@ def main(argv: list[str] | None = None) -> int:
             else ""
         )
     )
-    print(f"组队路线：{report['team_mode']}；窗口标题：{report['window_title']}")
+    if 星级缺口:
+        print(
+            f"⚠ 星级模板还缺 {'、'.join(星级缺口)}"
+            "　← 这些格的星级永远读不出（计数算它、配对不算它），"
+            "补一张含它的完整战斗截图即可"
+        )
+    print(
+        f"组队路线：{report['team_mode']}；"
+        f"窗口标题：{'、'.join(report['window_titles'])}"
+    )
     if "role_rotation_pending" in report:
         print(f"⚠ {report['role_rotation_pending']}")
     print(
@@ -600,6 +845,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     # 只说队员：队长自己发起、不进招募频道，它那一项恒为空，说了反而像漏配。
     print(f"队员难度筛选：{describe_difficulty_filter(report['难度层数']['队员'])}")
+    if report.get("play_as_member"):
+        # 只在当队员时说：队长不进招募频道，这两个数对他毫无意义。
+        次数, 秒数, 速度 = report["抢队节奏"]
+        低, 高 = report["post_action_delay_range_ms"]
+        倍率 = JOIN_SPEED_SCALES[速度]
+        print(
+            f"抢队节奏：连点 {次数} 下「加入」还没进队就歇 {秒数:.0f} 秒再抢；"
+            f"点击速度 {速度}（「点击后等待」的 {倍率:g} 倍 = {低 * 倍率:.0f}~{高 * 倍率:.0f} 毫秒）"
+        )
+        print(
+            "　← 同一颗按钮还有 0.5 秒动作冷却兜底，所以实际最快约 "
+            f"{max(低 * 倍率 / 1000.0, 0.5) + 0.15:.2f} 秒一下"
+        )
     print(
         "接受战斗邀请："
         + describe_battle_invite(
@@ -654,6 +912,21 @@ def main(argv: list[str] | None = None) -> int:
                 "    强化面板会把这些卡判成「认不出」。要用它们得先往 "
                 "技能/提取卡片/英雄名/ 里补 技能名_英雄名.png"
             )
+    for role, marked in report["必抢技能"].items():
+        if marked:
+            print(
+                f"必抢技能：{role} {len(marked)} 条——{'、'.join(marked)}"
+                "　← 本局三张卡里没出现它时，会花掉那唯一一次刷新去找"
+            )
+        else:
+            print(f"· {role} 没标必抢技能 = 刷新只在三张全不在表里时才用")
+    for role, missing in report["必抢技能缺卡片模板"].items():
+        if missing:
+            print(
+                f"⚠ {role} 标了必抢、却没有卡片模板：{'、'.join(missing)}"
+                "　← 它永远认不出来，于是**每局白烧一次刷新**。"
+                "要么补图，要么在配置界面取消这个标记"
+            )
     for role, unused in report["有模板未进优先级"].items():
         if unused:
             print(
@@ -672,6 +945,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             print(f"· {role} 一条坐骑技能波次都没配 = 整局不放技能")
+    # 顺序在游戏「国王皮肤设置」里定死，画面上读不到、配置里也没有；而规则是
+    # 「用掉前一个，后一个的图标才出现」。所以波次配得参差不齐时，排在后面而波次
+    # 更小的技能本来会**永远轮不到**——2026-08-28 起程序会自己疏通（挡着已到点的
+    # 技能就提前放掉挡路的那个），但**代价要说出来**：挡路的那个会比配的更早放。
+    #
+    # 只在波次**不全相同**时说：全一样时不可能发生，说了是纯噪声。
+    if any(len(set(plan.values())) > 1 for plan in report["坐骑技能波次"].values()):
+        print(
+            "　← 游戏一次只露一个图标，用掉前一个后一个才出现，顺序在「国王皮肤设置」"
+            "里定死。所以波次小的技能若排在波次大的后面，程序会**提前放掉挡路的那个**"
+            "让队列往前走——那一下会比它配的波次更早，日志里会写明「提前」"
+        )
     for role, missing in report["坐骑技能缺图标"].items():
         if missing:
             print(

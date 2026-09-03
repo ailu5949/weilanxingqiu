@@ -78,6 +78,31 @@ class MountIconTests(unittest.TestCase):
                 self.assertIsNotNone(icon)
                 self.assertEqual(icon.skill, skill)
 
+    def test_图标弹动画放大时照样认得出(self):
+        """**这个图标会「弹一下」，尺寸在 68x76 ↔ 77x86 之间变。**
+
+        实机 2026-08-29 查出来的：四张取材图里三张的六边形是 68x76，唯独
+        `03坐骑技能-仙人天降.png` 是 77x86（大 13%），而四张的客户区尺寸完全一样
+        （561x1040）——所以不是缩放，是动画顶点。
+
+        后果极难认：那张模板从建立起就只认识「弹到最大」的那一帧，稳态时匹配
+        只有 **0.246**（门槛 0.70）。于是「仙人天降」从上线起**一次都没被认出来**，
+        84 张实机战斗帧里它一次都没出现过——而使用者看到的是「配了第 7 波却从不
+        释放」，连报三次。**自比 1.000 什么也证明不了**，这是同一课的第 N 次。
+
+        模板匹配没有尺度不变性，所以识别器要在一小段尺度范围里找。
+        """
+        detector = MountSkillDetector.build()
+
+        for name, skill in (
+            ("03坐骑技能-仙人天降.png", "仙人天降"),   # 动画顶点那一帧
+            ("02坐骑技能-喜从天降.png", "喜从天降"),   # 稳态
+        ):
+            with self.subTest(skill):
+                icon = detector.detect(_frame(f"用户游戏截图/战斗技能/{name}"))
+                self.assertIsNotNone(icon, "认不出来")
+                self.assertEqual(skill, icon.skill)
+
     def test_the_click_point_lands_on_the_icon(self):
         """点击点是命中位置的中心，不是登记的固定坐标。"""
         icon = MountSkillDetector.build().detect(_frame(self._HELD_OUT[0]))

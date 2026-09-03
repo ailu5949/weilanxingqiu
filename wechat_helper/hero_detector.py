@@ -74,6 +74,23 @@ class _Template:
     image: np.ndarray
 
 
+#: 普通天使与幻天使的名字。幻天使是**同星级的万能牌**（能和任意同星级英雄合成），
+#: 所以必须与普通天使分开——但它们是同一个角色模型、只换了配色，灰度模板分不开。
+ANGEL = "天使"
+WILDCARD_ANGEL = "幻天使"
+
+#: 头发那一段在**命中框**里的纵向比例。取 0.20~0.55 是搜出来的：
+#: 再往上是光环与背景，再往下是身体与翅膀，两者在两个角色上都一样。
+_HAIR_TOP, _HAIR_BOTTOM = 0.20, 0.55
+#: 洋红色相区间（OpenCV 的 H 是 0~179）。幻天使的头发是粉的，普通天使是金的。
+_HAIR_HUE_LOW, _HAIR_HUE_HIGH = 160, 180
+_HAIR_MIN_SAT, _HAIR_MIN_VALUE = 50, 80
+#: 判定门槛。10 格实机标注实测：幻天使最低 0.295、天使最高 0.021，
+#: **取两簇之间的中点**——与「双倍奖励按钮门槛按空隙取中」同一条，
+#: 贴着已知正例的最低分定必然迟早被穿。
+_WILDCARD_PINK_RATIO = 0.16
+
+
 class HeroDetector:
     """在已占用的棋盘格子上识别英雄身份与星级。"""
 
@@ -96,18 +113,33 @@ class HeroDetector:
         hero_root: str | Path = DEFAULT_HERO_ROOT,
         **options,
     ) -> "HeroDetector":
-        """加载 `英雄/<英雄名>/<英雄名>_<星级>星_<朝向>.png` 全部模板。
+        """加载 `英雄/<英雄名>/[<皮肤>/]<英雄名>_<星级>星_<朝向>.png` 全部模板。
 
         命名不合规的文件会被跳过——这类文件在 `assets.catalog` 中同样不会被
         索引（河掌柜素材曾因写成「向左」而被静默忽略），因此此处也不做兼容，
         保持「命名即契约」。
+
+        **皮肤是英雄目录下可选的一层子目录，全部一起加载。** 判定本来就是
+        「取该英雄全部模板的最高分」（见模块说明），多一套皮肤只是多几张候选，
+        穿哪套都认得出。不做「配置指定皮肤、只比那一套」是因为失效方式不对称：
+        配错了不是「认不出」，而是**认成另一个人**（别的英雄的模板可能刚好越过
+        `DEFAULT_MATCH_THRESHOLD`），然后整局按错误身份合成，日志上看不出来。
+        实测多一倍模板只多花 28 ms／帧（41→82 张，54→82 ms），而截图间隔是
+        800~1600 ms。真要收窄，把不用的皮肤目录挪走即可——**素材在不在就是唯一
+        权威**，与「公共库不另建清单」是同一条。
+
+        **一级子目录名仍然只能是英雄名**（`game_catalog.heroes()` 的权威），
+        所以层级只能是「英雄在前、皮肤在后」：反过来的话「圣诞老人」会被当成
+        一个英雄列进配置界面。
         """
         root = Path(hero_root)
         templates: list[_Template] = []
         for hero_dir in sorted(p for p in root.iterdir() if p.is_dir()):
             if hero_dir.name in _NON_HERO_DIRS:
                 continue
-            for path in sorted(hero_dir.glob("*.png")):
+            # `rglob` 而不是 `glob`：皮肤各占一层子目录。`棋盘+英雄/` 已在上面
+            # 整个跳过，不会被递归带进来。
+            for path in sorted(hero_dir.rglob("*.png")):
                 match = _TEMPLATE_NAME.match(path.name)
                 if match is None:
                     continue
@@ -121,8 +153,9 @@ class HeroDetector:
 
     def identify(self, frame: Image.Image, slot: Region) -> HeroIdentity | None:
         """识别单个格子里的英雄；认不出时返回 ``None``。"""
-        gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
-        return self._identify_gray(gray, slot)
+        rgb = np.array(frame.convert("RGB"))
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        return self._identify_gray(gray, slot, rgb)
 
     def identify_board(
         self, frame: Image.Image, board: BoardSnapshot, *, mirrored: bool = False
@@ -133,31 +166,74 @@ class HeroDetector:
         `BoardDetector.detect` 的那个值一致**，否则会拿一侧的格子状态去指导
         另一侧的识别。
         """
-        gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        rgb = np.array(frame.convert("RGB"))
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         return tuple(
-            self._identify_gray(gray, slot_region_for(index, mirrored=mirrored))
+            self._identify_gray(gray, slot_region_for(index, mirrored=mirrored), rgb)
             if state is SlotState.OCCUPIED
             else None
             for index, state in enumerate(board.slots)
         )
 
-    def _identify_gray(self, gray: np.ndarray, slot: Region) -> HeroIdentity | None:
+    def _identify_gray(
+        self, gray: np.ndarray, slot: Region, rgb: np.ndarray | None = None
+    ) -> HeroIdentity | None:
         window = self._search_window(gray, slot)
         best: HeroIdentity | None = None
+        命中框: tuple[int, int, int, int] | None = None
         for template in self._templates:
             if (
                 template.image.shape[0] > window.shape[0]
                 or template.image.shape[1] > window.shape[1]
             ):
                 continue
-            score = float(
-                cv2.matchTemplate(window, template.image, cv2.TM_CCOEFF_NORMED).max()
-            )
+            结果 = cv2.matchTemplate(window, template.image, cv2.TM_CCOEFF_NORMED)
+            _低, score, _低位, 位 = cv2.minMaxLoc(结果)
             if best is None or score > best.score:
-                best = HeroIdentity(hero=template.hero, score=score)
+                best = HeroIdentity(hero=template.hero, score=float(score))
+                命中框 = (位[0], 位[1], template.image.shape[1], template.image.shape[0])
         if best is None or best.score < self._threshold:
             return None
+        if best.hero == ANGEL and rgb is not None and 命中框 is not None:
+            if self._looks_like_wildcard(rgb, slot, 命中框):
+                return HeroIdentity(hero=WILDCARD_ANGEL, score=best.score)
         return best
+
+    def _looks_like_wildcard(
+        self, rgb: np.ndarray, slot: Region, 命中框: tuple[int, int, int, int]
+    ) -> bool:
+        """这一格是幻天使吗——**只看头发那一段的洋红色占比**。
+
+        `命中框` 是灰度匹配在搜索窗里命中的位置（相对搜索窗左上角）。**必须
+        先对齐再量**：第一版直接量固定的格子矩形，六种量法全部重叠，最刺眼的是
+        一个普通天使拿到全场最高的粉色占比 0.164，而幻天使只有 0.070~0.096。
+        成因不是颜色不管用，是精灵在格子里的位置会浮动（星级不同大小不同，
+        4 星还会往上溢出到上一格），同一个「上 45%」在不同格子里切到的部位
+        完全不同。对齐之后：幻天使最低 0.295、天使最高 0.021，间隔 +0.274。
+
+        与难度行那次一字不差：**先按形态量出本帧的实际位置，再去读**。
+        """
+        height, width = rgb.shape[:2]
+        left, top, right, bottom = slot.to_pixels(width, height)
+        pad_x = int((right - left) * self._padding)
+        pad_y = int((bottom - top) * self._padding)
+        窗左, 窗上 = max(0, left - pad_x), max(0, top - pad_y)
+        x, y, w, h = 命中框
+        y0 = 窗上 + y + int(h * _HAIR_TOP)
+        y1 = 窗上 + y + int(h * _HAIR_BOTTOM)
+        x0, x1 = 窗左 + x, 窗左 + x + w
+        块 = rgb[max(0, y0) : min(height, y1), max(0, x0) : min(width, x1)]
+        if 块.size == 0:
+            return False
+        hsv = cv2.cvtColor(块, cv2.COLOR_RGB2HSV)
+        色相, 饱和, 亮度 = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        洋红 = (
+            (色相 >= _HAIR_HUE_LOW)
+            & (色相 <= _HAIR_HUE_HIGH)
+            & (饱和 > _HAIR_MIN_SAT)
+            & (亮度 > _HAIR_MIN_VALUE)
+        )
+        return float(洋红.mean()) >= _WILDCARD_PINK_RATIO
 
     def _search_window(self, gray: np.ndarray, slot: Region) -> np.ndarray:
         height, width = gray.shape

@@ -160,5 +160,85 @@ class Tick接线Tests(unittest.TestCase):
         self.assertEqual(reforge.slot_points["戒指"], (5, 10))
 
 
+class 弹框接线Tests(unittest.TestCase):
+    """出特效弹框的按钮坐标要现量再交给引擎，坐标同样要换算回实际客户区。
+
+    实机 2026-08-18 15:55 连点 9 下取消而弹框纹丝不动：三条特效那一版的按钮
+    比登记坐标低了半颗按钮高。识别层在
+    `tests/test_reforge_detector.出特效弹框按钮Tests`，引擎那一半在
+    `tests/test_misc_workflow.弹框按钮落点Tests`，这里管中间这一段。
+    """
+
+    def _跑一帧(self, state: str, actual_size=(299, 558)):
+        from unittest.mock import MagicMock
+
+        from PIL import Image
+
+        from wechat_helper.page_signatures import PageDetectionResult
+        from wechat_helper.policy.reforge_policy import ReforgeSnapshot
+        from wechat_helper.reforge_detector import HitDialogSnapshot
+
+        controller = RuntimeController()
+        controller.start()
+        设置 = MiscTaskSettings(
+            enabled=True,
+            reforge=TotemReforgeSettings(
+                enabled=True, slots=("戒指",), targets=("银币装",), match_all=False
+            ),
+        )
+        runner = AutomationRunner.build(controller, runtime_config=_配置(misc_tasks=设置))
+
+        fake_detector = MagicMock()
+        fake_detector.detect.return_value = ReforgeSnapshot()
+        fake_detector.detect_hit_dialog = None
+        runner._reforge_detector = fake_detector  # noqa: SLF001
+
+        fake_misc = MagicMock()
+        fake_misc.step.return_value = None
+        fake_misc.interruptible = True
+        runner._engine._misc = fake_misc  # noqa: SLF001
+
+        class _固定状态:
+            def __init__(self, state: str) -> None:
+                self.state = state
+                self.last_detection = PageDetectionResult(
+                    state=state, confidence=0.99, anchor_hits={}
+                )
+
+            def observe(self, frame, timestamp_ms: float) -> str:
+                return self.state
+
+        runner._tracker = _固定状态(state)  # noqa: SLF001
+
+        import wechat_helper.runner as runner_module
+
+        原 = runner_module.detect_hit_dialog
+        调用 = []
+
+        def 假识别(frame):
+            调用.append(frame)
+            return HitDialogSnapshot(cancel_point=(160, 640), confirm_point=(400, 640))
+
+        runner_module.detect_hit_dialog = 假识别
+        try:
+            runner.tick(Image.new("RGB", actual_size), 0.0)
+        finally:
+            runner_module.detect_hit_dialog = 原
+        return fake_misc, 调用
+
+    def test_弹框页上量按钮并把坐标换算回实际客户区(self):
+        fake_misc, 调用 = self._跑一帧("REFORGE_HIT_DIALOG")
+        self.assertEqual(len(调用), 1, "弹框页上该量一次")
+        快照 = fake_misc.step.call_args.kwargs["hit_dialog"]
+        # 实际客户区是参考尺度的一半。
+        self.assertEqual(快照.cancel_point, (80, 320))
+        self.assertEqual(快照.confirm_point, (200, 320))
+
+    def test_别的页面上不量(self):
+        """与 `ReforgeDetector.detect` 同一条纪律：纯颜色判据只在该在的页面上跑。"""
+        _fake_misc, 调用 = self._跑一帧("EQUIP_REFORGE")
+        self.assertEqual(调用, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,7 +41,7 @@ class CaptureLoopStep:
         capture: Callable[[int], Image.Image],
         tick: Callable[[Image.Image, float], object],
         ensure_foreground: Callable[[int], bool],
-        window_title: str,
+        window_titles: str | tuple[str, ...],
         focus_game_window: bool,
         on_frame: Callable[[Image.Image], None] | None = None,
         clock: Callable[[], float] | None = None,
@@ -51,7 +51,7 @@ class CaptureLoopStep:
         self._capture = capture
         self._tick = tick
         self._ensure_foreground = ensure_foreground
-        self._window_title = window_title
+        self._window_titles = window_titles
         self._focus_game_window = focus_game_window
         #: 首帧自检等一次性钩子；由装配层提供，本类不关心它做什么。
         self._on_frame = on_frame
@@ -110,7 +110,7 @@ class CaptureLoopStep:
         # 这里的处置与截图那支**刻意不同**：截图失败是可预期的临时状态（锁屏），
         # 继续重试；这两处抛异常属于意料之外，暂停并留下线索比硬撑重要。
         try:
-            hwnd = self._find_window(self._window_title)
+            hwnd = self._find_window(self._window_titles)
             if hwnd is None:
                 self._controller.pause("pause_game_window_not_found")
                 return None

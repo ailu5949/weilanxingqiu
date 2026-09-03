@@ -253,7 +253,7 @@ class ActionExecutor:
         *,
         controller: RuntimeController,
         click_points: dict[str, tuple[int, int]],
-        window_title: str,
+        window_titles: str | tuple[str, ...],
         find_window: Callable[[str], int | None] = find_window_by_title,
         is_window_foreground: Callable[[int], bool] | None = None,
         click: Callable[[int, int, int], None] = click_client_point,
@@ -277,7 +277,7 @@ class ActionExecutor:
         self._controller = controller
         self._click_points = dict(click_points)
         self._gate = ActionGate(self._click_points)
-        self._window_title = window_title
+        self._window_titles = window_titles
         self._find_window = find_window
         self._is_window_foreground = is_window_foreground or _default_is_window_foreground
         self._click = click
@@ -311,7 +311,7 @@ class ActionExecutor:
     ) -> "ActionExecutor":
         """按 `config/runtime.json` 组装生产环境用的 `ActionExecutor`。
 
-        `dry_run`、`window_title`、`save_error_screenshots`、`min_confidence`
+        `dry_run`、`window_titles`、`save_error_screenshots`、`min_confidence`
         （默认复用 `min_state_confidence`）均读取自 `RuntimeConfig`
         （`wechat_helper.config.load_runtime_config`）；
         若 `save_error_screenshots` 为真且调用方未显式传入 `on_error`，
@@ -322,7 +322,7 @@ class ActionExecutor:
         params: dict[str, object] = dict(
             controller=controller,
             click_points=click_points,
-            window_title=config.window_title,
+            window_titles=config.window_titles,
             dry_run=config.dry_run,
             save_error_screenshots=config.save_error_screenshots,
             # 复用页面状态判定阈值作为动作置信度门槛的默认值，调用方仍可用
@@ -437,7 +437,7 @@ class ActionExecutor:
         if last_time is not None and (self._clock() - last_time) < self._cooldown_seconds:
             return ActionOutcome.REJECTED_COOLDOWN, f"动作「{intent.action}」处于冷却期", None
 
-        hwnd = self._find_window(self._window_title)
+        hwnd = self._find_window(self._window_titles)
         if hwnd is None:
             self._controller.pause("pause_game_window_not_found")
             return ActionOutcome.REJECTED_WINDOW_LOST_FOCUS, "找不到游戏窗口", None

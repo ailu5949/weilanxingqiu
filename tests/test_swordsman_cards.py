@@ -104,8 +104,10 @@ BATTLE_PAGES = (
     "ScreenShot_2026-08-05_120720_518.png",
 )
 
-#: 剑仙的全部八个技能——以这批实拍为准，攻略图里另有五个（闪电巨剑、双重剑旋、
-#: 紫云剑、金光剑、闪电强化）游戏里还没拍到，因此没有模板、配了也选不上。
+#: 这批实拍里出现过的剑仙技能。**不是「剑仙的全部技能」**：`双重剑旋` 与
+#: `闪电巨剑` 的模板另有来路（后者裁自手机截图，见
+#: `tests/test_lightning_greatsword.py`），因此不在这份名单里——下面断言的是
+#: 「这几个在」而不是相等，补新技能不该由这条测试来拦。
 SWORDSMAN_SKILLS = (
     "万剑归宗_剑仙",
     "剑气强化_剑仙",
@@ -165,8 +167,13 @@ def _load(name: str) -> Image.Image:
 
 class SwordsmanCatalogTests(unittest.TestCase):
     def test_剑仙进了公共库且八个技能都在(self):
-        """公共库的权威是卡片模板目录本身，所以这一条同时就是「模板补齐了没有」。"""
-        self.assertEqual(hero_skills().get("剑仙"), SWORDSMAN_SKILLS)
+        """公共库的权威是卡片模板目录本身，所以这一条同时就是「模板补齐了没有」。
+
+        **断言的是「这几个在」。** 写成 `assertEqual` 的话，2026-08-28 补上
+        `双重剑旋_剑仙` 就会让它变红——补齐模板是这条测试想要的结果，不该由它
+        来拦。
+        """
+        self.assertLessEqual(set(SWORDSMAN_SKILLS), set(hero_skills().get("剑仙") or ()))
 
 
 class SwordsmanRecognitionTests(unittest.TestCase):

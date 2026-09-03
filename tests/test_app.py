@@ -42,7 +42,36 @@ class PreflightTests(unittest.TestCase):
         # 「星级读不出」这个安全状态（计数算它、配对不算它），不是错误。
         # 但**已经有的不许退**——曾经因为取材裁错格位而整个撤掉美人鱼星级，
         # 撤掉之后这条断言若跟着放宽，下次再退化就没人拦得住了。
-        self.assertGreaterEqual(report["star_class_covered"], len(heroes()) * 4)
+        #
+        # 上面那句话原先写着，断言却是 `>= len(heroes()) * 4`——**跟着英雄数走**，
+        # 与注释自相矛盾。2026-08-17 加海王时当场暴露：海王没有 4 星模板（使用者
+        # 手上只有两张裁好的小图，缩放系数推不出来，见
+        # `tests/test_haiwang_assets.py` 的模块说明），于是 27/28 判红，而红的
+        # 原因与「有没有退化」无关。
+        #
+        # 改成**逐条点名的棘轮**：缺口写在下面这张表里，少一类会红（退化），
+        # 多补上一类也会红（该把它从表里划掉）。两个方向都拦得住，而且缺口是
+        # 明写出来的，不是被一个更宽松的下界糊过去。
+        # 2026-08-18 起没有缺口了：海王 4 星补上身份精灵图之后，
+        # `_synthesise_missing` 拿它凑出了那一类的星级模板（`--check` 会如实
+        # 印「由手工精灵图合成」）。**真实取材仍然缺**——星级取材必须从整帧按
+        # 「取材截图 + 格位」裁，而手上那两张 4 星海王是裁好的小图，没有格位可标。
+        # 拿到一张含 4 星海王的完整战斗截图时补 `config/星级模板取材.json`。
+        #
+        # 2026-08-20 加天使时又多出一条：**31 张实机截图里一张 4 星天使都没有**，
+        # 所以既没有身份精灵图、也没有星级取材，连合成都无从合起。使用者当天
+        # 拍板「暂时不考虑，反正 4 星后也不能再合成」——合成那一头确实无所谓，
+        # 但那一格会变成「占用却认不出身份」，`runner.SCENERY_UNIDENTIFIED_FRAMES`
+        # 那条布景兜底恰好够得着它（合出来的 4 星落在原本就占用的格上，从没空过），
+        # 代价是场面被少算一格。方向安全，但别忘了它还在。
+        # 拿到一张含 4 星天使的完整战斗截图时，身份与星级一起补，然后划掉这一条。
+        _已知缺口: set[tuple[str, int]] = {("天使", 4)}
+        self.assertEqual(
+            report["star_class_covered"],
+            len(heroes()) * 4 - len(_已知缺口),
+            "星级模板覆盖数变了：要么是退化（补回去），要么是补上了缺口"
+            "（把它从 `_已知缺口` 里划掉）",
+        )
 
     def test_preflight_surfaces_the_settings_that_decide_safety(self):
         """dry_run 与客户区尺寸是这次实机验证的全部重点，必须打出来。"""
@@ -82,6 +111,26 @@ class CheckCommandTests(unittest.TestCase):
         code, output = self._run_check()
 
         self.assertEqual(code, 0, msg=output)
+
+    def test_check_command_names_the_missing_star_classes(self):
+        """「覆盖 27/28 类」说不出少的是谁——而少的那一类就是静默失效本身。
+
+        差一类时人只知道有个缺口，不知道该去补哪张图；而这行报告存在的全部
+        理由就是告诉人下一步去做什么。断言**不写死是哪一类**：缺口补上之后
+        这条测试应当照样过（那时它什么都不要求），补上又退化时才红。
+        """
+        from wechat_helper.app import preflight_check
+
+        report = preflight_check()
+        缺 = [
+            名
+            for 名 in report["star_class_missing"]
+            if 名 not in report["star_class_synthetic"]
+        ]
+        _code, output = self._run_check()
+
+        for 名 in 缺:
+            self.assertIn(名, output, f"缺了 {名} 却没在 --check 里点名")
 
     def test_check_command_prints_every_section_of_the_report(self):
         """打到一半就崩会让人以为「没打出来的那几项不存在」，比直接报错更误导。"""
@@ -297,6 +346,69 @@ class 接受战斗邀请要在check里说出来Tests(unittest.TestCase):
         text = describe_battle_invite(accept=True, play_as_captain=True)
 
         self.assertIn("当队长", text)
+
+
+class 材料行缺字模要点名Tests(unittest.TestCase):
+    """材料行缺一个数字的字模 = 那一屏永远读不出，而读不出一律按「不够」处理。
+
+    实机 2026-08-18 12:57：拥有量 `546290` 的最后一位 `0` 没有字模，于是整轮洗炼
+    在「进场→洗炼页签→这一轮做完了」之间空转。而当时的 `--check` 印的是
+    **「材料行：读得出」**——它拿一张固定的出厂截图去试，那张里恰好没有缺的数字。
+
+    `material_missing_digits()` 早就把缺口暴露出来了，注释也写着「供 --check／
+    诊断页／配置界面消费」，**但从来没有人消费它**。缺卡片模板的技能、缺字模的
+    难度层、没有名字模板的洗炼目标都会被点名，只有这一处漏了，于是它是这几类
+    静默失效里唯一真正静默的一个。
+
+    这条断言**不写死缺的是哪个数字**：补齐之后它什么都不要求，补上又退化时才红。
+    """
+
+    def _报告(self) -> str:
+        """**输入由这条测试自己给，不读使用者那份配置。**
+
+        原先它是 `load_runtime_config().misc_tasks`，于是使用者在界面上把图腾
+        洗炼关掉之后，`report_misc_tasks` 只印「启用：否 / 图腾洗炼：关」，这
+        一组当场全红——而那既不是回归也不是配置错误。判据是 CLAUDE.md 里那句：
+        **这条断言描述的是「代码该怎么样」还是「使用者现在配成什么样」？**
+        这里要测的显然是前者（缺字模就得点名），所以输入必须写在测试里。
+        """
+        import contextlib
+        import io
+
+        from wechat_helper.app import report_misc_tasks
+        from wechat_helper.config import MiscTaskSettings, TotemReforgeSettings
+
+        settings = MiscTaskSettings(
+            enabled=True,
+            reforge=TotemReforgeSettings(
+                enabled=True, slots=("戒指",), targets=("银币装",), match_all=False
+            ),
+        )
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            report_misc_tasks(settings)
+        return buffer.getvalue()
+
+    def test_缺的数字要逐个印出来(self):
+        from wechat_helper.reforge_detector import material_missing_digits
+
+        拥有缺口, 花费缺口 = material_missing_digits()
+        输出 = self._报告()
+
+        if not (拥有缺口 or 花费缺口):
+            self.skipTest("字模已补齐，没有缺口可点名")
+        for 数字 in 拥有缺口 + 花费缺口:
+            self.assertIn(数字, 输出, f"缺数字 {数字} 的字模却没在 --check 里点名")
+
+    def test_要说清是哪一半缺(self):
+        """两半是两套独立字模，说成「材料行缺 3」的话人会去翻花费那半的截图。"""
+        from wechat_helper.reforge_detector import material_missing_digits
+
+        拥有缺口, _ = material_missing_digits()
+        if not 拥有缺口:
+            self.skipTest("拥有量那半已补齐")
+
+        self.assertIn("拥有量", self._报告())
 
 
 class 杂项任务启动提示Tests(unittest.TestCase):

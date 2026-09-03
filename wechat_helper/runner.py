@@ -41,6 +41,7 @@ from wechat_helper.config import TeamMode
 from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import (
+    BOARD_SLOT_COUNT,
     BattleSnapshot,
     BoardUnlockFloor,
     ForcedMergeConfirmer,
@@ -51,6 +52,7 @@ from wechat_helper.policy.battle_policy import (
 from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.invite_dialog_detector import InviteDialogDetector
+from wechat_helper.reforge_detector import detect_hit_dialog
 from wechat_helper.result_detector import ResultDetector
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
@@ -58,7 +60,7 @@ from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import ACTION_MERGE
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
-from wechat_helper.stamina_detector import STAMINA_STATES
+from wechat_helper.stamina_detector import STAMINA_OVERLAY_STATES, STAMINA_STATES
 from wechat_helper.ticket_detector import TICKET_STATES, TicketDetector
 from wechat_helper.policy.ticket_policy import CaptainTicketGate
 from wechat_helper.upgrade_detector import CARD_REGION_NAMES
@@ -145,6 +147,51 @@ OUT_OF_BATTLE_STATES = frozenset(
 #: 两处必须是同一个数。不一致时不报错，只让匹配分数悄悄下滑（见 vision 的注释）。
 #: 这里保留同名以免动到大量 `from wechat_helper.runner import REFERENCE_CLIENT_SIZE`。
 
+#: 一格「占用却认不出身份」连着多少帧，就改按**布景**算（不计入场上英雄数与
+#: 已解锁格数）。
+#:
+#: 未解锁的格子露出的是地图布景，而布景在某些关卡上骗得过占用判定：实机
+#: 2026-08-18 彩虹2层队员侧，格 0 压着蓝色机关塔 + 白墙，整格饱和度 77.8~80.4
+#: （低于 `board_detector.DEFAULT_SCENERY_SATURATION` 那道闸），上半格纹理 0.157
+#: 又越过占用门槛，于是**每一帧**都被判成「有英雄」，`hero_count` 恒偏大 1。
+#:
+#: **这条判据刻意不看像素**：像素那条路已经证伪——整格饱和度均值／分位、亮度、
+#: 「台座灰」占比、空台座模板（整格／上60%／四角）乃至穷举全部比对子区域，在
+#: 363 个占用格与 222 个未解锁格上最好的间隔仍是 −0.337（重叠）。根因是布景
+#: **每一层都不一样**（同一个格 0，8-17 那批截图 98.5、8-18 这批 78）。
+#:
+#: 取 10 帧（截图间隔 800~1600 毫秒 + 点击后等待，约 15~30 秒）：真英雄哪怕落地
+#: 那一两帧被动画压住，站起来那一帧就会被认出并写进 `_slot_identities`，此后
+#: 一直沿用；而布景是**一次都不会**被认出来的。
+#:
+#: **还有第二个条件：这一格在本局里没空过**（`_ever_free_slots`）。布景从看见
+#: 这块棋盘的第一帧起就一直「占用」，不可能从空格变过来；召唤出来的英雄则一定
+#: 经历过 空→占用 的跳变，而出生动画那几帧恰恰是认不出的。少了这一条，光靠
+#: 帧数会误伤刚落地的英雄——实机 2026-08-18 10:40:05 那一帧的格 10（刚召唤出来
+#: 的圣诞老人皮肤海王，身份分只有 0.26）就是这样一个例子。
+#:
+#: 误判的方向是安全的那一侧：少数一个占用格只会让「坐满」更难成立，而坐满正是
+#: 僵局强制合成的触发条件。代价是**真有一个英雄缺模板时会被漏数**（4 星海王
+#: 曾经就是这样，所以那张身份模板补上了）——漏数只是多召唤几个，而多数一个会
+#: 让程序以为场面已经够厚。
+SCENERY_UNIDENTIFIED_FRAMES = 10
+
+#: 「本帧读到坐满、而下界说没满」连着这么多帧，就按僵局处理。
+#:
+#: **单帧的数字分不开两种成因**，实机各有一次：
+#:
+#:     2026-09-02  占用 10、本帧已解锁 10、下界 11 —— 真的坐满了
+#:     2026-08-10  占用  7、本帧已解锁  7、下界 10 —— 其实没坐满（空台座被挡）
+#:
+#: 分得开的只有**时间**：遮挡是瞬时的（下一帧特效／动画就过去了），真僵局是
+#: 永久的——坐满了召唤不进去，不合成格子就永远开不到 12，下一帧读到的还是
+#: 同一盘。所以要求连着这么多帧都这样。与布景兜底连 10 帧、「拖不动」连 3 帧、
+#: 降级当队员连 2 帧是同一条。
+#:
+#: 取 10：截图间隔 800~1600 毫秒加上点击后等待，10 帧约 15~30 秒——短到不至于
+#: 让一局废在这儿，长到任何一次特效／出生动画都盖不住。
+PERSISTENT_STUCK_FRAMES = 10
+
 #: 表示「本次执行确实发送了输入或通过了全部门控」的结果。
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
@@ -187,6 +234,10 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
         # 而它的价值恰恰在于跨页、跨引擎地记住那一个读数。
         stamina=stamina,
         unknown_grace_seconds=config.unknown_grace_seconds,
+        # 抢队节奏（队员在招募频道连点几下就歇、歇多久）。缺省时就是引擎里
+        # 那两个常量，所以配置里没写这一节的人行为一字不变。
+        join_attempts=config.join_pace.attempts,
+        join_rest_seconds=config.join_pace.rest_seconds,
     )
     return EngineRouter(
         team_engine=team,
@@ -230,6 +281,10 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
             min_confidence=config.min_state_confidence,
         ),
         misc_active=config.misc_tasks.active,
+        # **必须接上。** router 只有一处用得到它：落到「认得出、却没有任何正在跑
+        # 的引擎管」的页面时暂停（`pause_orphan_state`）。不接的话那种页面只记
+        # 一条日志、程序继续静默卡死，而这一整条修的就是那件事。
+        controller=controller,
     )
 
 
@@ -344,6 +399,16 @@ class AutomationRunner:
         #: 撞上。认出来一次就记住，之后那一格认不出时沿用；格子状态一变（空了、
         #: 锁了）或本程序合掉了它，记忆立刻作废。
         self._slot_identities: dict[int, tuple[str, int | None]] = {}
+        #: 每一格「占用却给不出任何身份」已经连着多少帧。满
+        #: `SCENERY_UNIDENTIFIED_FRAMES` 就改按布景算，见那个常量的说明。
+        #: 与 `_slot_identities` 同生命周期：每局清一次。
+        self._unidentified_streak: dict[int, int] = {}
+        #: 本局已经判成布景的格位。只用来**少数几个**，不产生任何动作。
+        self._scenery_slots: set[int] = set()
+        #: 本局里**空过或锁过**的格位。布景从看见这块棋盘的第一帧起就一直
+        #: 「占用」，不可能从空格变过来；而召唤出来的英雄一定经历过这个跳变，
+        #: 出生动画那几帧认不出是常态。有了这一条，那几帧永远不会被当成布景。
+        self._ever_free_slots: set[int] = set()
         #: 最近一次决定要合的那一对格位（意图本身不携带格位下标）。
         self._last_merge_pair: tuple[int, int] | None = None
         self._last_logged_state: str | None = None
@@ -356,6 +421,8 @@ class AutomationRunner:
         #: 本局的棋盘记忆：已解锁格数的单调下界，以及僵局的连续帧确认。
         #: 都是**每局**状态，离开战斗时清零（见 `OUT_OF_BATTLE_STATES`）。
         self._unlock_floor = BoardUnlockFloor()
+        #: 「本帧读到坐满、而下界说没满」已经连着几帧。见 `PERSISTENT_STUCK_FRAMES`。
+        self._stuck_streak = 0
         self._forced_confirmer = ForcedMergeConfirmer()
         #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
         self._point_source = point_source
@@ -450,6 +517,7 @@ class AutomationRunner:
             ACTION_SWITCH_TO_RECRUIT_TAB,
             ACTION_OPEN_DIFFICULTY_PICKER,
             ACTION_CLOSE_DIFFICULTY_PICKER,
+            ACTION_LEAVE_TEAM,
         )
         from wechat_helper.daily_workflow import (
             ACTION_BACK_ARROW,
@@ -471,6 +539,7 @@ class AutomationRunner:
         )
         from wechat_helper.misc_workflow import (
             ACTION_CANCEL_HIT,
+            ACTION_CONFIRM_HIT,
             ACTION_ENTER_KING,
             ACTION_OPEN_EQUIP_ENHANCE,
             ACTION_OPEN_REFORGE_TAB,
@@ -526,6 +595,7 @@ class AutomationRunner:
             ACTION_SWITCH_TO_RECRUIT_TAB,
             ACTION_OPEN_DIFFICULTY_PICKER,
             ACTION_CLOSE_DIFFICULTY_PICKER,
+            ACTION_LEAVE_TEAM,
             # 日常任务·矿鼠之家。「一键收矿」「一键雇佣」以及兑换商店里那三下
             # **不在这里**——它们的坐标由视觉层现场给（`CLICK_AT`），与招募频道
             # 那个「加入」同一条路。只有这四个是固定坐标。
@@ -563,6 +633,7 @@ class AutomationRunner:
             ACTION_OPEN_EQUIP_ENHANCE,
             ACTION_OPEN_REFORGE_TAB,
             ACTION_CANCEL_HIT,
+            ACTION_CONFIRM_HIT,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -715,7 +786,9 @@ class AutomationRunner:
         logger.warning(
             "画面宽高比 %.4f 与参考尺度 %.4f 不一致（%sx%s）。"
             "缩放到参考尺寸会把画面拉伸变形，模板匹配可能变差——"
-            "请检查游戏窗口是否被拉成了非标准比例",
+            "请检查游戏窗口是否被拉成了非标准比例。"
+            "**在安卓模拟器里跑的话跑一下 `--window`**：模拟器自己那条标签栏"
+            "也算在客户区里，它会算出 client_inset 该填多少",
             ratio, reference, actual[0], actual[1],
         )
         return False
@@ -769,6 +842,7 @@ class AutomationRunner:
             # 带进新的一局的话，`已解锁 < 12` 会一直为假，僵局这条保护通道
             # 整局失效——棋盘真锁死时就再也没人打破它。
             self._unlock_floor.reset()
+            self._stuck_streak = 0
             self._forget_slot_identities()
             self._forced_confirmer.reset()
             # 去重窗口也清空：新的一局第一次出现的结论应当照常记下来，
@@ -783,6 +857,17 @@ class AutomationRunner:
         lobby = self._detector.detect(frame) if state in self._lobby_states else None
         if lobby is not None:
             logger.debug("组队大厅快照：%s", lobby)
+
+        # **离开强化面板就松开技能卡那道闩**，于是它的粒度是「每次面板出现一张」
+        # 而不是「每局一张」（使用者 2026-08-26 拍板：英雄每局一次、技能卡每次都要）。
+        #
+        # **不是每帧一张**：面板会停在屏幕上直到程序点掉某张卡，点击被门控挡下时
+        # 能停十几帧，那会把同一个面板存成十几张几乎一样的图——而按类滚动上限一满
+        # 就删最旧的，重复的会把真正不同的那些挤掉，恰好毁掉这个功能存在的意义。
+        #
+        # 两种强化面板（常规／满星）算**同一件事**，来回切不该各留一张。
+        if state not in UPGRADE_STATES and self._archive is not None:
+            self._archive.release(ANOMALY_SKILL_CARD)
 
         cards = None
         if state in UPGRADE_STATES and self._card_detector is not None:
@@ -828,9 +913,14 @@ class AutomationRunner:
             if points is not None:
                 self._stamina.observe(points)
                 logger.debug("体力：%s", points)
-            elif self._archive is not None:
-                # 这四页实测 13/13 都读得出，读不出属罕见——而读不出时程序会退回
+            elif self._archive is not None and state not in STAMINA_OVERLAY_STATES:
+                # 这几页实测 13/13 都读得出，读不出属罕见——而读不出时程序会退回
                 # 「当作够用」，行为上看不出任何异样，没有现场帧就永远查不了。
+                #
+                # **合作待机页除外**：那一页有一条已知会盖住顶栏的横幅（彩虹层的
+                # 「本层波数 N波」），实机 2026-08-24 每一轮都为它留一张现场帧。
+                # 报一个**有已知良性成因**的状况等于让人去查一件不用查的事，而真
+                # 正的异常会淹在里面。别把这道口子开大：其余三页照旧留档。
                 self._archive.note(ANOMALY_TOP_BAR_NUMBER, frame, f"体力读不出（{state}）")
 
         member_waiting = None
@@ -845,14 +935,7 @@ class AutomationRunner:
         # 靠登记坐标点不中，见 `result_detector`。
         result = None
         if state in BATTLE_RESULT_STATES and self._result_detector is not None:
-            raw = self._result_detector.detect(frame)
-            from dataclasses import replace as _replace_result
-
-            result = _replace_result(
-                raw,
-                double_reward_point=self._scale_point(raw.double_reward_point),
-                back_point=self._scale_point(raw.back_point),
-            )
+            result = self._scale_points(self._result_detector.detect(frame))
             logger.debug("结算页快照：%s", result)
 
         # 组队邀请窗。两个页签各是一个状态，指定好友那一行的坐标由这里现场量。
@@ -877,8 +960,16 @@ class AutomationRunner:
 
         # 日常任务·矿鼠之家。矿区页认底部那颗按钮，主城认矿鼠之家图标上的气泡。
         # **只在对应页面跑**：这两处模板匹配对别的页面毫无意义，每帧都跑纯属浪费。
+        # **坐标要换算回实际客户区**——它是从缩放后的画面上量出来的。这一行
+        # 原先直接用了识别结果，于是客户区不等于参考尺度时那颗按钮一直点不中：
+        # 实机 2026-08-24（623x1166，1.04 倍）连点六下「一键收矿」，每一下都
+        # `executed`、每一下都落在按钮**上方约 45 像素**。
+        #
+        # 这是同一个 bug 的第三次发作（招募「加入」按钮、彩虹层宝箱
+        # `chest_point_*`），三次的表现一模一样：点击照常 executed，旁边换算过
+        # 的坐标又都点得中，日志上一个字都看不出来。
         mine = (
-            self._mine_detector.detect(frame)
+            self._scale_points(self._mine_detector.detect(frame))
             if state == MINE_HOME_STATE and self._mine_detector is not None
             else None
         )
@@ -933,6 +1024,25 @@ class AutomationRunner:
             )
             logger.debug("洗炼页快照：%s", reforge)
 
+        # 出特效弹框那两颗按钮。**必须现量**：弹框跟着「当前：」下面列了几条
+        # 特效往下长，`regions.json` 里登记的是「一条」那一版的中心，三条时正好
+        # 差半颗按钮高、落到上沿之外——点得出去、日志照写 executed，游戏那边
+        # 什么都没发生（实机 2026-08-18 15:55:21~33 连点 9 下）。
+        #
+        # **只在弹框页跑**，与 `ReforgeDetector.detect` 同一条纪律；坐标同样要
+        # 自己换算回实际客户区。
+        hit_dialog = None
+        if state == "REFORGE_HIT_DIALOG" and self._reforge_detector is not None:
+            raw_dialog = detect_hit_dialog(frame)
+            from dataclasses import replace as _replace_dialog
+
+            hit_dialog = _replace_dialog(
+                raw_dialog,
+                cancel_point=self._scale_point(raw_dialog.cancel_point),
+                confirm_point=self._scale_point(raw_dialog.confirm_point),
+            )
+            logger.debug("出特效弹框快照：%s", hit_dialog)
+
         # **攒素材放在决策之前**：要的是那张图，与这一帧有没有产生动作无关。
         # 放在 `intent is None` 之后的话，队长开着时（完全不看邀请）一张都攒不到
         # ——而那正是最需要素材的配置之一。
@@ -946,7 +1056,7 @@ class AutomationRunner:
             **self._invite_dialog_kwargs(invite_dialog),
             **self._invite_kwargs(invite),
             **self._daily_kwargs(mine, badge, shop),
-            **self._misc_kwargs(reforge),
+            **self._misc_kwargs(reforge, hit_dialog),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
@@ -992,7 +1102,7 @@ class AutomationRunner:
             return {}
         return {"mine": mine, "badge": badge, "shop": shop}
 
-    def _misc_kwargs(self, reforge) -> dict:
+    def _misc_kwargs(self, reforge, hit_dialog=None) -> dict:
         """没接识别器 = 这个 runner 没接杂项任务，别给引擎塞它不认识的参数。
 
         判据与 `_daily_kwargs` 一致：直接构造 runner 的测试大多用的是裸
@@ -1000,7 +1110,7 @@ class AutomationRunner:
         """
         if self._reforge_detector is None:
             return {}
-        return {"reforge": reforge}
+        return {"reforge": reforge, "hit_dialog": hit_dialog}
 
     def _record_battle_result(
         self, frame: Image.Image, state: str, intent: ActionIntent | None
@@ -1106,6 +1216,37 @@ class AutomationRunner:
             round(point[1] * self._client_size[1] / REFERENCE_CLIENT_SIZE[1]),
         )
 
+    def _scale_points(self, raw):
+        """快照里**每一个**坐标字段都换算回实际客户区。
+
+        **对任何快照都适用**，不是结算页专用——它按字段名反查，与快照类型无关。
+        原先叫 `_scale_result_points`，那个名字让人以为别的快照另有办法，而矿区
+        那一行正是因此被漏掉的（见下）。
+
+        **字段名单是反查出来的，不是手抄的**，而这正是这条方法存在的全部理由：
+        原先这里手写着「换算 `double_reward_point` 与 `back_point`」两行，后来
+        加进来的 `chest_point_left`/`chest_point_right` 没人补上，于是彩虹层那个
+        宝箱一直被拿**参考尺度**的坐标去点。
+
+        实机 2026-08-13：每一张彩虹层留档拍到的都是没开的箱子。**表现极难认**
+        ——点击照常 `executed`，而「返回」与「双倍奖励」都换算过、都点得中，
+        所以流程一路往下走，只有箱子一直没开，日志上一个字都看不出来。半尺寸
+        客户区下那一下落在箱子**下面**几十像素处，打在面板背景上。
+
+        与「加入按钮」那次（视觉层量出来的坐标直接当客户区坐标点出去）是同一类，
+        只是这次漏的是同一个快照里**后加的**字段——所以判据必须自动跟着字段走。
+        """
+        from dataclasses import fields, replace
+
+        return replace(
+            raw,
+            **{
+                field.name: self._scale_point(getattr(raw, field.name))
+                for field in fields(raw)
+                if "point" in field.name
+            },
+        )
+
     def _scale_snapshot_point(self, snapshot, field: str):
         """换算快照里某一个坐标字段，其余原样保留。"""
         if snapshot is None:
@@ -1192,9 +1333,13 @@ class AutomationRunner:
         )
         return BattleSnapshot(
             # 一格一个英雄，因此「英雄数」与「占用格数」取同一个值。
-            hero_count=board.occupied_count,
-            unlocked_slots=board.unlocked_count,
-            occupied_slots=board.occupied_count,
+            #
+            # **三个数都要减掉布景格**（`_find_merge_pair` 里已经认出来了）。
+            # 占用与已解锁必须一起减：只减一边会凭空多出（或少掉）一个空位，
+            # 而「还有没有空格」正是僵局与「棋盘未满不合成」共用的那条判据。
+            hero_count=self._without_scenery(board.occupied_count),
+            unlocked_slots=self._without_scenery(board.unlocked_count),
+            occupied_slots=self._without_scenery(board.occupied_count),
             merge_pair=merge_pair,
             can_afford_summon=resources.can_afford_summon,
             can_afford_upgrade=resources.can_afford_upgrade,
@@ -1205,6 +1350,12 @@ class AutomationRunner:
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
             **self._mount_fields(frame),
         )
+
+    def _without_scenery(self, count):
+        """把判成布景的格从棋盘读数里减掉。`None`（没接识别器）原样透传。"""
+        if count is None:
+            return None
+        return max(0, count - len(self._scenery_slots))
 
     def _mount_fields(self, frame: Image.Image) -> dict:
         """右侧坐骑技能图标 + 顶部波次，两者一起才构成一条判据。
@@ -1241,9 +1392,11 @@ class AutomationRunner:
             return None
         # 场上英雄总数取自**棋盘格子状态**而非身份识别：格子状态判定实测
         # 60/60，身份识别则会漏；照身份数会数少，把合成白白挡下来。
-        occupied = getattr(board, "occupied_count", None)
-        unlocked = getattr(board, "unlocked_count", None)
+        # **先逐格识别再取数**：布景格是在 `_board_slots` 那一步认出来的，
+        # 取数取在前面的话这一帧仍然按棋盘原始读数走，要等下一帧才纠正。
         slots = self._board_slots(frame, board, mirrored=self._board_is_mirrored())
+        occupied = self._without_scenery(getattr(board, "occupied_count", None))
+        unlocked = self._without_scenery(getattr(board, "unlocked_count", None))
         raw_unlocked = unlocked
         decision, unlocked = self._merge_decision_from_slots(
             slots, heroes_on_board=occupied, unlocked_slots=unlocked
@@ -1360,8 +1513,52 @@ class AutomationRunner:
                 slots.append((joint.hero, joint.star))
             else:
                 slots.append(remembered.get(index))
+        self._note_scenery_slots(board, slots)
         self._archive_board_anomalies(frame, board, slots)
         return slots
+
+    def _note_scenery_slots(self, board, slots) -> None:
+        """数「占用却整局都给不出身份」的连续帧数，满了就改按布景算。
+
+        判据为什么不看像素、门槛为什么取 10 帧，见 `SCENERY_UNIDENTIFIED_FRAMES`。
+        这里**只记账、不产生任何动作**：布景格上没人量过任何坐标，盲点是一贯禁止的。
+        """
+        states = getattr(board, "slots", ())
+        for index, state in enumerate(states):
+            if state is not SlotState.OCCUPIED:
+                # 空了或锁上了：这一格的历史全部作废，与身份记忆同一条理由。
+                self._unidentified_streak.pop(index, None)
+                self._scenery_slots.discard(index)
+                self._ever_free_slots.add(index)
+                continue
+            if index in self._ever_free_slots:
+                # 这一格空过，说明现在站着的是召唤（或合成）出来的真英雄。
+                continue
+            认得出 = index < len(slots) and slots[index] is not None
+            if 认得出:
+                self._unidentified_streak.pop(index, None)
+                self._scenery_slots.discard(index)
+                continue
+            连数 = self._unidentified_streak.get(index, 0) + 1
+            self._unidentified_streak[index] = 连数
+            if 连数 >= SCENERY_UNIDENTIFIED_FRAMES and index not in self._scenery_slots:
+                self._scenery_slots.add(index)
+                # **已解锁下界要重新起算。** 判定之前那几帧喂给 `BoardUnlockFloor`
+                # 的是含这一格的读数，而它取本局历史最大值、只升不降——不重置的话
+                # 占用降到真值之后 `占用 >= 已解锁` 这一局就再也不成立，僵局通道
+                # 整局失效（棋盘真锁死时没人救），「棋盘未满不合成」的英雄也永远
+                # 等不到那个「满」。下界的前提是「格子只会解锁，读少了就是读错了」，
+                # 这里恰恰是唯一一处**有正面证据**说明先前读多了的地方。
+                self._unlock_floor.reset()
+                self._stuck_streak = 0
+                # 走**结果通道**：它解释的是「为什么程序数出来的英雄数比你在
+                # 画面上数的少一个」，而那个差额会一直存在到这一局结束。
+                logger.info(
+                    "格 %s 连着 %s 帧占用却认不出身份，改按布景算（不计入场上英雄数"
+                    "与已解锁格数）——多半是这一格还没解锁，露出了地图布景",
+                    index,
+                    连数,
+                )
 
     def _archive_board_anomalies(self, frame, board, slots) -> None:
         """棋盘上认不出的格子留一帧现场。
@@ -1381,6 +1578,9 @@ class AutomationRunner:
             if slot is None
             and index < len(states)
             and states[index] is SlotState.OCCUPIED
+            # 已经判成布景的格不算异常。实机 2026-08-18 那 20 张「英雄认不出」
+            # 留档全是同一格布景——噪声会把真正需要看的那一张淹掉。
+            and index not in self._scenery_slots
         ]
         if occupied_but_unknown:
             self._archive.note(
@@ -1416,8 +1616,15 @@ class AutomationRunner:
             self._forget_merged_slots(self._last_merge_pair)
 
     def _forget_slot_identities(self) -> None:
-        """整盘忘掉——离开战斗、或一局结束时调用。"""
+        """整盘忘掉——离开战斗、或一局结束时调用。
+
+        布景判定跟着一起清：格子会随着这一局的进程解锁，上一局哪一格是布景对
+        下一局不作数。
+        """
         self._slot_identities.clear()
+        self._unidentified_streak.clear()
+        self._scenery_slots.clear()
+        self._ever_free_slots.clear()
 
     def _forget_merged_slots(self, pair) -> None:
         """合成之后那两格的旧身份全部作废：一个空了，另一个升了星。
@@ -1484,14 +1691,54 @@ class AutomationRunner:
             # 方向也对得上项目一贯的取舍：合成**不可逆**，而判成「没坐满」最多
             # 是这个英雄暂时不合，真锁死了还有僵局通道破例（它用的就是这个数）。
             board_full = heroes_on_board >= unlocked
+        board_stuck, stuck_note = self._persistent_stuck(
+            heroes_on_board, unlocked_slots, unlocked
+        )
         decision = decide_merge(
             slots,
             self._merge_rules,
             heroes_on_board=heroes_on_board,
             unlocked_slots=unlocked,
             board_full=board_full,
+            board_stuck=board_stuck,
+            stuck_note=stuck_note,
         )
         return self._forced_confirmer.confirm(decision), unlocked
+
+    def _persistent_stuck(
+        self,
+        heroes_on_board: int | None,
+        unlocked_this_frame: int | None,
+        floor: int | None,
+    ) -> tuple[bool | None, str]:
+        """本帧读到坐满、而下界说没满——连着够多帧就按僵局处理。
+
+        **只补僵局这一条出路，`board_full` 一个字不动**：`merge_only_when_full`
+        误判成「满」会合掉一对使用者明确不想合的（不可逆），而僵局破例之前先在
+        合法候选里挑过一轮，走到破例那一步时本来就什么都做不了了。
+
+        返回 `(None, "")` 表示「照原样按下界判」——**不是** `(False, ...)`：
+        写死成 False 会把下界本来就成立的僵局也一起关掉。
+        """
+        if heroes_on_board is None or unlocked_this_frame is None or floor is None:
+            self._stuck_streak = 0
+            return None, ""
+        本帧坐满 = (
+            unlocked_this_frame < BOARD_SLOT_COUNT
+            and heroes_on_board >= unlocked_this_frame
+        )
+        if not 本帧坐满 or heroes_on_board >= floor:
+            # 后半句：下界本来就说坐满，走原路，一帧都不用等。
+            self._stuck_streak = 0
+            return None, ""
+        self._stuck_streak += 1
+        if self._stuck_streak < PERSISTENT_STUCK_FRAMES:
+            return None, ""
+        return True, (
+            f"连着 {self._stuck_streak} 帧读到坐满 "
+            f"{heroes_on_board}/{unlocked_this_frame} 格——下界 {floor} 更高，"
+            "但棋盘再没变过，按坐满算以免整局锁死"
+        )
 
     def _collect_invite_sample(self, frame: Image.Image, state: str) -> None:
         """认出「战斗邀请」弹框时存一帧，用来攒难度层的字模素材。

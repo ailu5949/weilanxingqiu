@@ -26,6 +26,10 @@ from pathlib import Path
 import logging
 import re
 
+# 纯逻辑模块，没有任何依赖；这里只借它一件事——「条目字符串上的必抢标记怎么摘」，
+# 而那个规则的权威只能有一份（`skill_policy.MUST_HAVE_MARK`）。
+from wechat_helper.policy.skill_policy import split_skill_entry
+
 logger = logging.getLogger(__name__)
 
 #: 卡片模板目录。与 `upgrade_detector.DEFAULT_CARD_ROOT` 指同一处；这里独立算一次
@@ -116,9 +120,15 @@ def entries_without_templates(
     """配置里那些没有卡片模板、因而永远选不上的条目，保持配置里的顺序。
 
     保持顺序是为了能对着 TXT 逐行核对；供 `--check` 报警告与界面标注用。
+
+    **条目上的必抢标记先摘掉**：模板文件名里没有那个 `★`，不摘的话打了标的条目
+    每一条都会被报成「缺卡片模板」——一个确信的错答，而使用者会照着去补一张
+    本来就有的图。返回的也是**裸键**，与传进来的写法无关。
     """
     known = set(scan_card_templates(card_root))
-    return tuple(entry for entry in entries if entry not in known)
+    return tuple(
+        key for key in (split_skill_entry(entry)[0] for entry in entries) if key not in known
+    )
 
 
 def templates_not_configured(
@@ -133,4 +143,5 @@ def templates_not_configured(
     任何新素材，把名字加进表里就能用；而出厂配置里整个「河掌柜」都属于这一类——它的卡
     认得出，却永远不会被主动选中，因为优先级表里一条都没有。
     """
-    return tuple(sorted(set(scan_card_templates(card_root)) - set(entries)))
+    配了 = {split_skill_entry(entry)[0] for entry in entries}
+    return tuple(sorted(set(scan_card_templates(card_root)) - 配了))

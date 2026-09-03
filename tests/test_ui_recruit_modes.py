@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._live_config import write_pinned_user_config
+
 try:  # pragma: no cover - 装没装 Qt 是环境差异，不是分支
     from PySide6.QtWidgets import QApplication
 
@@ -47,7 +49,9 @@ def _role_presets() -> dict[str, dict]:
 
 def _temp_user_config() -> Path:
     tmp = Path(tempfile.mkdtemp())
-    shutil.copy(_PROJECT_ROOT / "config" / "用户设置.json", tmp / "用户设置.json")
+    # **不是 shutil.copy**：直接抄那份文件会把使用者当天拨的三个功能开关一起
+    # 抄进来，而整节关掉时 Qt 会把那一页的子控件全判成 `isEnabled()==False`。
+    write_pinned_user_config(tmp / "用户设置.json")
     return tmp / "用户设置.json"
 
 

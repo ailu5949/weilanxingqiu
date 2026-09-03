@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import unittest
 
-from wechat_helper.actions import ActionKind, ActionOutcome
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import DailyTaskSettings, MineSettings
 from wechat_helper.daily_workflow import (
     ACTION_BUY_GOLD_COMPASS,
@@ -607,3 +607,64 @@ class 配额行的实机读数Tests(unittest.TestCase):
 
         self.assertEqual(reader.read(frame), (95, 99))
         self.assertEqual(reader.bought_today(frame), 4)
+
+
+class 一个罗盘都没有Tests(unittest.TestCase):
+    """身上一个罗盘都没有时点「一键雇佣」，游戏弹的是「获取途径」框。
+
+    实机 2026-08-13 19:27、08-14 14:03、08-15 22:01 各卡死一次：这一页当时
+    整个不在签名表里，于是 `UNKNOWN` → 宽限 → `pause_unknown_state`。
+
+    使用者拍板：认出它就**本次启动期间不再点一键雇佣**，但兑换商店买到黄金
+    罗盘之后解除——不解除的话会出现「照买不误、就是不雇」，钻石花了、矿鼠
+    没雇上。所以这条记忆挂在引擎实例上（跟着进程走），`reset_round` 不清它。
+    """
+
+    def test_认出获取途径框就走人并记下没有罗盘(self):
+        engine = _engine()
+        engine.reset_round()
+        intent = _run(engine, "MINE_NO_COMPASS")
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+        self.assertTrue(engine.no_compass)
+
+    def test_记下之后这一轮不再点一键雇佣(self):
+        engine = _engine()
+        engine.reset_round()
+        _run(engine, "MINE_NO_COMPASS")
+        intent = engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.HIRE))
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+
+    def test_下一轮也不再点_这条记忆跨轮活着(self):
+        engine = _engine()
+        engine.reset_round()
+        _run(engine, "MINE_NO_COMPASS")
+        engine.reset_round()  # 新的一轮
+        self.assertTrue(engine.no_compass)
+        intent = engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.HIRE))
+        self.assertEqual(intent.action, ACTION_BACK_ARROW)
+
+    def test_收矿不受影响(self):
+        """挡的只是雇佣那一下，矿该收还是要收。"""
+        engine = _engine()
+        engine.reset_round()
+        _run(engine, "MINE_NO_COMPASS")
+        intent = engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT))
+        self.assertEqual(intent.action, ACTION_COLLECT_ORE)
+
+    def test_买到黄金罗盘就解除(self):
+        engine = _engine(auto_buy_compass=True, daily_buy_quantity=4)
+        engine.reset_round()
+        _run(engine, "MINE_NO_COMPASS")
+        self.assertTrue(engine.no_compass)
+        engine.notify_result(
+            ActionIntent(
+                action=ACTION_BUY_GOLD_COMPASS,
+                kind=ActionKind.CLICK,
+                state="MINE_ITEM_PURCHASE",
+                state_version=engine.state_version,
+                confidence=0.95,
+            ),
+            ActionOutcome.EXECUTED,
+        )
+        self.assertFalse(engine.no_compass)

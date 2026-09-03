@@ -136,9 +136,17 @@ class 三条流水线Tests(unittest.TestCase):
     def _写配置(self, tmp: "Path", **改) -> "Path":
         import json
         from pathlib import Path
-        base = json.loads((Path("config") / "用户设置.json").read_text(encoding="utf-8"))
+
+        from tests._live_config import live_user_payload
+
+        # **不能直接读那份实时配置**：这一组测的是「三条流水线全关才报错」，而
+        # 使用者当天要是开着杂项任务，这个「全关」压根就不成立（实机 2026-08-18
+        # 12:57 就是这样，本条当场变红，红的原因与被测的东西无关）。
+        # `live_user_payload()` 把三条都钉回出厂姿势，要关哪条由本函数自己说了算。
+        base = live_user_payload()
         base["合作模式"]["启用"] = False
         base["日常任务"]["启用"] = False
+        base.pop("杂项任务", None)
         base.update(改)
         path = tmp / "用户设置.json"
         path.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")

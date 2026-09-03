@@ -43,7 +43,7 @@ def _step(recorder, controller, *, focus_game_window=True):
         capture=recorder.capture,
         tick=recorder.tick,
         ensure_foreground=recorder.focus,
-        window_title="永远的蔚蓝星球",
+        window_titles="永远的蔚蓝星球",
         focus_game_window=focus_game_window,
     )
 
@@ -117,7 +117,7 @@ class PausedLoopTests(unittest.TestCase):
             capture=recorder.capture,
             tick=recorder.tick,
             ensure_foreground=recorder.focus,
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             focus_game_window=True,
         )
 
@@ -349,7 +349,7 @@ class 内存不足不能把整晚挂机停掉Tests(unittest.TestCase):
             capture=recorder.capture,
             tick=recorder.tick,
             ensure_foreground=recorder.focus,
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             focus_game_window=True,
             clock=lambda: self.当前时刻,
         )

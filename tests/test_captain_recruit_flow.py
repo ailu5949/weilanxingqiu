@@ -140,7 +140,7 @@ class TeamReadyToChallengeTests(unittest.TestCase):
         executor = ActionExecutor(
             controller=controller,
             click_points=_click_points(regions, frame.size),
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             find_window=lambda title: 100,
             is_window_foreground=lambda hwnd: True,
             click=lambda hwnd, x, y: clicks.append((hwnd, x, y)),
@@ -176,7 +176,7 @@ class TeamReadyToChallengeTests(unittest.TestCase):
         executor = ActionExecutor(
             controller=controller,
             click_points=_click_points(regions, frame.size),
-            window_title="永远的蔚蓝星球",
+            window_titles="永远的蔚蓝星球",
             find_window=lambda title: 100,
             is_window_foreground=lambda hwnd: True,
             click=lambda hwnd, x, y: clicks.append((hwnd, x, y)),

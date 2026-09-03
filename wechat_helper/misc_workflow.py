@@ -4,7 +4,8 @@
     MAIN_CITY --点领地按钮--> HOME --点国王图标--> KING_VIEW
               --点强化--> EQUIP_ENHANCE --点洗炼页签--> EQUIP_REFORGE
     EQUIP_REFORGE --点洗炼（自动）--> …等 15 秒… --> REFORGE_HIT_DIALOG
-    REFORGE_HIT_DIALOG --点取消--> EQUIP_REFORGE --达成则点替换-->（这个部位完成）
+    REFORGE_HIT_DIALOG --真出了特效：点取消--> EQUIP_REFORGE --达成则点替换-->（完成）
+                       --只是闸门：点确认--> （接着洗，见 `ACTION_CONFIRM_HIT`）
 
 ## 「等这一轮洗完再走」
 
@@ -69,9 +70,31 @@ ACTION_TICK_AUTO = "自动洗炼勾选框"
 ACTION_REFORGE = "洗炼按钮"
 #: 「替换」按钮：达成目标后用洗出来的属性替换当前装备的。
 ACTION_REPLACE = "替换按钮"
-#: 出特效弹框上的「取消」——**只关这一个**，绝不去点旁边那个不可逆的确认框
-#: （那个坐标这个模块里根本不存在，见模块开头的说明）。
+#: 出特效弹框上的「取消」＝**这一次洗炼作废**，页面回到点洗炼之前的样子。
+#: 只有弹框是「真洗出了一条新特效」时才该点它——回到页面才能比对目标。
 ACTION_CANCEL_HIT = "出特效弹框取消"
+#: 出特效弹框上的「确认」＝**洗掉当前那条特效、接着洗**。
+#:
+#: 这个框有两种来路，长得一模一样：
+#:
+#: - **闸门**：当前「洗炼后」已经带着一条特效，再点洗炼会覆盖它，游戏先问一句。
+#:   此时点取消什么都不会发生——实机 2026-08-18 15:27 就这么刷了一整屏
+#:   「洗炼 → 取消 → 洗炼 → 取消」，而两小时前后材料行都是 `507366/526`，
+#:   **一分材料都没花、也永远出不来**。
+#: - **结果**：确实洗出了一条新特效，问要不要洗掉它继续。这时才点取消。
+#:
+#: **判据是我们自己点洗炼那一刻「洗炼后」面板有没有内容**（`_expect_guard`）：
+#: 有内容 → 这一下必然只弹闸门；没内容 → 是真的在洗。不能靠读弹框本身：它把
+#: 「洗炼后」面板整个盖住，材料行也因为压暗读不出（实测 `material_owned=None`）。
+#:
+#: **确认只点一次**（一次性标记）：点完自动洗炼就开始滚，再弹出来的那个是结果。
+#: 一直当闸门点确认的话，真洗出目标属性的那一次会被当场洗掉。
+#:
+#: 与它并排的那个不可逆勾选框（模块开头说明里那个，本文件刻意不写它的名字，
+#: 有一条扫源码的测试守着）**仍然连坐标都不存在**。实测两者隔得很开：那个框在
+#: x 197~220 / y 548~571，而确认按钮中心在 (399, 616)——右侧 190 像素、下方
+#: 57 像素（561x1040 实机截图）。
+ACTION_CONFIRM_HIT = "出特效弹框确认"
 
 #: 点完「洗炼」之后等满一轮再去读材料行当心跳。使用者实测「一般不会洗 15 秒
 #: 都洗不出」，15 秒足够覆盖一次正常的自动洗炼动画。
@@ -94,6 +117,23 @@ MAX_REFORGE_ACTIONS = 12
 #: 与材料不够、材料读不出同一类「收手」，理由是使用者实测这个动作正常都会启动，
 #: 连续几次都没启动多半是坐标点不中或者页面状态不对，继续点没有意义。
 MAX_NOT_STARTED_RETRIES = 3
+
+#: 停在出特效弹框上最多连点几下。点满还没离开这一页就暂停。
+#:
+#: **这两颗按钮原先一份预算都没有**（见 `MAX_REFORGE_ACTIONS` 的注释：当初
+#: 豁免的理由是「洗炼/取消那一对已经有 `judge_wait` + `MAX_NOT_STARTED_RETRIES`
+#: 这条专属的判据」）。那条理由对**洗炼**那一下成立，对弹框按钮不成立——
+#: `judge_wait` 只在洗炼页上跑，人卡在弹框页时它一次都轮不到。实机
+#: 2026-08-18 15:55:21~33 连点 9 下「取消」，弹框纹丝不动，没有任何东西拦得住，
+#: 直到人按暂停。与「加入按钮连点 11 下」「对一个明显没有反馈的操作死缠」同一类。
+#:
+#: **点满是暂停而不是收手**，与杂项任务别处「认不出就出去」刻意相反：这一页
+#: 唯一的出路就是这两颗按钮（红叉从来没量过坐标，盲点一贯禁止），收手之后
+#: 引擎无事可做又走不掉，`finished=True` 却停在没人管的页面上——那正是
+#: 「认得出、却没人管」的静默黑洞。停下来至少说得出为什么不动。
+#:
+#: 取 3：正常一次就该关掉，两次留给点击时页面还在做动画。
+MAX_HIT_DIALOG_CLICKS = 3
 
 #: 这台引擎认得的页面。其余一律返回 None，交给既有的未知页面宽限逻辑。
 #:
@@ -158,12 +198,27 @@ class MiscTaskEngine:
         self._done: set[str] = set()
         #: 点了「洗炼」之后开始计时的时刻；None = 不在等待中。
         self._waiting_since: float | None = None
+        #: 停在出特效弹框上已经连点了几下。离开这一页就清零，见
+        #: `MAX_HIT_DIALOG_CLICKS`。**不走 `MAX_REFORGE_ACTIONS` 那份预算**：
+        #: 那份是「这一轮的进场/切部位/勾选/替换」，正常洗几十次时弹框会开关
+        #: 几十次，挤在一起会把那份预算腰斩。
+        self._dialog_clicks = 0
+        #: 下一个出特效弹框是不是**闸门**（点洗炼那一刻「洗炼后」已经有内容）。
+        #: 一次性：点完确认就清掉，见 `ACTION_CONFIRM_HIT` 的说明。
+        self._expect_guard = False
+        #: 上一次点洗炼时读到的拥有量，用来判「材料到底掉没掉」。与
+        #: `_owned_before` 的区别：那个服务于 15 秒心跳，这个服务于「点了洗炼
+        #: 却什么都没发生」的收手判据，两者的清除时机不同。
+        self._owned_at_last_reforge: int | None = None
         #: 点「洗炼」那一刻记下的拥有量，等满一轮之后拿来跟当前值比，判断
         #: 材料到底有没有在掉。
         self._owned_before: int | None = None
         #: 决策产生 ACTION_REFORGE 意图时先记一笔，等 `notify_result` 确认
         #: 真的执行了才正式落到 `_owned_before`——意图产生不等于动作发生。
         self._pending_owned: int | None = None
+        #: 同理，产生 ACTION_REFORGE 意图那一刻「洗炼后」有没有内容，
+        #: 确认执行之后才落到 `_expect_guard`。
+        self._pending_guard = False
         #: 同理，ACTION_REPLACE 意图对应哪个部位，要等确认执行了才标记完成。
         self._pending_slot: str | None = None
         #: 「没启动」连续判定了几次。见 `MAX_NOT_STARTED_RETRIES`。
@@ -211,10 +266,14 @@ class MiscTaskEngine:
         confidence: float,
         *,
         reforge: ReforgeSnapshot | None = None,
+        hit_dialog=None,
     ) -> ActionIntent | None:
         if state != self._state:
             self._state = state
             self._state_version += 1
+        if state != "REFORGE_HIT_DIALOG":
+            # 离开了弹框页 = 上一次点击确实把它关掉了，预算重新起算。
+            self._dialog_clicks = 0
 
         if state not in MISC_STATES:
             return None
@@ -234,12 +293,18 @@ class MiscTaskEngine:
             return self._click(ACTION_ENTER_KING, state, confidence)
         if state == "KING_VIEW":
             if self._leaving:
-                # 与 EQUIP_REFORGE 收手时一样，退一层用同一颗左下返回箭头——
+                # **这一页底部是导航栏，没有左下返回箭头。** 曾经和强化页/洗炼页
+                # 一样走 `ACTION_BACK_ARROW`，可那个坐标 (0.122, 0.945) 在国王
+                # 视图上是底栏第 1 格「商城」——想退出去，结果走进商城。截图上
+                # 三页各自核对过：强化页与洗炼页确实有真的 ← 箭头，只有这一页
+                # 是底栏。
+                #
+                # 底栏「领地」一步回领地页，比逐层退更短、也更确定。
                 # **不能空手 return None**：leave() 或预算耗尽自动置位
                 # `_leaving` 之后若卡在这一页出不去，`finished=True` 但画面
                 # 根本没回到领地页，日常任务的绕道会一直等一个再也不会来的
                 # MAIN_CITY。
-                return self._click(ACTION_BACK_ARROW, state, confidence)
+                return self._click(ACTION_NAV_TERRITORY, state, confidence)
             return self._click(ACTION_OPEN_EQUIP_ENHANCE, state, confidence)
         if state == "EQUIP_ENHANCE":
             if self._leaving:
@@ -247,10 +312,39 @@ class MiscTaskEngine:
             return self._click(ACTION_OPEN_REFORGE_TAB, state, confidence)
         if state == "EQUIP_REFORGE":
             return self._decide_reforge_page(state, confidence, reforge)
-        # state == "REFORGE_HIT_DIALOG"：弹框上只做一件事——点取消。
-        # **不检查 leaving/finished**：弹框已经弹出来了，说明上一次洗炼确实
-        # 花了材料，必须先处理完这一次结果，「等这一轮洗完再走」才有意义。
-        return self._click(ACTION_CANCEL_HIT, state, confidence)
+        # state == "REFORGE_HIT_DIALOG"
+        #
+        # **不检查 leaving/finished**：框已经弹出来了，先把这一次处理完，
+        # 「等这一轮洗完再走」才有意义。
+        #
+        # 点哪一颗看 `_expect_guard`——两种来路长得一模一样，判据只能是我们
+        # 自己点洗炼那一刻「洗炼后」有没有内容，见 `ACTION_CONFIRM_HIT`。
+        if self._dialog_clicks >= MAX_HIT_DIALOG_CLICKS:
+            logger.warning(
+                "出特效弹框连点 %s 下都没能离开这一页，落点多半没踩到按钮",
+                self._dialog_clicks,
+            )
+            if self._controller is not None:
+                self._controller.pause("pause_reforge_dialog_stuck")
+            return None
+
+        action = ACTION_CONFIRM_HIT if self._expect_guard else ACTION_CANCEL_HIT
+        # **坐标现量**：弹框跟着「当前：」下面列了几条特效往下长，登记坐标是照
+        # 「一条」那一版量的（见 `reforge_detector._HIT_DIALOG_BAND`）。
+        #
+        # **量不出来时退回登记坐标，不是不点**——这一页唯一的出路就是这两颗
+        # 按钮，「量不出来就不动」＝永久卡死，与难度列表那条一字不差。何况
+        # 登记坐标本身是照真弹框量出来的，不是盲点；点空了有上面那份预算兜底。
+        point = None
+        if hit_dialog is not None:
+            point = (
+                hit_dialog.confirm_point
+                if action == ACTION_CONFIRM_HIT
+                else hit_dialog.cancel_point
+            )
+            if point is None:
+                logger.warning("出特效弹框量不出按钮位置，退回登记坐标点一下")
+        return self._click(action, state, confidence, point=point)
 
     def _decide_reforge_page(
         self, state: str, confidence: float, reforge: ReforgeSnapshot | None
@@ -387,9 +481,25 @@ class MiscTaskEngine:
             # 退化成一次一抽，点错的代价只是取消勾选、下一帧再勾回来。
             return self._click(ACTION_TICK_AUTO, state, confidence, point=reforge.auto_point)
 
+        # **材料确实掉了才把「没启动」计数清零。** 这一句是原先那条被拆掉的保险丝
+        # 的正身：清零的依据必须是**证据**（材料少了），不能是「弹框出现过」——
+        # 闸门弹框一分材料都不花，拿它当证据的话计数永远归零，「点了没反应就
+        # 收手」那道闸就永远烧不断（实机 2026-08-18 15:27 刷了一整屏）。
+        #
+        # **只清零、不累加**：累加只留在 `_resolve_wait` 那一处（等满一轮心跳
+        # 之后），两处都加会把同一次「没启动」数成两次。
+        if (
+            self._owned_at_last_reforge is not None
+            and reforge.material_owned is not None
+            and reforge.material_owned < self._owned_at_last_reforge
+        ):
+            self._not_started = 0
+
         intent = self._click(ACTION_REFORGE, state, confidence, point=reforge.reforge_point)
         if intent is not None:
             self._pending_owned = reforge.material_owned
+            # 「洗炼后」已经有内容 → 这一下只会弹闸门，不会真的洗。
+            self._pending_guard = reforge.after.present
         return intent
 
     def _pick_slot(
@@ -413,10 +523,10 @@ class MiscTaskEngine:
         `finished=True` 但画面根本没回到领地页。
 
         `ACTION_NAV_TERRITORY` 是进场（从 MAIN_CITY 点，去 HOME）与逃生
-        （从 HOME 点「领地」，回 MAIN_CITY）共用的同一颗按钮，只能连着
-        `state` 一起判：从 MAIN_CITY 点才算进场。`ACTION_BACK_ARROW` 在这个
-        模块里只会被用在逃生方向（KING_VIEW/EQUIP_ENHANCE/EQUIP_REFORGE 收手
-        或 leave()），任何时候都不算。
+        （从 HOME 或 KING_VIEW 点「领地」，回 MAIN_CITY）共用的同一颗按钮，
+        只能连着 `state` 一起判：从 MAIN_CITY 点才算进场。`ACTION_BACK_ARROW`
+        在这个模块里只会被用在逃生方向（EQUIP_ENHANCE/EQUIP_REFORGE 收手或
+        leave()），任何时候都不算。
         """
         if action == ACTION_BACK_ARROW:
             return False
@@ -483,12 +593,28 @@ class MiscTaskEngine:
 
         if intent.action == ACTION_REFORGE:
             self._owned_before = self._pending_owned
+            self._owned_at_last_reforge = self._pending_owned
+            self._expect_guard = self._pending_guard
             self._waiting_since = self._clock()
+        elif intent.action == ACTION_CONFIRM_HIT:
+            # 闸门放行，自动洗炼从这一刻才真正开始滚——心跳跟着重新起算，
+            # 否则 15 秒会从「点洗炼」那一刻算起，白白吃掉闸门这一来一回。
+            #
+            # **一次性**：再弹出来的那个是结果，不是闸门。
+            self._expect_guard = False
+            self._waiting_since = self._clock()
+            self._dialog_clicks += 1
         elif intent.action == ACTION_CANCEL_HIT:
-            # 弹框真的出现过，说明上一次点洗炼确实启动了；等待期到此结束，
-            # 「没启动」计数也一并清掉。
+            # 结果框处理完了，等待期到此结束，回页面比对目标。
+            #
+            # **这里不再清 `_not_started`。** 原先那句注释写着「弹框真的出现过，
+            # 说明上一次点洗炼确实启动了」——那个假设是错的：闸门弹框一分材料
+            # 都不花，于是每一轮都把计数清零，「点了没反应就收手」这道保险丝
+            # 永远烧不断（实机 2026-08-18 15:27 刷了一整屏）。现在改由「材料
+            # 到底掉没掉」说了算，见 `_decide_reforge_snapshot`。
             self._waiting_since = None
-            self._not_started = 0
+            self._expect_guard = False
+            self._dialog_clicks += 1
         elif intent.action == ACTION_REPLACE:
             if self._pending_slot is not None:
                 self._done.add(self._pending_slot)

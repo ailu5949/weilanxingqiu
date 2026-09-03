@@ -213,6 +213,8 @@ DAILY_STATES = frozenset(
         "MAIN_CITY",
         "MINE_HOME",
         "MINE_HIRE_DIALOG",
+        # 身上一个罗盘都没有时，「一键雇佣」弹出来的「获取途径」框。
+        "MINE_NO_COMPASS",
         "MINE_EXCHANGE_SHOP",
         "MINE_ITEM_PURCHASE",
         "MINE_PURCHASE_REWARD",
@@ -225,6 +227,23 @@ DAILY_STATES = frozenset(
         "IDLE_REWARD",
     }
 )
+
+#: 「这一页怎么退出去」——**只给 `engine_router` 的孤儿自愈用**。理由与
+#: `team_workflow.ESCAPE_ACTIONS` 上方那段一字不差：坐标是这里量的，退法也只有
+#: 这里知道，router 手抄一份必然漂移。
+#:
+#: **两个商店页与雇佣弹框刻意不在表里**：它们的关闭键坐标是**当场量出来的**
+#: （`ShopSnapshot.close_point`），孤儿那一帧没有快照可用，按登记坐标盲点等于
+#: 在弹框上乱点——「在弹框上乱点比不点危险得多」是这个模块自己的既定取舍。
+#: 「恭喜获得」也不在表里：它的落点按**是谁点出来的**分三处（`_reward_origin`），
+#: 孤儿那一帧同样答不上来，拿矿区那个落点去点竞技场会正好压在领币按钮上。
+ESCAPE_ACTIONS = {
+    "MINE_HOME": ACTION_BACK_ARROW,
+    "MINE_NO_COMPASS": ACTION_BACK_ARROW,
+    "ARENA": ACTION_BACK_ARROW,
+    "IDLE_REWARD": ACTION_CLOSE_IDLE_REWARD,
+    "HOME": ACTION_NAV_TERRITORY,
+}
 
 
 class DailyTaskEngine:
@@ -254,9 +273,20 @@ class DailyTaskEngine:
         #: 于是配额永远不满——**所以装配层必须接上它**，否则每天会买满配额之后
         #: 第二天…也买满，但同一天内重启程序会重新买一轮。
         self._compass_progress = compass_progress
+        #: 见过「获取途径」框＝身上一个罗盘都没有，本次启动期间不再点一键雇佣。
+        #: **挂在引擎实例上，`reset_round` 不清它**——罗盘不会自己长出来，
+        #: 每一轮重试一次只是每一轮多卡一次那个弹框。买到黄金罗盘时解除
+        #: （见 `notify_result`）：不解除就会出现「照买不误、就是不雇」，
+        #: 钻石花了、矿鼠没雇上。
+        self._no_compass = False
         self._state = ""
         self._state_version = 0
         self.reset_round()
+
+    @property
+    def no_compass(self) -> bool:
+        """本次启动期间还认不认为身上一个罗盘都没有。"""
+        return self._no_compass
 
     # ------------------------------------------------------------------ 状态
 
@@ -345,6 +375,8 @@ class DailyTaskEngine:
             return self._decide_idle_reward(state, confidence)
         if state == "MINE_HIRE_DIALOG":
             return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
+        if state == "MINE_NO_COMPASS":
+            return self._decide_no_compass(state, confidence)
         if state == "MINE_EXCHANGE_SHOP":
             return self._decide_exchange_shop(state, confidence, shop)
         if state == "MINE_ITEM_PURCHASE":
@@ -524,6 +556,25 @@ class DailyTaskEngine:
             return None
         return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
+    def _decide_no_compass(self, state: str, confidence: float) -> ActionIntent | None:
+        """「获取途径」框：身上一个罗盘都没有，`一键雇佣` 点出来的就是它。
+
+        这个框**没有关闭按钮**（只有两行「前往」，去公会商店或深海讨伐），
+        所以走的是这一页上确实存在的左下返回箭头——与矿区别处「认不出就出去」
+        同一条：出去的代价是少收一轮矿，卡在这里的代价是整条挂机断掉
+        （实机 2026-08-13 19:27、08-14 14:03、08-15 22:01 各断过一次）。
+
+        **顺手记下「没有罗盘」**，否则下一轮走到同一步会再点一次一键雇佣、
+        再弹一次这个框，每一轮都白烧一趟。
+        """
+        if not self._no_compass:
+            self._no_compass = True
+            logger.warning(
+                "身上一个罗盘都没有（「一键雇佣」弹出了「获取途径」），"
+                "本次启动期间不再点一键雇佣——兑换商店买到黄金罗盘后会自动恢复"
+            )
+        return self._leave(state, confidence, "没有罗盘，雇不了")
+
     def _decide_mine_home(
         self, state: str, confidence: float, mine: MineSnapshot | None
     ) -> ActionIntent | None:
@@ -547,6 +598,10 @@ class DailyTaskEngine:
         action = next_mine_action(mine)
         if action is MineAction.LEAVE:
             return self._leave(state, confidence, "底部没有可点的按钮，没事可做")
+        if action is MineAction.HIRE and self._no_compass:
+            # **只挡雇佣这一下，矿该收还是要收**——按钮是同一颗、轮流显示两张脸，
+            # 挡整页的话连带把收矿也停了。
+            return self._leave(state, confidence, "没有罗盘，这一轮不雇佣")
 
         name = ACTION_COLLECT_ORE if action is MineAction.COLLECT else ACTION_OPEN_HIRE
         return replace(
@@ -709,13 +764,19 @@ class DailyTaskEngine:
         self._charge_budget(intent)
         budget = self._budget_key(intent)
         if budget == "shop":
-            if intent.action == ACTION_BUY_GOLD_COMPASS and self._compass_progress:
-                self._compass_progress.record_completed()
-                logger.info(
-                    "已兑换黄金罗盘：今天第 %s 个（上限 %s）",
-                    self._compass_bought(),
-                    self._settings.mine.daily_buy_quantity,
-                )
+            if intent.action == ACTION_BUY_GOLD_COMPASS:
+                if self._no_compass:
+                    # 买到了就不再是「一个都没有」。不解除的话会出现「照买不误、
+                    # 就是不雇」——钻石花了、矿鼠没雇上，而那正是买罗盘的目的。
+                    self._no_compass = False
+                    logger.info("买到黄金罗盘，恢复一键雇佣")
+                if self._compass_progress:
+                    self._compass_progress.record_completed()
+                    logger.info(
+                        "已兑换黄金罗盘：今天第 %s 个（上限 %s）",
+                        self._compass_bought(),
+                        self._settings.mine.daily_buy_quantity,
+                    )
             elif intent.action == ACTION_CLOSE_MINE_SHOP:
                 self._shop_visited = True
             return

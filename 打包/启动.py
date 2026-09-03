@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 """打包版的入口脚本。
 
-**只做一件事：转交给配置界面。** 界面本身就是运行入口（F8 启动／暂停、
-F9 停止），所以打包版不需要命令行——这正是要打包的原因。
+**做两件事：查有效期，然后转交给配置界面。** 界面本身就是运行入口（F8 启动／
+暂停、F9 停止），所以打包版不需要命令行——这正是要打包的原因。
+
+有效期那道闸**只能接在这里**：这个文件是打包版专属入口，源码模式物理上不经过
+它，于是「仅打包版生效」不靠任何判断成立。判定与文案在 `wechat_helper.expiry`，
+弹框在 `wechat_helper.ui.expiry_notice`，两者都能脱开 Qt 单测。
 
 单独一个文件而不是直接指向 `wechat_helper/ui/__main__.py`，是因为 PyInstaller
 的入口脚本会以 `__main__` 的身份执行：直接指过去的话，那个模块里
@@ -15,6 +19,26 @@ import sys
 
 
 def main() -> int:
+    # **有效期先查，两条支路分叉之前。**
+    #
+    # 接在这里而不是 `app.main()` / `ui.main()` 里，是因为这个文件是**打包版专属
+    # 入口**：源码模式（`python -m wechat_helper`、`python -m wechat_helper.ui`、
+    # 全套单元测试）物理上不经过它，「仅打包版生效」这件事不靠任何判断成立。
+    # `expiry.is_expired()` 自己也查 `is_frozen()`，两道闸——哪天有人把这一段挪
+    # 进包内，源码模式照样不受影响。
+    #
+    # 两条支路的处置不同：命令行印字（弹框在脚本里调时压根没人看得见），
+    # 界面弹框（双击 exe 的人不看控制台）。
+    from wechat_helper import expiry
+
+    if expiry.is_expired():
+        if len(sys.argv) > 1:
+            return expiry.notify_console()
+
+        from wechat_helper.ui import expiry_notice
+
+        return expiry_notice.notify_gui()
+
     # **带参数时转交命令行入口**，最要紧的是 `--check`：
     #
     #     蔚蓝助手.exe --check
