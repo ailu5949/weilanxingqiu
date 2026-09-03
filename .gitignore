@@ -13,3 +13,11 @@ build/
 !打包/*.spec
 docs/logs.txt
 战斗记录/
+
+# 授权服务端的数据与导出件。**卡密就是要卖的库存**，进了 git 历史就只能
+# 作废整批重发，所以连带 CSV 一起挡掉。
+license_server/*.db
+license_server/*.db-wal
+license_server/*.db-shm
+license_server/data/
+license_server/*.csv

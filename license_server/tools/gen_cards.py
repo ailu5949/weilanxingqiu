@@ -1,0 +1,62 @@
+# -*- coding: utf-8 -*-
+"""批量生成卡密并导出 CSV。
+
+**CSV 是给淘宝自动发货用的**，所以第一列就是卡密本身、不带表头之外的任何装饰。
+生成与导出在同一条命令里完成：分两步的话，「生成了但没导出」和「导出了但没入库」
+这两种半截状态都会出现，而它们要到客户激活失败时才发现。
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import random
+import sqlite3
+
+from app import codes, db
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="批量生成卡密")
+    p.add_argument("--db", default="license.db")
+    p.add_argument("--tier", required=True, help="显示用的分类标识，如「月卡」")
+    p.add_argument("--days", type=int, required=True)
+    p.add_argument("--count", type=int, required=True)
+    p.add_argument("--batch", required=True, help="批次名，用来对账")
+    p.add_argument("--out", required=True, help="导出的 CSV 路径")
+    args = p.parse_args()
+
+    conn = db.connect(args.db)
+    rng = random.SystemRandom()
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+
+    生成: list[str] = []
+    while len(生成) < args.count:
+        code = codes.make_code(rng)
+        try:
+            conn.execute(
+                "INSERT INTO licenses(code,tier,days,batch,status,created_at)"
+                " VALUES(?,?,?,?,'unused',?)",
+                (code, args.tier, args.days, args.batch, now),
+            )
+        except sqlite3.IntegrityError:
+            # 只吞「撞了主键」这一种——换一个码重试就好。别的数据库错误
+            # （表不存在、磁盘满……）一旦也被吞掉，表现就是命令安静地
+            # 无限循环：len(生成) 永远追不上 args.count，也不报任何错。
+            continue
+        生成.append(code)
+    conn.commit()
+
+    with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
+        # utf-8-sig：Excel 打开不乱码，而淘宝后台多半是用 Excel 看的。
+        w = csv.writer(f)
+        w.writerow(["卡密", "类型", "天数", "批次"])
+        for code in 生成:
+            w.writerow([code, args.tier, args.days, args.batch])
+
+    print(f"已生成 {len(生成)} 张「{args.tier}」（{args.days} 天），导出到 {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
