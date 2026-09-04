@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+import pathlib
 import random
 
 from app import codes
@@ -82,3 +83,45 @@ def test_字符集长度与全部权重互质():
     n = len(codes.字符集)
     for weight in range(1, 12):
         assert math.gcd(n, weight) == 1
+
+
+class Test发卡时就挡住非法天数:
+    """一张 0 天的卡是**数据错误**，不是一种业务状态。
+
+    服务端 `licensing.first_activation` 对非正天数直接抛——那是对的（宁可当场
+    报错，也不要静静地算出一个看不出异常的到期日）。但只挡在那一端来不及：
+    `--days 0` 的手滑会造出一整批看着正常的卡，等到客户激活时报服务器错误，
+    卡已经在别人手里了。所以生成这一端也要挡。
+    """
+
+    def _跑(self, tmp_path, *参数):
+        import subprocess
+        import sys
+
+        return subprocess.run(
+            [sys.executable, "-m", "tools.gen_cards",
+             "--db", str(tmp_path / "t.db"), "--tier", "月卡",
+             "--batch", "b", "--out", str(tmp_path / "o.csv"), *参数],
+            capture_output=True, text=True, encoding="utf-8",
+            cwd=str(pathlib.Path(__file__).resolve().parents[1]),
+        )
+
+    def test_零天当场拒绝(self, tmp_path):
+        r = self._跑(tmp_path, "--days", "0", "--count", "3")
+        assert r.returncode != 0
+        assert "--days" in r.stderr
+
+    def test_负数天数当场拒绝(self, tmp_path):
+        r = self._跑(tmp_path, "--days", "-5", "--count", "3")
+        assert r.returncode != 0
+
+    def test_零张也拒绝(self, tmp_path):
+        """0 张不会造出坏卡，但它一定是手滑——安静地生成 0 张、写一个空 CSV，
+        人会以为卡已经在那儿了。"""
+        r = self._跑(tmp_path, "--days", "30", "--count", "0")
+        assert r.returncode != 0
+
+    def test_正常参数照样跑得通(self, tmp_path):
+        """挡错的同时不能把对的也挡掉——这条是上面三条的对照组。"""
+        r = self._跑(tmp_path, "--days", "30", "--count", "2")
+        assert r.returncode == 0, r.stderr

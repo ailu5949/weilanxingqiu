@@ -12,11 +12,31 @@ import csv
 import datetime as dt
 import random
 import sqlite3
+import sys
 
 from app import codes, db
 
 
+def _切utf8() -> None:
+    """把控制台切成 UTF-8。**这是这个脚本说话之前的第一件事。**
+
+    简中 Windows 控制台默认 GBK，而这个工具从提示到报错全是中文。同一个坑
+    `--check` 踩过一次（报告里那个 `⚠` 让 `print` 抛 `UnicodeEncodeError`，
+    表现是「检查完了但又报错」）。这里的症状不同但同源：调用方按 UTF-8 读它的
+    输出会读到一串乱码，而卡密生成的输出正是要被复制去对账的。
+
+    绝不抛：切不动（流被重定向成不支持 reconfigure 的对象、windowed 模式下
+    是 None）就照旧，输出难看总比工具跑不起来强。
+    """
+    for 流 in (sys.stdout, sys.stderr):
+        try:
+            流.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main() -> int:
+    _切utf8()
     p = argparse.ArgumentParser(description="批量生成卡密")
     p.add_argument("--db", default="license.db")
     p.add_argument("--tier", required=True, help="显示用的分类标识，如「月卡」")
@@ -25,6 +45,15 @@ def main() -> int:
     p.add_argument("--batch", required=True, help="批次名，用来对账")
     p.add_argument("--out", required=True, help="导出的 CSV 路径")
     args = p.parse_args()
+
+    # 卖出去的卡片天数是从这里写进库的，而服务端 `licensing` 那边把非正天数当
+    # 硬错误（一张 0 天的卡是数据错误，不是一种业务状态）。挡在这里的理由是
+    # **挡在这里才来得及**：一个 `--days 0` 的手滑会造出一整批看着正常、
+    # 卖出去之后客户一激活就报服务器错误的卡，而那时卡已经在别人手里了。
+    if args.days <= 0:
+        p.error(f"--days 必须是正整数，收到 {args.days}")
+    if args.count <= 0:
+        p.error(f"--count 必须是正整数，收到 {args.count}")
 
     conn = db.connect(args.db)
     rng = random.SystemRandom()

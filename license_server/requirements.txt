@@ -1,5 +1,20 @@
-fastapi
-uvicorn[standard]
-jinja2
-cryptography
-pytest
+# 授权服务端依赖。**版本要钉死**，理由是实测撞上过一次：
+#
+# 这台机器上装着 fastapi 0.94（2023 年）而 httpx 已经是 0.28，
+# 而 starlette 0.26 的 TestClient 是拿 `httpx.Client(app=...)` 起的
+# ——那个参数在 httpx 0.28 里被删了，于是全部接口测试整齐地报
+# `TypeError: Client.__init__() got an unexpected keyword argument 'app'`。
+# 两个包各自都装得好好的，坏的是它们的组合。
+#
+# 不钉版本的后果比这次更糟：开发机与部署容器拿到的是不同的组合，
+# 而「本地全绿、线上起不来」这种事查起来毫无头绪。要升级就整组一起升、
+# 跑一遍测试，别让 pip 每次构建替我们做决定。
+fastapi==0.141.1
+starlette==1.6.0
+uvicorn[standard]==0.35.0
+jinja2==3.1.6
+cryptography==50.0.1
+
+# 只测试用：starlette 的 TestClient 靠它发请求。
+httpx==0.28.1
+pytest==9.1.1
