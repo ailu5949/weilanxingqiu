@@ -17,11 +17,30 @@
 （`fp_disk` 变）都要扣客户一天，而那两件事跟「换了台电脑」毫无关系。
 3 选 2 让任一项单独变化都被容忍，只有三项一起变（真换了电脑）才算换机。
 
-## `NULL` 不参与比对
+## `NULL` 不参与比对——而且不能靠 `AND` 的三值逻辑去实现
 
-SQL 里 `NULL = NULL` 本来就是 NULL（假），但这里显式写出来——这条错了的
-后果最大：所有「取不到 disk」的机器会因为「都是 NULL」而两两相似度 +1，
-凑够两项就撞成一台，而日志上看不出任何异常。
+一句话：**每一项必须求值成 0 或 1，绝不能求值成 `NULL`。**
+
+初版写的是 `(列 = ? AND ? IS NOT NULL)`，注释还写着「`NULL = ?` 求值为 NULL、
+在 `+` 里当 0」。**那句话是错的**（实测 `SELECT NULL + 1 + 1` 返回 `NULL`，
+不是 2），而这个错误信念正是 bug 混进来的原因。它坏在一个不对称的方向上：
+
+| 库里 | 本次 | `列 = ?` | `? IS NOT NULL` | `AND` 的结果 |
+|---|---|---|---|---|
+| `'D1'` | `NULL` | NULL | FALSE | **FALSE**（安全） |
+| `NULL` | `'D1'` | NULL | TRUE | **NULL**（污染整个求和） |
+
+于是「首次激活时某一项读取失败（存成 NULL）、下次读到了真值」这种情况下，
+`NULL` 把 `+` 求和污染成 `NULL`，`WHERE NULL >= 2` 为假，**哪怕另外两项真的
+相同，整行也被排除**——同一台机器被判成新机器，按「每次切换扣 1 天」的规则
+真扣客户一天，而客户什么硬件都没换。而 `fingerprint.py` 明确预期读取失败
+（PowerShell 起不来、WMI 抽风），所以这条路是走得到的。
+
+反方向安全，正是这个不对称让初版那组「NULL 不参与比对」的测试没发现它——
+它只覆盖了「两边都 NULL」和安全的那个方向。（2026-09-04 评审发现）
+
+现在用 `CASE WHEN ... THEN 1 ELSE 0 END`：它对四种组合都只产出 0 或 1，
+`NULL` 传染不进来。
 
 ## 命中之后要把变了的那一项写回去
 
@@ -35,6 +54,7 @@ SQL 里 `NULL = NULL` 本来就是 NULL（假），但这里显式写出来—�
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 
@@ -48,6 +68,12 @@ import uuid
 
 #: 至少要有这么多项才敢判定。
 最少分量 = 2
+
+#: 给人看的部件名。错误消息与后台页面都用它——客服读到「disk」认不出那是
+#: 哪个零件，而这条消息出现的场合恰恰是「客户激活不了、来找客服」。
+部件中文名 = {"board": "主板", "disk": "系统盘", "guid": "系统安装标识"}
+
+logger = logging.getLogger(__name__)
 
 
 class FingerprintTooWeak(Exception):
@@ -70,8 +96,11 @@ def resolve(
     分量 = {键: fp.get(键) for 键 in 分量键}
     可用 = [键 for 键, 值 in 分量.items() if 值]
     if len(可用) < 最少分量:
+        # 用中文部件名报：客服看日志时「disk」认不出是哪个零件，而这条消息
+        # 出现的场合恰恰是「客户激活不了、来找客服」。
         raise FingerprintTooWeak(
-            f"只取到 {len(可用)} 项指纹（{'、'.join(可用) or '一项都没有'}），"
+            f"只取到 {len(可用)} 项硬件标识"
+            f"（{'、'.join(部件中文名[键] for 键 in 可用) or '一项都没有'}），"
             f"至少要 {最少分量} 项才敢判定是不是同一台机器"
         )
 
@@ -105,22 +134,43 @@ def resolve(
 def _查同一台(conn: sqlite3.Connection, 分量: dict) -> str | None:
     """相同分量数 ≥ `最少分量` 的那台机器；没有就 ``None``。
 
-    **每一项都写成 `(列 = ? AND ? IS NOT NULL)`**，后半句是必须的：本次读不到
-    的那一项要**不计入**相同数，而不是拿 NULL 去凑。SQLite 里 `NULL = ?` 求值
-    为 NULL、在 `+` 里当 0，看着也对——但那是靠三值逻辑的巧合，一旦有人把
-    `=` 改成 `IS`，两台都缺同一项的机器就会撞在一起。写出来是为了让这个意图
-    显式，而不是留给下一个人去推。
+    **每一项都用 `CASE WHEN ? IS NOT NULL AND 列 = ? THEN 1 ELSE 0 END`。**
+    两半都是必须的：`? IS NOT NULL` 让本次读不到的那一项不计入相同数（而不是
+    拿 NULL 去凑），`CASE` 让每一项**永远只产出 0 或 1**——不能靠 `AND` 的三值
+    逻辑，它在「库里 NULL、参数有值」时会产出 NULL 并污染整个求和。详见模块
+    说明里那张真值表，那是 2026-09-04 一个真 bug 的成因。
 
-    `LIMIT 1`：理论上不该有两台同时命中（那意味着数据已经脏了）。真出现时
-    取第一条，不比「随机挑一条」更糟，而报错会让客户激活不了——这里的取舍
-    与别处一致：宁可让客户能用，把脏数据留给客服查。
+    `ORDER BY first_seen`：理论上不该有两台同时命中（那意味着数据已经脏了），
+    但真出现时**必须给出确定的那一条**——没有 `ORDER BY` 时 SQLite 返回哪一行
+    是不保证的，于是同一台机器可能这次认到 A、下次认到 B，来回横跳、每次都
+    扣一天。挑最早出现的那台是任意但**稳定**的选择，而稳定才是这里要的。
+
+    多台命中时记一条告警：docstring 里说「那意味着数据已经脏了」，可要是不说
+    出来，这种脏数据就永远没人发现——而「这台机器以前见过吗」直接决定要不要
+    扣客户的钱。不报错是有意的（报错会让客户激活不了），但不能连声都不吭。
     """
-    条件 = " + ".join(f"({列} = ? AND ? IS NOT NULL)" for 列 in 分量列)
+    条件 = " + ".join(
+        # **必须求值成 0 或 1，不能是 NULL。** `(列 = ? AND ? IS NOT NULL)` 在
+        # 「库里 NULL、参数有值」时求值为 NULL（`NULL AND TRUE = NULL`），而
+        # NULL 会把整个 `+` 求和污染掉、让整行被排除——见模块说明那张表。
+        f"(CASE WHEN ? IS NOT NULL AND {列} = ? THEN 1 ELSE 0 END)"
+        for 列 in 分量列
+    )
     参数: list = []
     for 键 in 分量键:
         参数 += [分量[键], 分量[键]]
-    行 = conn.execute(
-        f"SELECT machine_id FROM machines WHERE {条件} >= ? LIMIT 1",
+    行组 = conn.execute(
+        f"SELECT machine_id FROM machines WHERE {条件} >= ? ORDER BY first_seen",
         (*参数, 最少分量),
-    ).fetchone()
-    return 行["machine_id"] if 行 is not None else None
+    ).fetchall()
+    if not 行组:
+        return None
+    if len(行组) > 1:
+        logger.warning(
+            "同一份指纹同时命中 %s 台机器（%s），说明库里已有脏数据。"
+            "按 first_seen 取最早的那台继续，请人工核对——"
+            "这一判定直接决定要不要按换机扣客户一天",
+            len(行组),
+            "、".join(r["machine_id"] for r in 行组),
+        )
+    return 行组[0]["machine_id"]
