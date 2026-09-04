@@ -13,7 +13,7 @@ import datetime as dt
 import pytest
 from fastapi.testclient import TestClient
 
-from app import codes, db, main
+from app import api, codes, db, main
 
 私钥 = base64.b64encode(b"\x01" * 32).decode()
 指纹 = {"board": "B1", "disk": "D1", "guid": "G1"}
@@ -164,6 +164,118 @@ def test_过期的卡不许被抢走_也不许扣天(client):
     assert 行["expires_at"] == 过去, "过期的卡还被扣了天"
     assert 行["days_charged"] == 0
     assert 行["switch_count"] == 0
+
+
+def test_过期的卡连机器都不该被记一笔(client):
+    """**「什么都不改」得是真的**——`machines.resolve()` 会自己 commit。
+
+    它排在过期判定前面的话，一次注定失败的激活仍然会往 `machines` 里插一条
+    从未绑定成功的孤儿记录；更糟的是，这份指纹要是恰好命中了**别的卡**已经
+    绑着的那台机器，还会顺手改掉那台的 `last_seen`／`mac_list`。
+
+    业务上不扣钱，但模块 docstring 白纸黑字写着「什么都不改」——而本项目已经
+    因为一句写错的 docstring 出过一个 Critical。（2026-09-04 评审发现）
+    """
+    code = _发卡(client)
+    _激活(client, code)
+    _改到期(client, code, dt.datetime.now(UTC) - dt.timedelta(days=1))
+    台数 = _库(client).execute("SELECT COUNT(*) c FROM machines").fetchone()["c"]
+
+    assert _激活(client, code, 另一台).json()["error"] == "expired"
+
+    assert _库(client).execute("SELECT COUNT(*) c FROM machines").fetchone()["c"] == 台数
+
+
+def test_写到一半抛异常_下一个请求不会把它顺带提交(client, monkeypatch):
+    """`app.state.conn` 是**长驻的单个连接**，所以「没提交」不等于「没发生」。
+
+    半截写入会停在那个连接**未提交的事务**里，然后被**下一个毫不相干的请求**的
+    提交顺带带走——那一笔既没人知道它存在，也查不出它是谁写的。
+    `with conn:` 异常时自动回滚。
+
+    **第二个请求是这条测试的关键。** 只做「抛异常之后查一下库里有没有」是验不到
+    的：那时半截写入本来就还没提交，另一个连接怎么查都看不见，于是有没有回滚
+    这件事完全没被区分开——实测把 `with conn:` 换成裸 `commit()`，那种写法照样
+    全绿。
+
+    引爆点选 `_来源ip`：它在 activations 那句 INSERT **之后**、bind_history 那句
+    之前被调用，正好落在写入块中间。
+    """
+    坏卡 = _发卡(client)
+    好卡 = _发卡(client)
+    monkeypatch.setattr(api, "_来源ip", lambda request: 1 / 0)
+
+    with pytest.raises(ZeroDivisionError):
+        _激活(client, 坏卡)
+
+    monkeypatch.undo()                       # 让下一个请求能正常走完并提交
+    assert _激活(client, 好卡).json()["ok"] is True
+
+    剩 = _库(client).execute(
+        "SELECT COUNT(*) c FROM activations WHERE code=?", (坏卡,)
+    ).fetchone()["c"]
+    assert 剩 == 0, "上一笔半截写入被这次提交顺带带走了"
+
+
+def test_已经换成新卡的旧卡报_code_exchanged(client):
+    """与「作废」分开说：一个要去联系卖家，一个要去用新那张。"""
+    code = _发卡(client)
+    conn = _库(client)
+    conn.execute("UPDATE licenses SET status='exchanged' WHERE code=?", (code,))
+    conn.commit()
+
+    assert _激活(client, code).json()["error"] == "code_exchanged"
+
+
+def test_check_不存在的卡报_code_not_found(client):
+    """`check` 那条路上四个 `_fail` 分支原先只有 `kicked` 有测试守着。
+
+    分支本身当时就是对的（人工验过），但**判断顺序或者提前 return 一旦被改动，
+    没有任何测试会红**——而心跳每小时走一次这条路。
+    """
+    r = client.post("/api/check", json={
+        "protocol": 1, "code": codes.make_code(), "machine_id": "M",
+        "fp": 指纹, "mac_list": [], "app_version": "1.4.0", "purpose": "heartbeat",
+    })
+    assert r.json()["error"] == "code_not_found"
+
+
+def test_check_还没激活过的卡也报_code_not_found(client):
+    """卡存在但没有 activations 行——查得到卡、查不到绑定。"""
+    code = _发卡(client)
+
+    r = client.post("/api/check", json={
+        "protocol": 1, "code": code, "machine_id": "M",
+        "fp": 指纹, "mac_list": [], "app_version": "1.4.0", "purpose": "heartbeat",
+    })
+    assert r.json()["error"] == "code_not_found"
+
+
+def test_check_作废的卡报_code_revoked(client):
+    """作废要能**当场把正在跑的那台停下来**，靠的就是这条心跳分支。"""
+    code = _发卡(client)
+    mid = _激活(client, code).json()["payload"]["machine_id"]
+    conn = _库(client)
+    conn.execute("UPDATE licenses SET status='revoked' WHERE code=?", (code,))
+    conn.commit()
+
+    r = client.post("/api/check", json={
+        "protocol": 1, "code": code, "machine_id": mid,
+        "fp": 指纹, "mac_list": [], "app_version": "1.4.0", "purpose": "heartbeat",
+    })
+    assert r.json()["error"] == "code_revoked"
+
+
+def test_check_到期之后报_expired(client):
+    code = _发卡(client)
+    mid = _激活(client, code).json()["payload"]["machine_id"]
+    _改到期(client, code, dt.datetime.now(UTC) - dt.timedelta(seconds=1))
+
+    r = client.post("/api/check", json={
+        "protocol": 1, "code": code, "machine_id": mid,
+        "fp": 指纹, "mac_list": [], "app_version": "1.4.0", "purpose": "heartbeat",
+    })
+    assert r.json()["error"] == "expired"
 
 
 def test_作废的卡报_code_revoked(client):
