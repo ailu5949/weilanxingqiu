@@ -93,3 +93,34 @@ class LicenseGate:
         elif d.error_code in 作废类错误:
             self._store.clear()
         return d
+
+
+#: 授权服务地址。**Task 14 部署时必须换成真域名**，并加一条测试钉住它不再是
+#: 这个占位值——发出去的 exe 指向一个不存在的域名时，表现是「所有人都激活不了，
+#: 而且报的是网络错误」，那句提示会把排查引向使用者的网络。
+SERVER_URL = "https://license.example.com"
+
+
+def build_default(app_version: str):
+    """按默认配置装一台门；源码模式返回 ``None``。
+
+    **返回 `None` 而不是一台「不查」的门**：一台假门会让调用方以为授权系统在跑，
+    而它其实什么都不做——那种「看着有、其实没有」正是本项目反复吃亏的形态。
+    调用方拿到 `None` 时走的是明确的源码模式分支。
+    """
+    if not enabled():
+        return None
+
+    from wechat_helper.license.client import LicenseClient
+    from wechat_helper.license.fingerprint import collect
+    from wechat_helper.license.store import LicenseStore
+    from wechat_helper.paths import runtime_root
+
+    return LicenseGate(
+        client=LicenseClient(SERVER_URL),
+        # 缓存跟着配置走（exe 外面），不进解包目录——否则每次启动都会被重建，
+        # 表现是「激活过了，重启又要重新激活」。
+        store=LicenseStore(runtime_root() / "config" / "授权.json"),
+        fingerprint=collect(),
+        app_version=app_version,
+    )

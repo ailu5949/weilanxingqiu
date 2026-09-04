@@ -104,6 +104,13 @@ class RunBar(QFrame):
         hint.setProperty("role", "dim")
         layout.addWidget(hint)
 
+        #: 授权摘要。挂机时底栏是唯一还看得见的地方，而「为什么按不动 F8」
+        #: 恰恰是使用者唯一需要知道的事——与热键注册失败那条同一路数。
+        self._license = QLabel("")
+        self._license.setProperty("role", "dim")
+        self._license.setVisible(False)
+        layout.addWidget(self._license)
+
         self._hotkey_warning = QLabel("")
         self._hotkey_warning.setProperty("role", "error")
         self._hotkey_warning.setVisible(False)
@@ -168,6 +175,20 @@ class RunBar(QFrame):
         parts = [part for part in (elapsed_text, daily_text, role_text, note) if part]
         self._meta.setText("　·　".join(parts))
         self._repolish()
+
+    def show_license(self, text: str, *, ok: bool = True) -> None:
+        """底栏那段授权摘要。`ok=False` 用错误色（授权是「按不动 F8」的原因之一）。
+
+        空文本就整个藏起来：源码模式下不查授权，在底栏留一段空白只会让人猜。
+        """
+        self._license.setText(text)
+        self._license.setVisible(bool(text))
+        self._license.setProperty("role", "dim" if ok else "error")
+        self._license.style().unpolish(self._license)
+        self._license.style().polish(self._license)
+
+    def license_text(self) -> str:
+        return self._license.text()
 
     def show_hotkey_problem(self, text: str) -> None:
         self._hotkey_warning.setText(text)

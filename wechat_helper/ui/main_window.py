@@ -43,7 +43,12 @@ from wechat_helper.config import (
 )
 from wechat_helper.daily_progress import DailyProgress
 from wechat_helper.pause_reasons import USER_REQUEST
+from license_protocol import errors as license_errors
+from wechat_helper.license import gate as license_gate
+from wechat_helper.license.heartbeat import Heartbeat, interval_from_policy
 from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.ui.page_license import LicensePage, 可以启动
+from wechat_helper.version import __version__ as APP_VERSION
 from wechat_helper.config_io import (
     detect_external_change,
     diff_count,
@@ -77,6 +82,9 @@ _PATH_LABEL_MAX_WIDTH = 560
 
 #: 左侧导航项：(内部键, 显示名)。顺序即显示顺序。
 _NAV_ITEMS = (
+    # 授权排第一：没激活时别的页都白配。排在后面的话，使用者打开软件按 F8 没反应，
+    # 而原因藏在一个要滚动才看得见的页签里。
+    ("license", "授权"),
     ("basic", "基本"),
     ("coop", "合作模式"),
     # 与合作模式并列，不在它下面：日常任务不分角色、也不消耗挑战票，
@@ -114,6 +122,17 @@ class MainWindow(QMainWindow):
         self._presets: dict[str, dict] = {}
         self._preset_saved: dict[str, dict] = {}
         self._preset_names: dict[str, str] = {}
+
+        #: 授权门。源码模式下是 `None`——**不是一台「不查」的假门**：假门会让
+        #: 调用方以为授权系统在跑而它什么都不做，那种「看着有、其实没有」正是本
+        #: 项目反复吃亏的形态。
+        self._license_gate = license_gate.build_default(APP_VERSION)
+        self._license_page = None
+        #: 心跳线程。**挂在「正在跑」上**：要防的是两台机器同时在跑，不是同时
+        #: 开着窗口；顺带把外联频率降到最低。
+        self._heartbeat = None
+        #: 最近一次授权判定。`None` = 源码模式，`可以启动()` 恒放行。
+        self._license_decision = None
 
         #: 运行状态与工作线程。controller 是界面与自动化之间唯一的共享状态。
         self._controller = RuntimeController()
@@ -441,7 +460,9 @@ class MainWindow(QMainWindow):
     def _build_pages(self) -> QWidget:
         self._stack = QStackedWidget()
         for key, label in _NAV_ITEMS:
-            if key == "basic":
+            if key == "license":
+                page = self._build_license_page()
+            elif key == "basic":
                 page = self._build_basic_page()
             elif key == "coop":
                 page = self._build_coop_page()
@@ -459,6 +480,26 @@ class MainWindow(QMainWindow):
             self._pages[key] = page
             self._stack.addWidget(page)
         return self._stack
+
+    def _build_license_page(self) -> QWidget:
+        """授权页。机器码取 `guid` 的前 16 位——够客服辨识，又不至于长到没法念。"""
+        指纹文本 = ""
+        if self._license_gate is not None:
+            指纹文本 = (self._license_gate._fp.as_payload().get("guid") or "")[:16]
+        page = LicensePage(self._license_gate, fingerprint_text=指纹文本)
+        page.授权变化.connect(self._on_license_changed)
+        self._license_page = page
+        return page
+
+    def _on_license_changed(self, decision) -> None:
+        self._license_decision = decision
+        self._refresh_run_bar()
+
+    def _license_bar_text(self) -> tuple[str, bool]:
+        """底栏那段授权摘要。源码模式返回空串——不查授权时留一段空白只会让人猜。"""
+        if self._license_gate is None or self._license_page is None:
+            return "", True
+        return self._license_page.摘要文本(), 可以启动(self._license_decision)
 
     def _build_basic_page(self) -> QWidget:
         """基本页 = 顶部保存行 + `BasicPage`。
@@ -714,6 +755,10 @@ class MainWindow(QMainWindow):
         """
         if self._config_error():
             return
+        # 授权门排在配置检查之后、真正起跑之前：这一下要现查一次，
+        # 不能用打开软件时那一次的结论——中间可能已经被别的机器抢走了。
+        if not self._check_license("start"):
+            return
         state = self._controller.state
         if state is RuntimeState.RUNNING:
             self._controller.pause(USER_REQUEST)
@@ -721,6 +766,7 @@ class MainWindow(QMainWindow):
             if self._worker is None or not self._worker.isRunning():
                 self._start_worker()
             self._controller.start()
+            self._start_heartbeat()
             if state is RuntimeState.STOPPED:
                 # 计时只清零**本次运行**。今日局数由 DailyProgress 按日期持久化，
                 # 启动/停止一律不影响它——否则按一次停止再启动就能抹掉每日上限，
@@ -729,9 +775,70 @@ class MainWindow(QMainWindow):
                 self._elapsed_running = True
         self._refresh_run_bar()
 
+    def _check_license(self, purpose: str) -> bool:
+        """现查一次授权。源码模式恒放行。
+
+        **暂停不查**：已经在跑的那一局停不停由心跳决定，而这里查的是「能不能
+        起跑」——按 F8 想暂停时被授权拦住，人会以为界面卡死了。
+        """
+        if self._license_gate is None:
+            return True
+        if self._controller.state is RuntimeState.RUNNING:
+            return True
+        决定 = self._license_gate.refresh(purpose)
+        if self._license_page is not None:
+            self._license_page.apply(决定)
+        else:
+            self._on_license_changed(决定)
+        if 可以启动(决定):
+            return True
+        self._select("license")
+        return False
+
+    def _start_heartbeat(self) -> None:
+        """起心跳。**暂停不停它**——暂停是这个程序的常态（认不出页面就暂停），
+        暂停期间被别的机器抢走会很意外；只有 F9 或关软件才算「不用了」。"""
+        if self._license_gate is None or self._heartbeat is not None:
+            return
+        载荷 = getattr(self._license_decision, "payload", None)
+        self._heartbeat = Heartbeat(
+            self._license_gate, self._on_license_lost, interval_from_policy(载荷)
+        )
+        self._heartbeat.start()
+
+    def _stop_heartbeat(self) -> None:
+        if self._heartbeat is not None:
+            self._heartbeat.stop()
+            self._heartbeat = None
+
+    def _on_license_lost(self, decision) -> None:
+        """心跳发现授权没了。**跑在后台线程里，所以只碰 controller、不碰控件。**
+
+        底栏自己有个 QTimer 每秒刷一次，状态会跟着显示出来；在这里直接改控件
+        是跨线程操作 Qt，那种崩溃时机随机、栈也指不到这儿。
+
+        **三个原因码而不是一个**：到期要去续费、被踢要去查是谁在用、别的
+        （作废、换卡、验签不过）要去「授权」页看那句具体原因——三种行动完全
+        不同，共用一句话会把排查引偏。
+
+        **原因码写成字面量、不经过一个返回字符串的函数**：
+        `tests/test_pause_reasons.py` 靠扫源码里 pause 调用的**字面量参数**来
+        保证「每一处暂停都配了中文」，绕过它等于让那道穷尽性守卫对这三条失效
+        ——而漏配文案的表现是底栏显示一个英文码，没人会注意到。
+        （那条扫描连注释里的写法都会算进去，所以这段话里不能出现示例。）
+        """
+        码 = getattr(decision, "error_code", None)
+        if 码 == license_errors.KICKED:
+            self._controller.pause("pause_license_kicked")
+        elif 码 == license_errors.EXPIRED:
+            self._controller.pause("pause_license_expired")
+        else:
+            self._controller.pause("pause_license_invalid")
+
     def stop_automation(self) -> None:
         """F9 / 停止按钮。回到未运行，**不退出窗口**。"""
         self._controller.stop()
+        self._stop_heartbeat()
         if self._worker is not None:
             self._worker.request_stop()
         self._elapsed_running = False
@@ -801,6 +908,8 @@ class MainWindow(QMainWindow):
             note=self._unsaved_note(),
             config_error=self._worker_error or self._config_error(),
         )
+        文本, 能跑 = self._license_bar_text()
+        self._run_bar.show_license(文本, ok=能跑)
 
     def _daily_text(self) -> str:
         """今日 N/M 局。读 `DailyProgress`——底栏只显示「本次运行 N 局」是不够的：
@@ -1019,6 +1128,9 @@ class MainWindow(QMainWindow):
         中断启动——热键没了三个按钮照样能点，如实提示比打不开好。
         """
         super().showEvent(event)
+        # 打开软件先查一次（spec 6.1 的 `open`）。放在热键那段前面，
+        # 免得注册失败提前 return 时把它整个跳过。
+        self._check_license("open")
         if self._hotkeys_registered:
             return
         self._hotkeys_registered = True
