@@ -100,6 +100,37 @@ class 授权页Tests(unittest.TestCase):
 
         self.assertIn("12", 页.摘要文本())
 
+    def test_刚买的三十天卡就显示三十天_不是二十九(self):
+        """**每一单都会发生的信任问题。**
+
+        30 天卡在激活那一刻还剩 29.9999 天，向下取整是 29——买家刚付完钱，
+        第一眼看到「月卡 · 还剩 29 天」。
+
+        上面那条 `test_有效时显示还剩几天` 验不到它：那里的到期日是**整 12 天**，
+        向上向下取整得数一样，「有没有零头」这一维恰好从没变过。这是本分支第六次
+        撞上同一形态——与「已获得奖励」页三张取材图碰巧全是六行是同一课。
+        """
+        刚买 = _决定(
+            state.LicenseStatus.有效, "授权有效",
+            {"tier": "月卡",
+             "expires_at": (现在 + dt.timedelta(days=30) - dt.timedelta(seconds=1)).isoformat()},
+        )
+        页 = self._页(刚买)
+        页.apply(刚买)
+
+        self.assertIn("30", 页.摘要文本().split("还剩")[-1], f"少给了一天：{页.摘要文本()}")
+
+    def test_最后不到一天时显示一天_不是零天(self):
+        """向上取整的另一头。显示「还剩 0 天」而卡其实还能用，人会以为已经废了。"""
+        快没了 = _决定(
+            state.LicenseStatus.有效, "授权有效",
+            {"tier": "月卡", "expires_at": (现在 + dt.timedelta(hours=3)).isoformat()},
+        )
+        页 = self._页(快没了)
+        页.apply(快没了)
+
+        self.assertIn("1", 页.摘要文本().split("还剩")[-1])
+
     def test_还剩几天是按注入的时钟算的(self):
         """把时钟往前拨三天，剩余天数就该跟着变——否则那个数是写死的。"""
         from wechat_helper.ui.page_license import LicensePage
