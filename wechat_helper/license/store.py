@@ -8,19 +8,14 @@
 好奇编辑过——都会得到坏文件；抛异常会让程序连激活页都打不开，那时使用者连
 「重新激活」这条路都走不了。
 
-## 时刻一律走 `_读时刻()`，不直接 `fromisoformat`
+## 时刻一律走 `license_protocol.timeutil.parse_aware`，不直接 `fromisoformat`
 
 这个文件**唯一会被改的场合就是有人想绕过回拨检测**，所以「坏水位」不是罕见
-情况，是预期情况。`fromisoformat` 有三种翻车方式，而它们的表现各不相同：
+情况，是预期情况；`fromisoformat` 的三种翻车方式见那个模块的说明。
 
-- 字符串不合法 → `ValueError`；
-- **根本不是字符串**（数字、`null`、列表）→ `TypeError`；
-- 合法但**裸**（没有时区）→ 这一步不抛，等到 `now < 水位 - 容差` 那句才抛
-  `TypeError: can't compare offset-naive and offset-aware datetimes`。
-
-第三种最容易漏——它 parse 得出来。三种一律当成「没有水位」。**方向是有意选的**：
-判成回拨会让人永远激活不了，而放过一次的代价只是这台机器多得一轮宽限，何况
-缓存文件本来就能整个删掉（spec 8.4 明说这只是抬高门槛）。
+读不出来时一律当成「没有水位」。**方向是有意选的**：判成回拨会让人永远激活
+不了，而放过一次的代价只是这台机器多得一轮宽限，何况缓存文件本来就能整个
+删掉（spec 8.4 明说这只是抬高门槛）。
 """
 from __future__ import annotations
 
@@ -29,23 +24,12 @@ import json
 import logging
 from pathlib import Path
 
+from license_protocol.timeutil import parse_aware as _读时刻
+
 logger = logging.getLogger(__name__)
 
 #: 比这更小的倒退不算回拨。NTP 校时经常往回拨几秒，按秒判会天天误报。
 时钟容差 = dt.timedelta(minutes=5)
-
-
-def _读时刻(值) -> dt.datetime | None:
-    """解析一个带时区的时刻；解析不出、或者裸的，一律 ``None``（见模块说明）。"""
-    if not isinstance(值, str):
-        return None
-    try:
-        时刻 = dt.datetime.fromisoformat(值)
-    except ValueError:
-        return None
-    if 时刻.tzinfo is None or 时刻.utcoffset() is None:
-        return None
-    return 时刻
 
 
 class LicenseStore:
