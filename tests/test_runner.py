@@ -652,7 +652,15 @@ class ForcedMergeWiringTests(unittest.TestCase):
         controller = _running_controller()
         kwargs = dict(
             merge_rules=MergeRules(
-                heroes={"安妮": HeroMergeRule(max_star=3, min_keep=1)},
+                # **这几条测的是接线，不是那道新闸。** 2026-09-06 起僵局破例不再
+                # 碾过「明确列在配置里」的英雄的保护设置，所以这里刻意**不列**
+                # 任何英雄、全走默认值——走默认值的照旧让路（出厂 `最少保留=1`
+                # 在僵局里极其常见，把它也当保护等于把这条通道整个关掉）。
+                # 列了的话测出来的就是那道闸，而接线断没断反而看不出来。
+                # 用「棋盘未满不合成」当那条「常规路径合不了、僵局能合」的
+                # 规则：它正是僵局仍然会豁免的那一条，于是这几条用例照旧只在
+                # 僵局成立时才合得动。
+                default_hero=HeroMergeRule(min_keep=0, merge_only_when_full=True),
                 min_heroes_on_board=6,
                 merge_priority=("雪姬", "安妮"),
             )
@@ -692,8 +700,13 @@ class ForcedMergeWiringTests(unittest.TestCase):
             pair = runner._merge_pair_from_slots(slots, **counts)  # noqa: SLF001
         return pair
 
-    def test_deadlocked_board_merges_despite_every_limit(self):
-        """七格坐满、只开了 7 格：星级上限、保留数量、总数门槛全部让路。"""
+    def test_deadlocked_board_merges_for_heroes_on_defaults(self):
+        """七格坐满、只开了 7 格：走默认值的英雄照旧让路。
+
+        **原名 `test_deadlocked_board_merges_despite_every_limit`。** 2026-09-06
+        之前它断言的是「全部让路」——而那正是实机上把使用者明确保护的暴风合掉的
+        那条路。现在「明确列在配置里」的英雄不再让路，没列的（走默认值）照旧。
+        """
         runner = self._runner()
         slots = [("安妮", 3), ("安妮", 3)] + [("雪姬", 4)] * 5
 
@@ -784,8 +797,15 @@ class UnlockFloorWiringTests(unittest.TestCase):
                 min_confidence=0.88,
             ),
             merge_rules=MergeRules(
-                heroes={"安妮": HeroMergeRule(max_star=3, min_keep=0)},
-                default_hero=HeroMergeRule(min_keep=0),
+                # **这几条测的是接线，不是那道新闸。** 2026-09-06 起僵局破例不再
+                # 碾过「明确列在配置里」的英雄的保护设置，所以这里刻意**不列**
+                # 任何英雄、全走默认值——走默认值的照旧让路（出厂 `最少保留=1`
+                # 在僵局里极其常见，把它也当保护等于把这条通道整个关掉）。
+                # 列了的话测出来的就是那道闸，而接线断没断反而看不出来。
+                # 用「棋盘未满不合成」当那条「常规路径合不了、僵局能合」的
+                # 规则：它正是僵局仍然会豁免的那一条，于是这几条用例照旧只在
+                # 僵局成立时才合得动。
+                default_hero=HeroMergeRule(min_keep=0, merge_only_when_full=True),
             ),
         )
 

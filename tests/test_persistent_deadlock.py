@@ -57,6 +57,7 @@ from wechat_helper.runner import PERSISTENT_STUCK_FRAMES, AutomationRunner
     None, None, ("剑仙", 1), None, ("剑仙", 1), ("雪姬", 1),
     ("安妮", 2), ("雪姬", 3), ("剑仙", 1), ("剑仙", 2), ("剑仙", 1), None,
 ]
+#: 使用者 2026-09-02 那份方案：剑仙同时配着「最少保留=4」与「棋盘未满不合成」。
 实机规则 = MergeRules(
     heroes={
         "剑仙": HeroMergeRule(max_star=3, min_keep=4, merge_only_when_full=True),
@@ -66,15 +67,33 @@ from wechat_helper.runner import PERSISTENT_STUCK_FRAMES, AutomationRunner
     merge_priority=("雪姬", "安妮", "剑仙"),
 )
 
+#: 同一盘棋，但剑仙**没有列进配置**（走默认值）。
+#:
+#: 2026-09-06 起，僵局破例不再碾过明确列出来的英雄的保护设置，所以要验「持久僵局
+#: 这条旁路本身还通不通」就必须用一份没被保护挡住的规则——否则测的是那道新闸，
+#: 不是这条旁路。
+不设保护 = MergeRules(
+    heroes={
+        # 只留「棋盘未满不合成」——它正是僵局**仍然**会豁免的那一条，所以常规
+        # 路径合不了、只有僵局能合，这条旁路的效果才看得见。
+        # 换成 `最少保留` 之类的话，2026-09-06 那道新闸会把它挡住，测出来的
+        # 就不是这条旁路了；而全都不设的话第 1 帧就合成了，同样测不到。
+        "剑仙": HeroMergeRule(min_keep=0, merge_only_when_full=True),
+        "雪姬": HeroMergeRule(min_keep=0),
+        "安妮": HeroMergeRule(min_keep=0),
+    },
+    merge_priority=("雪姬", "安妮", "剑仙"),
+)
 
-def _runner() -> AutomationRunner:
+
+def _runner(规则=None) -> AutomationRunner:
     from wechat_helper.runtime import RuntimeController
 
     runner = AutomationRunner.__new__(AutomationRunner)
     from wechat_helper.policy.battle_policy import BoardUnlockFloor
 
     runner._unlock_floor = BoardUnlockFloor()
-    runner._merge_rules = 实机规则
+    runner._merge_rules = 规则 or 实机规则
     runner._controller = RuntimeController()
     runner._stuck_streak = 0
 
@@ -94,7 +113,7 @@ def _喂一帧(runner, *, 占用: int, 本帧已解锁: int):
 
 class 持久僵局Tests(unittest.TestCase):
     def test_下界偏高时_连着若干帧就该救回来(self):
-        runner = _runner()
+        runner = _runner(不设保护)
         # 先有一帧把下界推到 11（布景被算成已解锁就是这么来的）。
         _喂一帧(runner, 占用=11, 本帧已解锁=11)
 
@@ -111,7 +130,7 @@ class 持久僵局Tests(unittest.TestCase):
 
     def test_理由要说清楚它是靠哪个数判的(self):
         """印「坐满 10/11」是自相矛盾的——看日志的人复现不出这个结论。"""
-        runner = _runner()
+        runner = _runner(不设保护)
         _喂一帧(runner, 占用=11, 本帧已解锁=11)
         for _ in range(PERSISTENT_STUCK_FRAMES):
             决策 = _喂一帧(runner, 占用=10, 本帧已解锁=10)
@@ -144,7 +163,7 @@ class 持久僵局Tests(unittest.TestCase):
 
     def test_下界本来就说坐满时走原路_不等这些帧(self):
         """下界与本帧一致时僵局照旧当场成立，一帧都不该等。"""
-        runner = _runner()
+        runner = _runner(不设保护)
 
         决策 = _喂一帧(runner, 占用=10, 本帧已解锁=10)
 
@@ -205,3 +224,37 @@ class 每局重新起算Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 破例不碾过保护设置Tests(unittest.TestCase):
+    """**这条旁路把僵局判出来了，但破例那一档不再无视使用者的设置**（2026-09-06）。
+
+    2026-09-02 那次的原始诉求是「棋盘满了、很多一星剑仙、它一直卡在那里」，
+    当时的修法是让僵局通道把剑仙合掉——而剑仙同时配着「最少保留=4，在场只有
+    3 个」。2026-09-06 使用者看到同样的通道把他保护的暴风合掉，拍板反过来：
+    **宁可这一局卡住等人回来，也不该不可逆地合掉**。
+
+    **代价就是 09-02 那个症状会回来**，这里写死它，免得下次又被当成新 bug：
+    棋盘确实会停在那儿。区别在于现在日志会点名是谁的哪一条挡着——那句话是
+    使用者唯一能拿来行动的东西（把「最少保留」调下去，或者把那个英雄从配置里
+    去掉走默认值）。
+    """
+
+    def test_剑仙被最少保留护着_就不合(self):
+        runner = _runner()          # 实机规则：剑仙 最少保留=4
+        _喂一帧(runner, 占用=11, 本帧已解锁=11)
+        for _ in range(PERSISTENT_STUCK_FRAMES):
+            决策 = _喂一帧(runner, 占用=10, 本帧已解锁=10)
+
+        self.assertIsNone(决策.pair, "又把使用者要留的剑仙合掉了")
+
+    def test_停下时要说清是谁的哪一条挡着(self):
+        """只说「凑不出任何可合的一对」的话，使用者看到的是「棋盘满了、明明有
+        一堆剑仙、程序说凑不出」——而真正该做的是去把那一项调一下。"""
+        runner = _runner()
+        _喂一帧(runner, 占用=11, 本帧已解锁=11)
+        for _ in range(PERSISTENT_STUCK_FRAMES):
+            决策 = _喂一帧(runner, 占用=10, 本帧已解锁=10)
+
+        self.assertIn("剑仙", 决策.reason)
+        self.assertIn("最少保留", 决策.reason)

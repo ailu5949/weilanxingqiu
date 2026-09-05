@@ -426,6 +426,10 @@ def decide_merge(
 
     # 逐对筛出「满足全部配置限制」的候选，同时记下每个被挡下的候选的原因。
     allowed: dict[tuple[str, int], list[int]] = {}
+    #: 僵局破例那一档能动的候选（只豁免「棋盘未满不合成」，见下面的说明）。
+    僵局可破: dict[tuple[str, int], list[int]] = {}
+    #: 被使用者的设置保护住的英雄 → 第一条挡它的理由，用来把话说清楚。
+    受保护: dict[str, str] = {}
     rejected: list[str] = []
     for (hero, star), indexes in sorted(mergeable.items()):
         if len(indexes) < 2:
@@ -455,6 +459,24 @@ def decide_merge(
             whys.append(f"总星级已达 {total_star[hero]}/{rule.max_total_star}")
         if rule.merge_only_when_full and not board_full:
             whys.append("棋盘未满不合成")
+        # **僵局破例那一档也要守住这些设置，只放行「棋盘未满不合成」。**
+        # 僵局的前提就是坐满，那条规则的条件本来就满足了，继续拿它挡是自相矛盾
+        # （2026-09-02 实机正是这么卡死的：下界比本帧高，`board_full` 算成 False）。
+        # 其余三条挡的都是**不可逆**的后果——合掉使用者要留的、合出他不想要的
+        # 星级、越过总星级上限。使用者拍板（2026-09-06）：宁可这一局卡住等人
+        # 回来，也不该破例把它们合掉。
+        #
+        # **只认使用者在配置界面上明确列出来的英雄**（`rules.heroes` 里有它）。
+        # 走 `default_hero` 的那些不算——出厂默认 `最少保留=1`，而「在场只有 2 个」
+        # 在僵局里极其常见，把默认值也当成保护等于把这条通道整个关掉，而那正是
+        # 它存在要防的事（坐满 → 召唤不进去 → 格子永远开不到 12 → 整局报废）。
+        僵局硬拦 = (
+            [w for w in whys if w != "棋盘未满不合成"] if hero in rules.heroes else []
+        )
+        if not 僵局硬拦:
+            僵局可破[(hero, star)] = indexes
+        else:
+            受保护.setdefault(hero, 僵局硬拦[0])
         if not whys:
             allowed[(hero, star)] = indexes
         else:
@@ -514,6 +536,16 @@ def decide_merge(
             continue
         wildcard_pool[(hero, star)] = indexes
 
+    # **与星级无关的保护要单独算一遍。** 上面那一轮只走了「星级读得出」的候选，
+    # 一个英雄要是整片星级都读不出，它压根不会出现在那里——而僵局最后一档的
+    # 盲拖恰恰只挑这种英雄。不补这一遍的话，那道过滤在最该起作用的场合是空的。
+    for hero, count in on_board.items():
+        if hero in 受保护 or hero not in rules.heroes:
+            continue
+        rule = rules.for_hero(hero)
+        if count - _MERGE_CONSUMES < rule.min_keep:
+            受保护[hero] = f"最少保留={rule.min_keep}，在场只有 {count} 个"
+
     frozen_rejected = tuple(rejected)
 
     # 1. 棋盘僵局：坐满了、格子又没开满 12——不合成就再也召唤不了。
@@ -561,7 +593,10 @@ def decide_merge(
                 forced=True,
                 rejected=frozen_rejected,
             )
-        picked = _pick_pair(mergeable, rules.merge_priority)
+        # **第三档：放宽，但不碾过使用者明确配的保护。** 这一档原先直接拿
+        # `mergeable` 挑，无视全部逐英雄限制——实机 2026-09-06 01:07:04 于是出现
+        # 同一行日志里「破例合 暴风1星」与「暴风1星被挡（最少保留=3）」并排。
+        picked = _pick_pair(僵局可破, rules.merge_priority)
         if picked is None:
             # 最后一档：星级读不出来的格子，同英雄两个凑一对**盲拖**。
             #
@@ -573,12 +608,25 @@ def decide_merge(
             # 盲拖的代价有上限且已经量过：使用者确认两个 4 星拖到一起**什么都
             # 不发生、原地弹回**。最坏是白拖一次，而不动是这一局彻底报废。
             # 仍然只在同一个英雄内部配对——不同英雄本来就合不了，那才是纯白点。
-            blind = _blind_pairs(slots)
+            # 盲拖同样不碰受保护的英雄：星级不明时更该保守——万一那一对正是
+            # 使用者要留的，合掉了不可逆，而「白拖一次」的代价论证不覆盖这种。
+            blind = {
+                键: 位 for 键, 位 in _blind_pairs(slots).items() if 键[0] not in 受保护
+            }
             picked = _pick_pair(blind, rules.merge_priority)
             if picked is None:
+                # **说清是被谁的哪条设置挡住的。** 只说「凑不出任何可合的一对」
+                # 的话，使用者看到的是「棋盘满了、明明有两个暴风、程序说凑不出」
+                # ——而真正该做的是去把那一项调一下。日志缺的那一句，恰恰是他
+                # 唯一需要的那一句。
+                挡 = "；".join(f"{h}（{因}）" for h, 因 in sorted(受保护.items()))
+                护 = f"；剩下的都被你的设置护着：{挡}" if 挡 else ""
                 return MergeDecision(
                     pair=None,
-                    reason=f"棋盘僵局（{僵局说明}）但凑不出任何可合的一对（4 星不可合成）",
+                    reason=(
+                        f"棋盘僵局（{僵局说明}）但凑不出任何可合的一对"
+                        f"（4 星不可合成）{护}"
+                    ),
                     forced=True,
                     rejected=frozen_rejected,
                 )
