@@ -461,19 +461,32 @@ class 合成优先级Tests(unittest.TestCase):
 
 
 class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
-    """棋盘坐满、格子又没开满 12 时**强制合成**——这是最高优先级规则。
+    """棋盘坐满、格子又没开满 12 时**强制合成**。
 
-    为什么必须有这条：格子要靠召唤解锁（每召唤 5 次随机开 1 格），而召唤需要
-    空格。棋盘一旦坐满，不合成就再也召唤不了，格子永远停在当前数量。而
-    `max_star_by_hero`/`min_keep_by_hero`/`max_total_star_by_hero` 这些限制**恰恰
-    可能把所有合成都堵死**——用户设这些配置时并不会想到它们合起来会锁死棋盘。
+    为什么要有这条：格子要靠召唤解锁（每召唤 5 次随机开 1 格），而召唤需要空格。
+    棋盘一旦坐满，不合成就再也召唤不了，格子永远停在当前数量。
 
-    因此这条规则凌驾于上述全部配置之上。唯一仍然生效的是游戏硬规则：4 星
-    不可合成（那不是配置，是游戏本身不允许）。
+    ## 2026-09-06 翻转：它不再凌驾于逐英雄的保护设置之上
 
-    选谁合：按 `merge_priority` 从前往后取第一个**有同星级对**的英雄，在它内部
-    **先合低星**；列表里的英雄都没有可合的对，再退回其余英雄（同样先合低星），
-    否则这条打破僵局的规则自己就会僵住。
+    **原先这条规则无视全部配置**，理由写在上面那段里：使用者设那些限制时不会
+    想到它们合起来会锁死棋盘。那个理由本身没错，但代价估错了——
+
+    实机 2026-09-06 01:07:04，使用者给暴风配了「最少保留=3」而场上只有 3 个，
+    于是同一行日志里出现了自相矛盾的两半：
+
+        没有合法候选，破例合 暴风1星以免棋盘锁死｜被挡下：暴风1星被挡（最少保留=3）
+
+    而那一局的棋盘其实**没有真的坐满**——是识别把布景塔和一个空格都算成了占用。
+    也就是说：一个不可逆的错误合成，起因是一次可恢复的读数错误。
+
+    **使用者拍板：宁可这一局卡住等人回来，也不该不可逆地合掉他要留的英雄。**
+    合成不可逆，而「卡住」是可逆的——他回来按一下就继续。
+
+    **唯一仍然让路的是「棋盘未满不合成」**：僵局的前提就是坐满，那条规则的条件
+    本来就满足了，继续拿它挡是自相矛盾（2026-09-02 那次实机正是这么卡死的）。
+
+    残留代价照实记：三条保护恰好把所有候选堵死时，这一局确实会停在那儿——
+    日志会点名是谁的哪一条挡着，那句话是使用者唯一能拿来行动的东西。
     """
 
     @staticmethod
@@ -481,7 +494,8 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
         """构造一个「坐满且格子没开满」的局面：7 格全占，未开满 12。"""
         return list(slots)
 
-    def test_forced_merge_overrides_the_star_cap(self):
+    def test_最高星级不再让路(self):
+        """原名 `test_forced_merge_overrides_the_star_cap`，断言已翻转。"""
         slots = self._full(*([("安妮", 3)] * 2 + [("雪姬", 4)] * 5))
 
         pair = find_merge_pair(
@@ -491,9 +505,9 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
             unlocked_slots=7,
         )
 
-        self.assertEqual(pair, (0, 1), msg="棋盘锁死时上限必须让路")
+        self.assertIsNone(pair, msg="合出了使用者明确不要的 4 星，而且不可逆")
 
-    def test_forced_merge_overrides_the_reservation(self):
+    def test_最少保留不再让路(self):
         slots = self._full(*([("雪姬", 1)] * 2 + [("暴风", 4)] * 5))
 
         pair = find_merge_pair(
@@ -503,9 +517,9 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
             unlocked_slots=7,
         )
 
-        self.assertEqual(pair, (0, 1))
+        self.assertIsNone(pair)
 
-    def test_forced_merge_overrides_the_total_star_budget(self):
+    def test_总星级上限不再让路(self):
         slots = self._full(*([("暴风", 3)] * 2 + [("雪姬", 4)] * 5))
 
         pair = find_merge_pair(
@@ -515,7 +529,7 @@ class ForcedMergeWhenBoardIsStuckTests(unittest.TestCase):
             unlocked_slots=7,
         )
 
-        self.assertEqual(pair, (0, 1))
+        self.assertIsNone(pair)
 
     def test_four_star_is_still_not_mergeable(self):
         """4 星不可合成是游戏硬规则，不是配置，强制合成也绕不过去。"""
@@ -702,8 +716,15 @@ class ForcedMergeStillPrefersLegalPairsTests(unittest.TestCase):
     哪怕那一对违反了使用者的设置，而当时场上另有完全合法的一对可以合。
 
     「让路」的本意是**别让棋盘锁死**，不是「破例越多越好」。因此分两轮：
-    先在满足全部设置的候选里按优先级挑，一个都没有时才放开限制。两种情况下
-    都保证「只要存在可合的对就一定能合」，打破僵局的能力没有减弱。
+    先在满足全部设置的候选里按优先级挑，一个都没有时才放宽。
+
+    **2026-09-06：第二轮放宽的幅度收窄了。** 它原先无视全部逐英雄限制，现在只
+    豁免「棋盘未满不合成」（僵局的前提就是坐满，那条的条件本来就满足了），而
+    「最高星级／最少保留／总星级上限」对**明确列在配置里的英雄**继续生效——
+    那三条挡的都是不可逆的后果。于是「只要存在可合的对就一定能合」这句不再成立：
+    全被保护时这一局会停在那儿，日志点名是谁的哪一条挡着。使用者拍板的取舍是
+    「卡住可逆，合掉不可逆」。**走默认值的英雄不算保护**，否则出厂的
+    `最少保留=1` 会把这条通道整个关掉。
     """
 
     @staticmethod
@@ -727,13 +748,28 @@ class ForcedMergeStillPrefersLegalPairsTests(unittest.TestCase):
             pair, (2, 3), msg="河掌柜那对完全合法，不该为了优先级去破暴风的星级上限"
         )
 
-    def test_still_breaks_the_rules_when_nothing_legal_is_left(self):
-        """没有合法的对时照旧破例——否则棋盘就真锁死了。"""
+    def test_明确配了最高星级时_宁可停下也不破例(self):
+        """原名 `test_still_breaks_the_rules_when_nothing_legal_is_left`，断言已翻转。
+
+        场上只剩两个 3 星暴风，而使用者把暴风的最高星级配成了 3——合掉就得到
+        一个他明确说不要的 4 星，而且不可逆。这一局停在这儿，等他回来处理。
+        """
         slots = [("暴风", 3), ("暴风", 3)] + [("雪姬", 4)] * 5
 
         pair = find_merge_pair(slots, self._rules(), heroes_on_board=7, unlocked_slots=7)
 
-        self.assertEqual(pair, (0, 1))
+        self.assertIsNone(pair)
+
+    def test_没明确配的英雄照旧破例(self):
+        """收窄的只是「明确列在配置里的英雄」那一部分，通道本身还在。
+
+        不留这一条的话，上面那次翻转看着就像把僵局通道整个关掉了。
+        """
+        slots = [("哪吒", 3), ("哪吒", 3)] + [("雪姬", 4)] * 5
+
+        pair = find_merge_pair(slots, self._rules(), heroes_on_board=7, unlocked_slots=7)
+
+        self.assertEqual(pair, (0, 1), "哪吒没列在配置里，走默认值，照旧让路")
 
 
 class MergeDecisionExplanationTests(unittest.TestCase):
@@ -1386,3 +1422,152 @@ class 英雄数下限压过费用倒挂Tests(unittest.TestCase):
         )
 
         self.assertEqual(choose_battle_action(snapshot), "upgrade")
+
+
+class 僵局破例也要守住保护设置Tests(unittest.TestCase):
+    """**僵局破例曾经无视全部逐英雄限制，那一档太狠了。**
+
+    实机 2026-09-06 01:07:04：使用者给暴风配了「最少保留=3」，场上只有 3 个，
+    规则明确挡着；而僵局通道照样把它合掉了，日志写着
+
+        没有合法候选，破例合 暴风1星以免棋盘锁死｜被挡下：暴风1星被挡（最少保留=3）
+
+    ——同一行里，前半句说要合，后半句说不该合。合成不可逆，而使用者设「最少保留」
+    正是为了留住这几个。
+
+    **使用者拍板（2026-09-06）：宁可这一局卡住等人回来，也不该不可逆地合掉。**
+
+    唯一的例外是「棋盘未满不合成」：僵局的前提就是坐满，那条规则的条件本来就
+    满足了，继续拿它挡是自相矛盾——2026-09-02 那次实机正是这么卡死的
+    （`board_full` 按下界算成 False，而僵局按本帧算成 True）。
+    """
+
+    #: 坐满 4/4、未开满 12：僵局成立。
+    _满 = dict(heroes_on_board=4, unlocked_slots=4)
+
+    def test_最少保留挡得住破例(self):
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1), ("海王", 2)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"暴风": HeroMergeRule(min_keep=3)}),
+            **self._满,
+        )
+
+        self.assertIsNone(d.pair, f"破例把受保护的暴风合掉了：{d.reason}")
+
+    def test_最高星级挡得住破例(self):
+        slots = [("暴风", 3), ("暴风", 3), ("海王", 2), ("雪姬", 1)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"暴风": HeroMergeRule(max_star=3, min_keep=0)}),
+            **self._满,
+        )
+
+        self.assertIsNone(d.pair, f"合出了使用者不想要的 4 星：{d.reason}")
+
+    def test_总星级上限挡得住破例(self):
+        slots = [("暴风", 2), ("暴风", 2), ("暴风", 2), ("海王", 1)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"暴风": HeroMergeRule(min_keep=0, max_total_star=6)}),
+            **self._满,
+        )
+
+        self.assertIsNone(d.pair, f"越过了总星级上限：{d.reason}")
+
+    def test_棋盘未满不合成在僵局里不算挡(self):
+        """**这一条与上面三条刻意相反。** 僵局的前提就是坐满，这条规则的条件
+        本来就满足了；继续拿它挡是自相矛盾，而 2026-09-02 那次实机就是这么
+        卡死的（下界比本帧高，`board_full` 算成 False）。
+        """
+        slots = [("暴风", 1), ("暴风", 1), ("海王", 2), ("雪姬", 1)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"暴风": HeroMergeRule(min_keep=0, merge_only_when_full=True)}),
+            heroes_on_board=4,
+            unlocked_slots=4,
+            board_stuck=True,
+            stuck_note="连着 12 帧读到坐满 4/4——下界更高",
+        )
+
+        self.assertEqual(d.pair, (0, 1), f"棋盘明明是满的，却还拿这条挡：{d.reason}")
+
+    def test_没配保护时行为一如从前(self):
+        """闸只该挡住**明确配过**的英雄。把默认设置的也挡掉，等于把僵局通道关了。"""
+        slots = [("暴风", 1), ("暴风", 1), ("海王", 2), ("雪姬", 1)]
+
+        d = decide_merge(slots, MergeRules(default_hero=HeroMergeRule(min_keep=0)), **self._满)
+
+        self.assertEqual(d.pair, (0, 1))
+        self.assertTrue(d.forced)
+
+    def test_合法的那一对照样优先(self):
+        """受保护的英雄被跳过之后，别人还合得动就该合别人，不该整盘停下。"""
+        slots = [("暴风", 1), ("暴风", 1), ("海王", 1), ("海王", 1)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(
+                merge_priority=("暴风", "海王"),
+                heroes={"暴风": HeroMergeRule(min_keep=3), "海王": HeroMergeRule(min_keep=0)},
+            ),
+            **self._满,
+        )
+
+        self.assertEqual(d.pair, (2, 3), f"该合海王，结果：{d.reason}")
+
+    def test_盲拖也不碰受保护的英雄(self):
+        """**这一格最容易漏，而它恰恰是最该拦的。**
+
+        `受保护` 是从「星级读得出的候选」那一轮攒起来的；一个英雄要是**整片星级
+        都读不出**，它压根不会出现在那一轮里，于是那份名单是空的、盲拖照拖不误
+        ——而星级不明时更该保守：万一那一对正是使用者要留的，合掉了不可逆，
+        而「白拖一次」那套代价论证根本不覆盖这种情况。
+
+        所以「在场几个」这类**与星级无关**的规则必须单独算一遍。
+        """
+        slots = [("暴风", None), ("暴风", None), ("海王", 4), ("雪姬", 4)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"暴风": HeroMergeRule(min_keep=3)}),
+            **self._满,
+        )
+
+        self.assertIsNone(d.pair, f"盲拖把受保护的暴风拖到一起了：{d.reason}")
+
+    def test_没被保护时盲拖照旧(self):
+        """收窄的只是受保护的那些，僵局最后一档本身还在。"""
+        slots = [("哪吒", None), ("哪吒", None), ("海王", 4), ("雪姬", 4)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(
+                heroes={"暴风": HeroMergeRule(min_keep=3)},
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
+            **self._满,
+        )
+
+        self.assertEqual(d.pair, (0, 1))
+
+    def test_全被保护时要说清是谁挡的(self):
+        """**这一句是使用者唯一能拿来行动的东西。**
+
+        只说「凑不出任何可合的一对」的话，人看到的是「棋盘满了、明明有两个暴风、
+        程序说凑不出」——而真正该做的是去把那一项调一下。
+        """
+        slots = [("暴风", 1), ("暴风", 1), ("暴风", 1), ("海王", 2)]
+
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"暴风": HeroMergeRule(min_keep=3)}),
+            **self._满,
+        )
+
+        self.assertIn("暴风", d.reason)
+        self.assertIn("最少保留", d.reason)
