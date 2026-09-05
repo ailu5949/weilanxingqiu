@@ -280,3 +280,118 @@ class 皮肤子目录Tests(unittest.TestCase):
         detector = HeroDetector.build()
 
         self.assertNotIn("棋盘+英雄", {t.hero for t in detector._templates})
+
+
+def _形状(名: str, 亮: int = 210):
+    """造一张只在**形状**上不同的小图。
+
+    **不能只改灰度值。** `TM_CCOEFF_NORMED` 对亮度的线性变化免疫（`MINE_HOME`
+    那一课），三张只差亮度的图会全部拿到 1.000，领先幅度恒为 0——那样测出来的
+    不是这道闸，是这条性质。
+    """
+    import numpy as np
+
+    a = np.full((20, 20), 40, dtype=np.uint8)
+    if 名 == "方":
+        a[6:14, 6:14] = 亮
+    elif 名 == "斜":
+        for i in range(16):
+            a[2 + i, 2 + i] = 亮
+    elif 名 == "竖":
+        a[2:18, 9:11] = 亮
+    return a
+
+
+def _画面(形: str):
+    """把某个形状摆进一张 60×60 的背景里，位置与搜索窗对得上。"""
+    import numpy as np
+    from PIL import Image
+
+    底 = np.full((60, 60), 40, dtype=np.uint8)
+    底[20:40, 20:40] = _形状(形)
+    return Image.fromarray(底).convert("RGB")
+
+
+class 领先幅度门槛Tests(unittest.TestCase):
+    """**认错比认不出危险得多**，而身份识别一度是本仓库唯一没有这道闸的匹配器。
+
+    星级识别（0.60 + 领先 0.10）、技能卡识别（领先 0.10）、难度层字模都有；
+    只有它光看绝对分 0.45。后果实测过：2026-09-06 01:07 那一局里
+
+        格5: 暴风1星=0.50  安妮1星=0.47   ← 领先 0.032
+        格8: 哪吒3星=0.46  剑仙1星=0.44   ← 领先 0.029，绝对分只比门槛高 0.01
+        格9: 哪吒3星=0.58  剑仙1星=0.51   ← 领先 0.064
+
+    这三格基本是抛硬币。而错答会直接进配对：程序以为「两个海王1星」，拖到一起，
+    游戏不认、什么都没发生，棋盘因此不变 → 连着 12 帧 → 僵局成立 → 破例合掉
+    使用者明确保护的暴风。使用者看到的是「一直拿天使去跟海王合」，而日志里写着
+    「合 海王1星」——两句都没错，错的是中间那个身份。
+
+    **门槛按空隙取中 0.04**：已知判错 0.005，疑似判错 0.029/0.032，而已知判对
+    最低是 0.055（`暴风一列要认得住Tests` 的格 5，使用者亲自标注过）——0.032 与
+    0.055 之间那段就是空隙。73 格语料上判错从 1 降到 0，判对 67→66。
+
+    **它救不了全部，这一点要说清楚。** 格 9 那次领先 0.064，比已知正例的 0.055
+    还高——没有任何门槛能把它和那个正确答案分开。与技能卡模板那次一字不差：
+    **模板偏弱要重新取材，不能靠继续调门槛去凑**。
+    """
+
+    def _detector(self, **kw):
+        from wechat_helper.hero_detector import HeroDetector, _Template
+        import numpy as np
+
+        return HeroDetector(
+            templates=(
+                _Template(hero="甲", star=1, image=_形状("方")),
+                _Template(hero="乙", star=1, image=_形状("斜")),
+            ),
+            **kw,
+        )
+
+    def test_领先不足就认不出(self):
+        """两个候选咬在一起时，报「不知道」而不是报一个碰巧高一点点的。"""
+        from wechat_helper.vision import Region
+
+        det = self._detector(min_margin=0.95)      # 高得离谱，任何领先都不够
+
+        self.assertIsNone(det.identify(_画面("方"), Region(0.33, 0.33, 0.33, 0.33)))
+
+    def test_领先够就照常认(self):
+        """闸只该挡住咬在一起的那些，不能把本来分得很开的也砍掉。"""
+        from wechat_helper.vision import Region
+
+        det = self._detector(min_margin=0.0)
+        身份 = det.identify(_画面("方"), Region(0.33, 0.33, 0.33, 0.33))
+
+        self.assertIsNotNone(身份)
+        self.assertEqual(身份.hero, "甲")
+
+    def test_默认门槛不是零(self):
+        """默认值得真的生效——调用方几乎全都不传它。"""
+        from wechat_helper.hero_detector import DEFAULT_MIN_MARGIN, HeroDetector
+
+        self.assertGreater(DEFAULT_MIN_MARGIN, 0.0)
+        self.assertEqual(HeroDetector.build()._min_margin, DEFAULT_MIN_MARGIN)
+
+    def test_同一个英雄的两张模板不算互相领先(self):
+        """一个英雄有 1~4 星、朝左朝右、还可能有皮肤，**次高分往往是它自己**。
+
+        拿自己的另一张模板当竞争对手的话，模板越全的英雄越容易被判成「认不出」
+        ——那正好把事情反过来了。次高分只能在**别的英雄**里取。
+        """
+        from wechat_helper.hero_detector import HeroDetector, _Template
+        from wechat_helper.vision import Region
+
+        det = HeroDetector(
+            templates=(
+                _Template(hero="甲", star=1, image=_形状("方")),
+                _Template(hero="甲", star=2, image=_形状("方", 205)),  # 同一个英雄，分数咬得极近
+                _Template(hero="乙", star=1, image=_形状("斜")),
+            ),
+            min_margin=0.30,
+        )
+
+        身份 = det.identify(_画面("方"), Region(0.33, 0.33, 0.33, 0.33))
+
+        self.assertIsNotNone(身份, "被自己的另一张模板挤掉了")
+        self.assertEqual(身份.hero, "甲")
