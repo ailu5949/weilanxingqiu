@@ -53,6 +53,37 @@ SEARCH_PADDING = 0.35
 #: 识别阈值：低于此分视为认不出，返回 ``None`` 而不是勉强给一个英雄。
 DEFAULT_MATCH_THRESHOLD = 0.45
 
+#: 冠军必须比**别的英雄**里的最高分领先这么多，否则报「认不出」。
+#:
+#: **认错比认不出危险得多**，而这里一度是本仓库唯一没有这道闸的匹配器——星级
+#: 识别（0.60 + 领先 0.10）、技能卡识别（领先 0.10）、难度层字模都有。后果实测于
+#: 2026-09-06 01:07：`暴风 0.50 / 安妮 0.47`、`哪吒 0.46 / 剑仙 0.44` 这种
+#: 几乎是抛硬币的判定照样被当成确定答案，而错答直接进配对——程序以为「两个海王
+#: 1星」拖到一起，游戏不认、什么都没发生，棋盘因此不变，连着十几帧之后僵局成立，
+#: 破例合掉了使用者明确保护的暴风。使用者看到的是「一直拿天使去跟海王合」，
+#: 而日志写着「合 海王1星」：两句都没错，错的是中间那个身份。
+#:
+#: **0.04 的依据是两簇之间的空隙，不是贴着谁定的**：
+#:
+#:     已知判错：0.005（河掌柜→安妮，73 格语料里唯一的错答）
+#:     疑似判错：0.029、0.032（上面格 8、格 5）
+#:     ────────────── 空隙 0.032 ~ 0.055 ──────────────
+#:     已知判对：0.055（`暴风一列要认得住Tests` 的格 5，使用者亲自标注过）
+#:
+#: 取中点 0.04。73 格语料上：0 → 判对 67 判错 1；0.04 → 判对 66 判错 **0**；
+#: 再往上 0.08 → 65/0、0.12 → 60/0（断崖）。
+#:
+#: **两簇是重叠的，这道闸救不了全部。** 格 9 那次（哪吒 0.58 / 剑仙 0.51，
+#: 领先 0.064，而联合判定说它是天使）比已知正例的 0.055 还高——**没有任何门槛
+#: 能把它和那个正确答案分开**。与技能卡模板那次一字不差：
+#: **模板偏弱要重新取材，不能靠继续调门槛去凑**。天使只有朝左三张、没有 4 星，
+#: 海王目录下只有「圣诞老人」皮肤没有原版，这两处是真正该补的。
+#:
+#: **次高分只能在别的英雄里取。** 一个英雄有 1~4 星、朝左朝右、还可能有皮肤，
+#: 次高分往往是它自己的另一张模板；拿它当竞争对手的话，模板越全的英雄越容易被
+#: 判成「认不出」——正好把事情反过来。
+DEFAULT_MIN_MARGIN = 0.04
+
 _TEMPLATE_NAME = re.compile(r"^(?P<hero>.+)_(?P<star>[1-4])星_(?:朝左|朝右)\.png$")
 
 
@@ -99,12 +130,14 @@ class HeroDetector:
         *,
         templates: tuple[_Template, ...],
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        min_margin: float = DEFAULT_MIN_MARGIN,
         padding: float = SEARCH_PADDING,
     ) -> None:
         if not templates:
             raise ValueError("没有可用的英雄模板")
         self._templates = templates
         self._threshold = threshold
+        self._min_margin = min_margin
         self._padding = padding
 
     @classmethod
@@ -180,6 +213,7 @@ class HeroDetector:
     ) -> HeroIdentity | None:
         window = self._search_window(gray, slot)
         best: HeroIdentity | None = None
+        最高分: dict[str, float] = {}
         命中框: tuple[int, int, int, int] | None = None
         for template in self._templates:
             if (
@@ -189,10 +223,15 @@ class HeroDetector:
                 continue
             结果 = cv2.matchTemplate(window, template.image, cv2.TM_CCOEFF_NORMED)
             _低, score, _低位, 位 = cv2.minMaxLoc(结果)
+            最高分[template.hero] = max(最高分.get(template.hero, -1.0), float(score))
             if best is None or score > best.score:
                 best = HeroIdentity(hero=template.hero, score=float(score))
                 命中框 = (位[0], 位[1], template.image.shape[1], template.image.shape[0])
         if best is None or best.score < self._threshold:
+            return None
+        # 领先幅度：次高分只在**别的英雄**里取，见 `DEFAULT_MIN_MARGIN`。
+        次高 = max((v for h, v in 最高分.items() if h != best.hero), default=0.0)
+        if best.score - 次高 < self._min_margin:
             return None
         if best.hero == ANGEL and rgb is not None and 命中框 is not None:
             if self._looks_like_wildcard(rgb, slot, 命中框):
