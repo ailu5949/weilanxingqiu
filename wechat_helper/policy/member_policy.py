@@ -147,6 +147,15 @@ class RecruitSnapshot:
     #: 位置和行高本来就是视觉层量出来的，同一处来源不会各算各的。
     scroll_from: tuple[int, int] | None = None
     scroll_to: tuple[int, int] | None = None
+    #: 底部「合作模式 / 保卫宠物」切换条上亮着的是不是合作模式（游戏 2026-09 更新
+    #: 后才有）。``None`` = 两半都不亮，即旧版界面、没有这条切换。
+    #:
+    #: 保卫宠物亮着时列表里是**别的玩法**的队伍，抢进去就是去打保卫宠物。
+    coop_tab_selected: bool | None = None
+    #: 「选择难度」控件**实际所在**的中心。游戏 2026-09 更新把它往上挪了 60 像素
+    #: （参考尺度），原位置变成了合作模式/保卫宠物切换条的中缝——所以点在量出来
+    #: 的地方，不点登记坐标。``None`` 时退回登记坐标（只在手搓快照的测试里出现）。
+    picker_point: tuple[int, int] | None = None
 
 
 def next_layer_to_tick(

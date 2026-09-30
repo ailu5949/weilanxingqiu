@@ -74,11 +74,17 @@ DEFAULT_SCREENSHOT_ROOT = _project_root() / "用户游戏截图"
 
 @dataclass(frozen=True)
 class AnchorSpec:
-    """一个页面锚点的定义：名称 + 相对区域 + 模板来源截图。"""
+    """一个页面锚点的定义：名称 + 相对区域 + 模板来源截图。
+
+    `search_padding` 是该锚点单独的搜索余量（相对画面宽高的比例），仅对
+    **个别**位置会整体偏移的锚点放宽——固定位置的锚点一律用全局默认值
+    :data:`ANCHOR_SEARCH_PADDING`，为 ``None`` 即表示沿用全局值。
+    """
 
     name: str
     region: Region
     source_image: str
+    search_padding: float | None = None
 
 
 @dataclass(frozen=True)
@@ -169,7 +175,19 @@ def _parse_anchor(state: str, value: object) -> AnchorSpec:
 
     region = _parse_region(state, name, value.get("region"))
 
-    return AnchorSpec(name=name, region=region, source_image=source_image)
+    search_padding = value.get("search_padding")
+    if search_padding is not None:
+        if not _is_number(search_padding) or not (0.0 <= float(search_padding) <= 1.0):
+            raise ConfigError(
+                f"状态「{state}」锚点「{name}」的 search_padding 必须是 0.0～1.0 之间的数字"
+            )
+
+    return AnchorSpec(
+        name=name,
+        region=region,
+        source_image=source_image,
+        search_padding=None if search_padding is None else float(search_padding),
+    )
 
 
 def _parse_state(state: str, value: object, *, default_min_confidence: float) -> PageStateSignature:
@@ -333,7 +351,11 @@ class AnchorPageClassifier:
                     _anchor_key(state, anchor.name),
                     anchor.region,
                     threshold=signature.min_confidence,
-                    padding=ANCHOR_SEARCH_PADDING,
+                    padding=(
+                        anchor.search_padding
+                        if anchor.search_padding is not None
+                        else ANCHOR_SEARCH_PADDING
+                    ),
                 )
                 if detection is not None:
                     hits[anchor.name] = detection

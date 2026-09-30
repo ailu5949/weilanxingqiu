@@ -32,10 +32,11 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from wechat_helper.console import use_utf8_output
 from wechat_helper.paths import is_frozen
+from wechat_helper.trial import first_battle_on
 
 #: 有效期最后一天（含当天）。这个数是对使用者的承诺，与发行说明里写给朋友的
 #: 那一天必须一致，所以测试**钉死**它——别的版本号类断言刻意不钉具体值，这条相反。
@@ -64,11 +65,40 @@ def update_notice() -> str:
     return f"当前软件版本 {__version__}，存在新版本，需覆盖更新程序后重启。"
 
 
+#: 试用期天数：**从首次战斗那天起算，含首日**。``None`` = 不带试用期（出厂那个包）。
+#:
+#: 按包注入，不在这里手改：`打包/助手.spec` 按环境变量生成一个运行时钩子，
+#: 由它在程序起来之前设这个值。**手改常量再打包是个已经踩过的坑**——PyInstaller
+#: 会缓存分析结果，改了数不 `--clean` 就会打出一个内容是旧值的包，而当时的症状是
+#: 「源码怎么看都对，只有包里那份是旧的」。两个包轮流改同一个数必然重演。
+TRIAL_DAYS: int | None = None
+
+
+def trial_expired(today: date) -> bool:
+    """试用期用完了吗。没设天数、或者还没打过第一局，都是「没用完」。
+
+    **还没打过第一局就不拦**：装好还没用，试用期压根还没开始计。
+    """
+    days = TRIAL_DAYS
+    if not days:
+        return False
+    started = first_battle_on()
+    if started is None:
+        return False
+    return today > started + timedelta(days=days - 1)
+
+
 def is_expired(today: date | None = None) -> bool:
-    """打包版且已过 `EXPIRES_ON` 才为真。源码模式恒为假，见模块说明。"""
+    """打包版且**两道闸任一**到了才为真。源码模式恒为假，见模块说明。
+
+    两道闸哪个先到算哪个：`EXPIRES_ON` 是绝对到期日（对使用者的承诺，不随包变），
+    `TRIAL_DAYS` 是从首次战斗起算的试用期（按包注入）。绝对那道**保留着**——
+    它是旧包停下来的兜底，而试用期只管「这一份发出去的拷贝能用多久」。
+    """
     if not is_frozen():
         return False
-    return (today or date.today()) > EXPIRES_ON
+    今天 = today or date.today()
+    return 今天 > EXPIRES_ON or trial_expired(今天)
 
 
 def notify_console() -> int:

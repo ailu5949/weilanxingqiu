@@ -500,6 +500,9 @@ class AutomationRunner:
             # 等不到就重新招一个。
             ACTION_KICK_TEAMMATE,
             ACTION_ENTER_COOP_MODE,
+            ACTION_PICK_COOP_MODE,
+            ACTION_DISMISS_SINGLE_CARD,
+            ACTION_SELECT_COOP_TAB,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
             ACTION_CONFIRM_DOUBLE_REWARD,
@@ -525,9 +528,11 @@ class AutomationRunner:
             ACTION_CLAIM_IDLE_REWARD,
             ACTION_CLOSE_ARENA_REWARD,
             ACTION_CLOSE_IDLE_REWARD,
+            ACTION_CLOSE_MODE_SELECT,
             ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_CONFIRM_HIRE,
             ACTION_ENTER_ARENA,
+            ACTION_PICK_ARENA_MODE,
             ACTION_ENTER_IDLE_REWARD,
             ACTION_ENTER_MINE,
             ACTION_OPEN_MINE_SHOP,
@@ -568,6 +573,15 @@ class AutomationRunner:
         clickable = (
             ACTION_RETURN_TO_TERRITORY,
             ACTION_ENTER_COOP_MODE,
+            # 游戏 2026-09 更新后领地页两个入口都先弹「模式选择」框：点左侧那张卡
+            # 才进原来的页面，点空白处关掉。三个都是固定坐标。
+            ACTION_PICK_COOP_MODE,
+            ACTION_PICK_ARENA_MODE,
+            ACTION_CLOSE_MODE_SELECT,
+            # 战斗中弹出的单卡浮窗，点一下才消失。
+            ACTION_DISMISS_SINGLE_CARD,
+            # 招募频道底部新多出来的「合作模式 / 保卫宠物」切换条。
+            ACTION_SELECT_COOP_TAB,
             ACTION_START_CHALLENGE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_PUBLISH_RECRUIT,
@@ -885,6 +899,15 @@ class AutomationRunner:
                 self._archive.note(
                     ANOMALY_SKILL_CARD, frame, f"{state}｜认不出：{missing}｜认得出：{known}"
                 )
+
+        if state == BATTLE_STATE:
+            # 试用期的计时起点是**首次战斗**，就记在这里——认到战斗页是一局必经
+            # 的事，不需要新增任何识别。这一段刻意**不记日志**（使用者要求：权限
+            # 相关的东西只控制打开时那句提示），也不参与任何决策；源码模式下
+            # `mark_first_battle` 自己查 `is_frozen()`，什么都不做。
+            from wechat_helper.trial import mark_first_battle
+
+            mark_first_battle()
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
 
@@ -1285,13 +1308,19 @@ class AutomationRunner:
                 return None
             return (round(point[0] * scale_x), round(point[1] * scale_y))
 
-        from dataclasses import replace as _replace
+        from dataclasses import fields as _fields, replace as _replace
 
+        # **按字段名反查，不手抄**，理由与 `_scale_points` 一字不差：原先这里手写着
+        # join_point / scroll_from / scroll_to 三个，2026-09-12 后加的 `picker_point`
+        # （「选择难度」挪了位置之后改成点实测点）就不会被换算——使用者那台
+        # 583x1079 的窗口上会偏上 30 多像素，而点击照常 executed。
         return _replace(
             recruit,
-            join_point=convert(recruit.join_point),
-            scroll_from=convert(recruit.scroll_from),
-            scroll_to=convert(recruit.scroll_to),
+            **{
+                field.name: convert(getattr(recruit, field.name))
+                for field in _fields(recruit)
+                if "point" in field.name or field.name.startswith("scroll_")
+            },
             visible_layers=tuple(
                 _replace(row, point=convert(row.point)) for row in recruit.visible_layers
             ),

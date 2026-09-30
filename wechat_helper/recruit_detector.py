@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -56,6 +57,18 @@ JOIN_MATCH_LIMIT = 6
 
 #: 「选择难度」控件在不在的阈值。实测有控件 0.948~1.000，无控件账号 0.209。
 PICKER_MATCH_THRESHOLD = 0.60
+
+#: 「合作模式 / 保卫宠物」切换条：亮着的那一半是金黄底（RGB 约 221,196,106），
+#: 另一半是灰底。判「亮」看黄色像素占比。
+#:
+#: 新版截图上亮的一半 0.883、灰的一半 0.000；旧版界面那块地方原先是米色的
+#: 「选择难度」控件，两半都 ≤ 0.027（饱和度不够，进不了掩码）。门槛取在空隙
+#: 中间偏低一侧——一半过线、另一半没过线才下结论，两半都过或都不过一律报
+#: 「没有这条切换」。
+COOP_TAB_YELLOW_RATIO = 0.40
+_YELLOW_HUE = (15, 30)  # OpenCV 的 H 是 0~179
+_YELLOW_MIN_SAT = 90
+_YELLOW_MIN_VALUE = 150
 #: 行形态（彩虹/第）的阈值。实测正例 0.849~1.000，另一形态 0.360~0.437。
 FORM_MATCH_THRESHOLD = 0.60
 #: 数字字模的阈值。实测正例恒为 1.000（含跨采集），次高 0.762。
@@ -308,23 +321,67 @@ class RecruitDetector:
         # 「弹框开着没有」改由页面状态回答：只有 `RECRUIT_DIFFICULTY_PICKER`
         # 那一支会去拖。
         scroll_from, scroll_to = self._scroll_gesture(frame)
+        picker_point = self._picker_point(frame)
         return RecruitSnapshot(
-            picker_present=self._picker_present(frame),
+            picker_present=picker_point is not None,
+            picker_point=picker_point,
             join_point=self._join_point(frame),
             visible_layers=rows,
             scroll_from=scroll_from,
             scroll_to=scroll_to,
+            coop_tab_selected=self._coop_tab_selected(frame),
         )
 
-    def _picker_present(self, frame: Image.Image) -> bool:
-        detection = self._matcher.match_tolerant(
-            frame,
-            "选择难度控件",
-            self._regions["选择难度控件"],
-            threshold=PICKER_MATCH_THRESHOLD,
-            padding=0.02,
+    def _yellow_ratio(self, frame: Image.Image, region_name: str) -> float:
+        rgb = np.asarray(frame.convert("RGB"))
+        left, top, right, bottom = self._regions[region_name].to_pixels(
+            rgb.shape[1], rgb.shape[0]
         )
-        return detection is not None
+        block = rgb[top:bottom, left:right]
+        if block.size == 0:
+            return 0.0
+        hsv = cv2.cvtColor(np.ascontiguousarray(block), cv2.COLOR_RGB2HSV)
+        hue, sat, value = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        mask = (
+            (hue >= _YELLOW_HUE[0])
+            & (hue <= _YELLOW_HUE[1])
+            & (sat >= _YELLOW_MIN_SAT)
+            & (value >= _YELLOW_MIN_VALUE)
+        )
+        return float(mask.mean())
+
+    def _coop_tab_selected(self, frame: Image.Image) -> bool | None:
+        """底部切换条亮着的是哪一半。见 `COOP_TAB_YELLOW_RATIO`。"""
+        coop = self._yellow_ratio(frame, "招募频道合作模式页签") >= COOP_TAB_YELLOW_RATIO
+        pet = self._yellow_ratio(frame, "招募频道保卫宠物页签") >= COOP_TAB_YELLOW_RATIO
+        if coop == pet:
+            return None
+        return coop
+
+    def _picker_point(self, frame: Image.Image) -> tuple[int, int] | None:
+        """「选择难度」控件的中心；这一帧上没有就是 ``None``。
+
+        **新旧两个位置都找，新版在前。** 游戏 2026-09 更新把它往上挪了整 60 像素
+        （参考尺度），原位置现在是「合作模式 / 保卫宠物」切换条——模板在那里只有
+        0.22，于是原先那一句 `picker_present` 判成 False，程序走了「账号没有难度
+        控件 → 不限难度」，配了彩虹1~4层却直接连点「加入」（实机 2026-09-12 01:39）。
+        同一个模板在新位置上是 0.893。
+
+        交出的是**实测中心**而不是区域中心：引擎照它点，而不是照登记坐标点——
+        登记坐标在新版上正好落在切换条的中缝，点下去可能切到保卫宠物。
+        """
+        for region_name in ("选择难度控件_新版", "选择难度控件"):
+            detection = self._matcher.match_tolerant(
+                frame,
+                "选择难度控件",
+                self._regions[region_name],
+                threshold=PICKER_MATCH_THRESHOLD,
+                padding=0.02,
+            )
+            if detection is not None:
+                left, top, right, bottom = detection.box
+                return ((left + right) // 2, (top + bottom) // 2)
+        return None
 
     def _join_point(self, frame: Image.Image) -> tuple[int, int] | None:
         """最底部那个**完整**「加入」按钮的中心。

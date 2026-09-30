@@ -87,7 +87,7 @@ from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import TeamMode
 #: 左下返回箭头是**三处共用的同一颗**（合作模式待机页、组队大厅、矿区页），
 #: 所以只登记一个动作名、一处坐标，权威在 `daily_workflow`。
-from wechat_helper.daily_workflow import ACTION_BACK_ARROW
+from wechat_helper.daily_workflow import ACTION_BACK_ARROW, ACTION_CLOSE_MODE_SELECT
 from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
@@ -132,6 +132,18 @@ logger = logging.getLogger(__name__)
 ACTION_RETURN_TO_TERRITORY = "领地按钮"
 #: 主城状态下点击"合作模式"入口，对应 config/regions.json 中的同名区域。
 ACTION_ENTER_COOP_MODE = "主城合作模式入口"
+#: 游戏 2026-09 更新后，点「合作模式」入口不再直接进待机页，先弹「模式选择」框
+#: （左「合作模式」／右「保卫宠物」）。**点左侧那张**才是原来的合作挑战待机页。
+#:
+#: 与竞技场那个框的左侧卡片坐标相同，却是两个动作名：两个框上是两张不同的卡，
+#: 日志上要说得出点的是哪一张。
+ACTION_PICK_COOP_MODE = "模式选择合作模式卡片"
+#: 战斗中弹出的「单卡浮窗」（套装徽标集满后那张紫色标题条的大卡）。**点一下才会
+#: 消失**，所以点卡片正中。使用者 2026-09-11：「发现单卡的就先点一下再说」。
+ACTION_DISMISS_SINGLE_CARD = "单卡浮窗点击"
+#: 招募频道底部「合作模式 / 保卫宠物」切换条上的「合作模式」那一半（游戏 2026-09
+#: 更新后才有）。保卫宠物亮着时先点它，列表里才是合作模式的队伍。
+ACTION_SELECT_COOP_TAB = "招募频道合作模式页签"
 #: 合作模式待机页点击"开始挑战"，对应 config/regions.json 中的
 #: "合作模式开始挑战" 区域。
 ACTION_START_CHALLENGE = "合作模式开始挑战"
@@ -360,6 +372,8 @@ MEMBER_IN_TEAM_STATES = frozenset(
         "MEMBER_WAITING",
         "BATTLE",
         "BOSS_CHEST",
+        # 盖在战斗页上的单卡浮窗——还在打，漏掉的话会被当成「被请离了」。
+        "SINGLE_CARD_POPUP",
         "VICTORY_RESULT",
         "FAILURE_RESULT",
         # 领双倍奖励那两页也还在队里，漏掉的话「被请离了」会误判成立。
@@ -478,6 +492,10 @@ TEAM_STATES = (
             # 进副本之前
             "HOME",
             "MAIN_CITY",
+            # 领地页「合作模式」入口点下去先弹的框；竞技场那个版本也认领——
+            # 返回键退回来可能落在它上面，认领了却不给下一步就是静默卡死。
+            "MODE_SELECT_COOP",
+            "MODE_SELECT_ARENA",
             "COOP_IDLE",
             "TEAM_LOBBY_EMPTY",
             "TEAM_READY",
@@ -489,6 +507,7 @@ TEAM_STATES = (
             # 战斗与结算
             "BATTLE",
             "BOSS_CHEST",
+            "SINGLE_CARD_POPUP",
             "VICTORY_RESULT",
             "FAILURE_RESULT",
             "DOUBLE_REWARD_CONFIRM",
@@ -513,6 +532,8 @@ TEAM_STATES = (
 #: **战斗中、等队友、结算页刻意不在表里**：票在开局时就扣掉了，中途走人白赔
 #: 一张，而它们对应的「退出去」本来就该是打完这一局。那几页宁可停下来让人知道。
 ESCAPE_ACTIONS = {
+    # 关掉它就回到领地页。竞技场那个版本登记在 `daily_workflow.ESCAPE_ACTIONS`。
+    "MODE_SELECT_COOP": ACTION_CLOSE_MODE_SELECT,
     "COOP_IDLE": ACTION_BACK_ARROW,
     "TEAM_LOBBY_EMPTY": ACTION_BACK_ARROW,
     # 聊天窗是浮层，左下那颗返回箭头压在暗层下面但确实在（见招募频道那张取材图）。
@@ -630,7 +651,8 @@ class TeamWorkflowEngine:
 
     状态转移（本引擎负责的范围）::
 
-        MAIN_CITY        --点击「合作模式」-->     COOP_IDLE
+        MAIN_CITY        --点击「合作模式」-->     MODE_SELECT_COOP
+        MODE_SELECT_COOP --点击左侧「合作模式」--> COOP_IDLE
         COOP_IDLE         --点击「开始挑战」-->      TEAM_LOBBY_EMPTY
         TEAM_LOBBY_EMPTY  --点击「邀请」-->          INVITE_DIALOG
         INVITE_DIALOG     --点击「发布招募」(一次)-->  INVITE_DIALOG
@@ -1036,6 +1058,17 @@ class TeamWorkflowEngine:
         invite_dialog=None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
+        # 「模式选择」框两条路线处置相同，放在分派之前，免得两处各写一份。
+        if state == "MODE_SELECT_COOP":
+            return self._make_intent(ACTION_PICK_COOP_MODE, state, confidence)
+        if state == "MODE_SELECT_ARENA":
+            # 合作模式不认得竞技场那一页，点进去就是另一个没人管的地方。关掉它，
+            # 落回领地页再点合作模式入口。
+            return self._make_intent(ACTION_CLOSE_MODE_SELECT, state, confidence)
+        if state == "SINGLE_CARD_POPUP":
+            # 不点就一直挡着战斗页。**不设点击上限**：点了还在就再点，与宝箱页
+            # 「没关掉再等一会儿重试」同一个路数；门控自带冷却，不会连点刷屏。
+            return self._make_intent(ACTION_DISMISS_SINGLE_CARD, state, confidence)
         if self._team_mode is TeamMode.MEMBER_JOIN:
             return self._decide_member_join(
                 state, confidence, cards, battle, recruit, member_waiting, result
@@ -1197,9 +1230,36 @@ class TeamWorkflowEngine:
             self._log_wait_once("招募频道这一帧没读出内容，等下一帧")
             return None
 
+        if recruit.coop_tab_selected is False:
+            # 保卫宠物亮着：列表里是**别的玩法**的队伍，抢进去就是去打保卫宠物。
+            # 先切回来，这一帧什么都不抢。不设上限——点一个页签点不动不会有
+            # 任何副作用，而在切回来之前**绝不点加入**，那才是要守住的东西。
+            self._log_wait_once(
+                "招募频道底部亮着的是「保卫宠物」，先切回「合作模式」再抢队", important=True
+            )
+            return self._make_intent(ACTION_SELECT_COOP_TAB, state, confidence)
+
         if not self.session.difficulty_filtered:
             if difficulty_filter_applies(recruit.picker_present, self._difficulty_layers):
-                return self._make_intent(ACTION_OPEN_DIFFICULTY_PICKER, state, confidence)
+                intent = self._make_intent(ACTION_OPEN_DIFFICULTY_PICKER, state, confidence)
+                if recruit.picker_point is not None:
+                    # 点在量出来的地方：新版把它挪了，登记坐标落在切换条中缝上。
+                    intent = replace(intent, kind=ActionKind.CLICK_AT, point=recruit.picker_point)
+                return intent
+            if self._difficulty_layers and recruit.coop_tab_selected is not None:
+                # **临时刹车**（2026-09-12）：新版界面（底部有合作模式/保卫宠物
+                # 切换条）把「选择难度」往上挪了，识别层在新位置上认不出它。
+                # 「认不出」在这里**不等于**「账号没有这个控件」——下面那条
+                # 「跳过筛选直接抢」是给真没有控件的低等级账号的，放行的话就会
+                # 抢进使用者明确不要的层（实机 01:39，配了彩虹1~4层却直接连点
+                # 加入）。等新版难度弹框有了截图、能真正去勾，再拆掉这一段。
+                self._log_wait_once(
+                    "配了难度层（%s）却认不出「选择难度」——游戏更新后这个按钮挪了"
+                    "位置，程序还没适配；为了不抢进别的层，先不抢队"
+                    % "、".join(self._difficulty_layers),
+                    important=True,
+                )
+                return None
             # 跳过筛选是个**有后果的决定**（这一轮会抢到任意难度的队伍），
             # 静默跳过的话，日志里只看到「点加入」，看的人根本不知道筛选没做。
             # 实机第一次跑正是这样：配了第10~12层，却直接开始抢队。

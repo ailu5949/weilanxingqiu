@@ -364,6 +364,10 @@ class ActionStringCollisionTests(unittest.TestCase):
             # `misc_workflow` 直接 `from daily_workflow import ACTION_BACK_ARROW`
             # 复用，不是另起一份同名字符串——两处引用的是同一个对象。
             "左下返回箭头",
+            # 「模式选择」框底部那行「点击空白处关闭」。竞技场版与合作模式版两个框
+            # 在同一位置，`team_workflow` 直接 `from daily_workflow import
+            # ACTION_CLOSE_MODE_SELECT` 复用，同一个对象、同一处坐标。
+            "模式选择空白处",
         }
     )
 

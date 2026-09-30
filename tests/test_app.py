@@ -65,7 +65,10 @@ class PreflightTests(unittest.TestCase):
         # 那条布景兜底恰好够得着它（合出来的 4 星落在原本就占用的格上，从没空过），
         # 代价是场面被少算一格。方向安全，但别忘了它还在。
         # 拿到一张含 4 星天使的完整战斗截图时，身份与星级一起补，然后划掉这一条。
-        _已知缺口: set[tuple[str, int]] = {("天使", 4)}
+        #
+        # 2026-09-11 加孙悟空，同一种情形：2026-09-09 那 31 张截图里没有 4 星孙悟空，
+        # 见 `tests/test_wukong_assets.py` 的模块说明。
+        _已知缺口: set[tuple[str, int]] = {("天使", 4), ("孙悟空", 4)}
         self.assertEqual(
             report["star_class_covered"],
             len(heroes()) * 4 - len(_已知缺口),

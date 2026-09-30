@@ -46,6 +46,8 @@ _EXPECTED_STATE_FILES = (
     ("UPGRADE_SELECTION", "Windows图7_强化选择.png"),
     # 英雄升满星时弹出的另一种强化面板：标题不同、且没有刷新按钮。
     ("UPGRADE_BONUS_SELECTION", "测试/满星额外技能_安妮.png"),
+    # 套装徽标集满后弹出的单卡浮窗，点一下才消失。见 `test_single_card_popup`。
+    ("SINGLE_CARD_POPUP", "孙悟空/ScreenShot_2026-09-09_142946_782.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），
@@ -59,7 +61,9 @@ _EXPECTED_STATE_FILES = (
     ("HOME", "windows图10_游戏主页面.png"),
     # 以下四个是队员路线。MEMBER_WAITING 与 TEAM_READY 版式极像（同位置的
     # 「退队」/「请离」、同一个「方案」图标），分开靠的是挑战按钮那一块。
-    ("MEMBER_WAITING", "组队当队员/加入队伍后.png"),
+    # 游戏 2026-09 更新把「合作券由队长提供」从按钮上方挪到了按钮下方，参考图
+    # 改用新布局（旧图「加入队伍后.png」仍供「退队二字」「方案图标」两个锚点）。
+    ("MEMBER_WAITING", "组队当队员/加入队伍后_合作券文字移到按钮下方.png"),
     ("RECRUIT_CHANNEL", "组队当队员/聊天窗_招募频道.png"),
     ("RECRUIT_DIFFICULTY_PICKER", "组队当队员/初始进入的难度选择.png"),
     ("CHAT_OTHER_CHANNEL", "组队当队员/聊天窗_公会频道.png"),
@@ -71,6 +75,10 @@ _EXPECTED_STATE_FILES = (
     # 日常任务顺手领的那两样。竞技场页在领地页左上角；「挂机奖励」是首页那只
     # 黄金猪点开的弹框，两种样子（有可领的、没可领的）共用一个状态。
     ("ARENA", "竞技场/02左下角那一大块区域点击即可获取竞技币.png"),
+    # 游戏更新后领地页两个入口都先弹「模式选择」框，点左侧那张卡才进原来的页面。
+    # 两个框共用标题，唯一的区分度是卡片名，所以是两个状态，见 `test_mode_select`。
+    ("MODE_SELECT_ARENA", "模式选择/点巅峰决斗后弹出，点左侧竞技场.png"),
+    ("MODE_SELECT_COOP", "模式选择/点合作模式后弹出，点左侧合作模式.png"),
     (
         "IDLE_REWARD",
         "挂机奖励/02挂机奖励领取页，当前显示有可以领取的奖励.png",
@@ -718,12 +726,14 @@ class 彩虹层的队员等待页也要认得出Tests(unittest.TestCase):
     当锚点，本局刷新一用完，同一个面板就认不出来了。
     """
 
-    #: 队员等待页的四张：非彩虹一张、彩虹两张（未准备/已准备）、接受邀请后一张。
-    _队员四张 = (
-        "用户游戏截图/组队当队员/加入队伍后.png",
-        "用户游戏截图/组队当队员/彩虹2层，队员未准备状态.png",
-        "用户游戏截图/组队当队员/彩虹2层当队员已准备.png",
-        "用户游戏截图/接受组队邀请/03邀请列表点接受则进入队员组队已匹配页面，队员在右侧.png",
+    #: 队员等待页的两张：都是游戏 2026-09 更新后的新布局，取自实机两次不同的
+    #: 暂停留档（玩家列表、计时等动态内容不同，锚点区域逐像素相同）。一张建
+    #: 模板、一张留出验证。彩虹层（准备/取消准备）与接受邀请后的新布局参考图
+    #: 尚未拿到，旧布局那四张（加入队伍后／彩虹2层未准备／彩虹2层已准备／
+    #: 接受邀请后）已随更新失效，不再参与本测试。
+    _队员两张 = (
+        "用户游戏截图/组队当队员/加入队伍后_合作券文字移到按钮下方.png",
+        "用户游戏截图/组队当队员/加入队伍后_合作券文字移到按钮下方_留出.png",
     )
 
     #: 队长视角的三张。版式极像（同位置的「请离」、同一个「方案」图标），
@@ -746,8 +756,8 @@ class 彩虹层的队员等待页也要认得出Tests(unittest.TestCase):
         with Image.open(path) as image:
             return self.classifier.classify(image.convert("RGB")).state
 
-    def test_四张队员等待页都判成MEMBER_WAITING(self):
-        for path in self._队员四张:
+    def test_两张队员等待页都判成MEMBER_WAITING(self):
+        for path in self._队员两张:
             with self.subTest(截图=path):
                 self.assertEqual(self._state(path), "MEMBER_WAITING")
 

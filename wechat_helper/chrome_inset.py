@@ -94,18 +94,25 @@ def measure_top_chrome(
     if window.size == 0:
         return InsetMeasurement(None, "画面太矮，量不了")
 
-    peak = int(np.argmax(window)) + 1
-    strength = float(diff[peak])
     median = float(np.median(window))
-    if (
-        abs(peak - top) > EDGE_ROW_TOLERANCE
-        or strength < max(median * EDGE_STRENGTH_RATIO, EDGE_STRENGTH_FLOOR)
-    ):
+    # **只问反推出来那一行，不问「整条带里最强的是哪一行」。**
+    #
+    # 几何那一步已经指名了是哪一行，像素这一步要回答的只是「那一行上有没有一条
+    # 硬边」。原先的写法是「带内最强的一行必须正好落在那儿」，而**游戏画面里
+    # 本来就有比壳更硬的横边**：结算页顶部那条横幅实测行间差 206~255，而壳与
+    # 画面的交界只有 12~198。于是谁在带内更强纯看首帧停在哪一页——实测 40 张
+    # 实机底图各贴一条 37 像素的真壳，33 张（82%）被判成「没有断层」而拒绝裁边。
+    # **「有时能过」比「一定过不去」难查得多**，而这个功能一旦不生效，后果是
+    # 坐标整体偏一条标签栏、点击照常 `executed`、日志一个字都看不出来。
+    低 = max(top - EDGE_ROW_TOLERANCE, 1)
+    高 = min(top + EDGE_ROW_TOLERANCE, height - 1)
+    peak = 低 + int(np.argmax(diff[低 : 高 + 1]))
+    strength = float(diff[peak])
+    if strength < max(median * EDGE_STRENGTH_RATIO, EDGE_STRENGTH_FLOOR):
         return InsetMeasurement(
             None,
-            f"第 {top} 行上没有断层（那一带最强的一条在第 {peak} 行，"
-            f"强度 {strength:.1f}、周围中位数 {median:.1f}）"
-            "——多出来的那 {} 像素不像一条壳，不敢裁".format(top),
+            f"第 {top} 行上没有断层（那一行附近最强只有 {strength:.1f}，"
+            f"周围中位数 {median:.1f}）——多出来的那 {top} 像素不像一条壳，不敢裁",
         )
 
     return InsetMeasurement(

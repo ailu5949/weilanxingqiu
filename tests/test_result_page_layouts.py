@@ -59,6 +59,14 @@ _RAINBOW = _SHOTS / "彩虹关卡胜利结算，需要先开宝箱.png"
 #: **同一个 bug 的更早一次**（整颗按钮当模板时只有 0.7991，比 08-16 那张还低）。
 _PURPLE_TICKET = _SHOTS / "胜利结算_双倍奖励_紫色券.png"
 _PURPLE_TICKET_2 = _SHOTS / "胜利结算_双倍奖励_紫色券2.png"
+#: 彩虹层胜利结算的又一档版式：左上角「统计图标」整体上移了约 25 像素。
+#: 这五张都是实机留档（从 `cache/未识别页面/` 搬来的，实机 2026-09-15~16
+#: 一连 5 次判 UNKNOWN、20 秒宽限过后暂停）。统计图标在标称区域里只有
+#: 0.789（差 0.011 过不了 0.80 的门槛），3 个锚点只中 2 个。**留出集**——
+#: 不做字模、不改锚点区域，只用来验「给统计图标加宽搜索余量」够不够。
+_SHIFTED_ICON_FRAMES = tuple(
+    _SHOTS / f"胜利结算_统计图标上移_{n}.png" for n in range(1, 6)
+)
 
 
 def _frame(path: Path) -> Image.Image:
@@ -104,6 +112,31 @@ class 两种版式都要认得出Tests(unittest.TestCase):
         result = self.classifier.classify(_frame(_FAILURE))
 
         self.assertEqual(result.state, "FAILURE_RESULT")
+
+
+class 统计图标上移的彩虹胜利页Tests(unittest.TestCase):
+    """彩虹层胜利结算还有一档版式：左上角「统计图标」整体上移了约 25 像素。
+
+    固定位置的锚点靠全局 `ANCHOR_SEARCH_PADDING`（0.02，598 宽画面上约 12
+    像素）吸收缩放误差，够不着这个 25 像素的偏移——统计图标在标称区域里只有
+    0.789，差 0.011 过不了 0.80 的门槛，3 个锚点只中 2 个，页面判成 UNKNOWN、
+    20 秒宽限过后暂停。给「统计图标」这一个锚点单独加宽搜索余量（search_padding
+    = 0.035）就够得着，而别的锚点不动——全局加宽会让锚点在画面里到处找相似
+    图案，把平移容错变成误判来源。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        signatures = load_page_signatures()
+        cls.classifier = AnchorPageClassifier(
+            signatures, build_anchor_matcher(signatures, screenshot_root=_SHOTS)
+        )
+
+    def test_统计图标上移的彩虹胜利页照样认得出(self):
+        for path in _SHIFTED_ICON_FRAMES:
+            with self.subTest(截图=path.name):
+                result = self.classifier.classify(_frame(path))
+                self.assertEqual(result.state, "VICTORY_RESULT")
 
 
 class 返回按钮两种版式都要点得中Tests(unittest.TestCase):

@@ -221,3 +221,55 @@ class 装配层接线Tests(unittest.TestCase):
         assembled.step._capture(1234)
 
         self.assertEqual(self.win.client_insets(), {})
+
+
+class 不许取决于停在哪一页Tests(unittest.TestCase):
+    """壳的交界比游戏自己那条横边弱，于是「带内最强的一行」把它一票否决了。
+
+    像素那一步原先问的是「整条搜索带里最强的一行，是不是落在反推出来那一行上」。
+    但几何那一步**已经指名了是哪一行**，该问的只是「那一行上有没有断层」——
+    游戏画面里本来就有比壳更硬的横边（结算页顶部那条横幅实测强度 206~255，而壳
+    与画面的交界只有 12~198），于是谁在带内更强，纯看首帧停在哪一页。
+
+    实测：40 张正好 598x1116 的实机底图，各贴上一条 37 像素的真壳（颜色取自使用者
+    2026-09-12 那张雷电截图顶部的平均色），**33 张（82%）被判成「第 37 行上没有
+    断层」而拒绝裁边**。剩下 7 张碰巧过关，只因为那几页的交界恰好就是带内最强的
+    一行——`Windows图1/3/5` 是其中三张。
+
+    **「有时能过」比「一定过不去」难查得多**，这是本项目记着的一条。所以这里钉的是
+    **整个语料一张都不许漏**，而不是几个具体文件名：会不会自动裁边，绝不能取决于
+    按下 F8 那一刻画面恰好停在哪一页。
+    """
+
+    壳高 = 37
+    #: 取自使用者那张雷电截图顶部 37 行的平均色。
+    壳色 = (51, 52, 64)
+
+    @classmethod
+    def setUpClass(cls):
+        from pathlib import Path
+
+        根 = Path(__file__).resolve().parents[1] / "用户游戏截图"
+        cls.底图 = []
+        for path in sorted(根.rglob("*.png")):
+            with Image.open(path) as image:
+                if image.size == 参考:
+                    cls.底图.append(path)
+
+    def _贴壳(self, path) -> Image.Image:
+        with Image.open(path) as image:
+            游戏 = np.asarray(image.convert("RGB"))
+        壳 = np.tile(np.array(self.壳色, dtype=np.uint8), (self.壳高, 参考[0], 1))
+        return Image.fromarray(np.vstack([壳, 游戏]))
+
+    def test_语料别缩水(self):
+        """底图少到几张时，下面那条就不再说明任何事情了。"""
+        self.assertGreater(len(self.底图), 30)
+
+    def test_每一页贴上真壳都量得出来(self):
+        for path in self.底图:
+            with self.subTest(底图=path.name):
+                self.assertEqual(
+                    (0, self.壳高, 0, 0),
+                    measure_top_chrome(self._贴壳(path), 参考).inset,
+                )

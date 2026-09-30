@@ -88,6 +88,19 @@ ACTION_CLAIM_ARENA_COIN = "竞技币领取"
 #: 「大师阶级」横幅，万一弹框已经自己消失，那一下就点在别的东西上了。
 ACTION_CLOSE_ARENA_REWARD = "竞技场奖励弹框空白处"
 
+#: 游戏 2026-09 更新后，点斗兽场不再直接进竞技场，先弹「模式选择」框（左「竞技场」／
+#: 右「巅峰决斗」）。**点左侧那张**才是原来领竞技币的那一页。
+#:
+#: 落点取卡面画的正中，躲开下面那排奖励图标——点到图标弹的是道具说明，不是进玩法。
+ACTION_PICK_ARENA_MODE = "模式选择竞技场卡片"
+#: 「模式选择」框自己写着「点击空白处关闭」。两个版本（竞技场／合作模式）共用这一个
+#: 落点：那行提示字本身，两张卡下沿与底栏之间。万一框已经自己没了，那一下落在领地页
+#: 玩法大厅下面那片雪坡上，什么都没有。
+#:
+#: **两台引擎都用它**（`team_workflow` 从这里导入，与 `ACTION_BACK_ARROW` 同一条），
+#: 所以名字与坐标只有一份。
+ACTION_CLOSE_MODE_SELECT = "模式选择空白处"
+
 #: 首页左侧那只黄金猪，点开「挂机奖励」弹框。
 ACTION_ENTER_IDLE_REWARD = "挂机奖励入口"
 #: 「挂机奖励」弹框里那颗「领取」。**不看它是金是灰**——灰着点下去什么都不会发生。
@@ -136,9 +149,11 @@ MAX_SHOP_ACTIONS = 14
 #: 竞技场那条支线一轮里最多点多少下。
 #:
 #: 与商店那份分开计，理由一字不差：混进 `MAX_MINE_ACTIONS` 的话，竞技场入口
-#: 点不中时会把收矿雇佣的额度一起吃光。这条支线正常只要四下（进去、领、关框、
-#: 出来），6 留了一半余量。
-MAX_ARENA_ACTIONS = 6
+#: 点不中时会把收矿雇佣的额度一起吃光。这条支线正常要六下（进去、在「模式选择」
+#: 框上点竞技场、领、关「恭喜获得」、出来、返回键若退回框上再关掉它），9 留了一半
+#: 余量。**原来是按四下量的 6**——游戏多出「模式选择」那一步之后不跟着涨，正常
+#: 走一趟就只剩零余量，第一下落在动画里就会半路放弃。
+MAX_ARENA_ACTIONS = 9
 
 #: 挂机奖励那条支线一轮里最多点多少下。
 #:
@@ -170,7 +185,12 @@ _SHOP_ACTIONS = frozenset(
 #: **左下返回箭头不在这里**：它是矿区与竞技场共用的一颗按钮，归哪份预算得看
 #: 那一帧站在哪一页（见 `_budget_key`）。
 _ARENA_ACTIONS = frozenset(
-    {ACTION_ENTER_ARENA, ACTION_CLAIM_ARENA_COIN, ACTION_CLOSE_ARENA_REWARD}
+    {
+        ACTION_ENTER_ARENA,
+        ACTION_PICK_ARENA_MODE,
+        ACTION_CLAIM_ARENA_COIN,
+        ACTION_CLOSE_ARENA_REWARD,
+    }
 )
 
 #: 挂机奖励支线的动作，走 `_idle_actions` 那份预算。
@@ -220,6 +240,12 @@ DAILY_STATES = frozenset(
         "MINE_PURCHASE_REWARD",
         # 竞技币那一趟。
         "ARENA",
+        # 「模式选择」框的两个版本。**合作模式那个也归这里**：绕道时从合作待机页
+        # 点返回键，可能退回这个框（手上没有截图能证明会不会），而绕道途中的页面
+        # 只交给日常引擎——不认领的话它就落回合作模式引擎，点左侧合作模式、回到
+        # 待机页、再被绕道退出来，永远到不了矿。日常引擎在那个框上只做一件事：关掉。
+        "MODE_SELECT_ARENA",
+        "MODE_SELECT_COOP",
         # 挂机奖励那一趟。**首页也归这里**：只有这条支线会离开领地页，回不来的话
         # 绕道永远结束不了。不领挂机奖励时它就是一颗「走回领地页」的自愈按钮，
         # 与合作模式引擎在首页上做的事一样。
@@ -241,6 +267,8 @@ ESCAPE_ACTIONS = {
     "MINE_HOME": ACTION_BACK_ARROW,
     "MINE_NO_COMPASS": ACTION_BACK_ARROW,
     "ARENA": ACTION_BACK_ARROW,
+    # 关掉它就回到领地页。合作模式那个版本登记在 `team_workflow.ESCAPE_ACTIONS`。
+    "MODE_SELECT_ARENA": ACTION_CLOSE_MODE_SELECT,
     "IDLE_REWARD": ACTION_CLOSE_IDLE_REWARD,
     "HOME": ACTION_NAV_TERRITORY,
 }
@@ -369,6 +397,11 @@ class DailyTaskEngine:
             return self._decide_main_city(state, confidence, badge)
         if state == "ARENA":
             return self._decide_arena(state, confidence)
+        if state == "MODE_SELECT_ARENA":
+            return self._decide_arena_mode(state, confidence)
+        if state == "MODE_SELECT_COOP":
+            # 日常任务要去的是领地页，点左侧合作模式只会走回合作待机页、原地打转。
+            return self._make_intent(ACTION_CLOSE_MODE_SELECT, state, confidence)
         if state == "HOME":
             return self._decide_home(state, confidence)
         if state == "IDLE_REWARD":
@@ -463,6 +496,16 @@ class DailyTaskEngine:
         self._idle_last_at = self._clock()
 
     # -------------------------------------------------------------- 竞技场
+
+    def _decide_arena_mode(self, state: str, confidence: float) -> ActionIntent:
+        """「模式选择」框（竞技场版）：这一轮要领币就点左侧竞技场，否则关掉。
+
+        **不看 `_finished`**：领完点返回键可能退回这个框，那时整轮可能已经做完了
+        ——照样得把它关掉，否则绕道已经交回去、合作模式引擎却站在一个框上。
+        """
+        if self._arena_pending and self._arena_actions < MAX_ARENA_ACTIONS:
+            return self._make_intent(ACTION_PICK_ARENA_MODE, state, confidence)
+        return self._make_intent(ACTION_CLOSE_MODE_SELECT, state, confidence)
 
     def _decide_arena(self, state: str, confidence: float) -> ActionIntent | None:
         """竞技场页：领一下就走。
@@ -850,7 +893,10 @@ class DailyTaskEngine:
         """
         if intent.action in _SHOP_ACTIONS:
             return "shop"
-        if intent.action in _ARENA_ACTIONS or intent.state == "ARENA":
+        if intent.action in _ARENA_ACTIONS or intent.state in (
+            "ARENA",
+            "MODE_SELECT_ARENA",
+        ):
             return "arena"
         if intent.action in _IDLE_ACTIONS or intent.state in ("HOME", "IDLE_REWARD"):
             return "idle"

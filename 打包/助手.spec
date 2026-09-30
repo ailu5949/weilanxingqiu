@@ -32,6 +32,7 @@ from pathlib import Path
 SPEC_DIR = Path(SPECPATH).resolve()
 PROJECT_ROOT = SPEC_DIR.parent
 
+import os
 import sys
 
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -41,6 +42,7 @@ from tools.asset_manifest import (
     files_under_directory_rules,
     load_manifest,
 )
+from tools.trial_build import dist_name, hook_source, trial_days_from_env
 from wechat_helper.version import APP_NAME, AUTHOR, __version__
 
 
@@ -122,6 +124,20 @@ if not MANIFEST_PATH.exists():
     )
 
 
+# 试用期天数按**包**注入：`set TRIAL_DAYS=7` / `=30`，不设就是出厂那个包
+# （行为与从前一字不差）。手改 `expiry.TRIAL_DAYS` 再打包是已经踩过的坑——
+# PyInstaller 缓存分析结果，不 `--clean` 会打出一个内容是旧值的包，详见
+# `tools/trial_build.py`。**两次构建之间仍然要带 `--clean`。**
+TRIAL_DAYS = trial_days_from_env(os.environ)
+
+RUNTIME_HOOKS = []
+if TRIAL_DAYS is not None:
+    钩子 = PROJECT_ROOT / "build" / "试用期钩子.py"
+    钩子.parent.mkdir(parents=True, exist_ok=True)
+    钩子.write_text(hook_source(TRIAL_DAYS), encoding="utf-8")
+    RUNTIME_HOOKS.append(str(钩子))
+
+
 a = Analysis(
     [str(PROJECT_ROOT / "打包" / "启动.py")],
     pathex=[str(PROJECT_ROOT)],
@@ -129,7 +145,7 @@ a = Analysis(
     datas=_datas(),
     hiddenimports=[],
     hookspath=[],
-    runtime_hooks=[],
+    runtime_hooks=RUNTIME_HOOKS,
     # 压体积。**不要排除 PySide6 的任何东西**——界面就是入口。
     excludes=[
         "tkinter",
@@ -169,5 +185,5 @@ coll = COLLECT(
     # 而朋友那边多半会同时存着两三个版本；名字一样的话，谁也说不清正在跑的是哪个，
     # 覆盖解压还会把两版的文件混在一起。exe 本身不带版本号——路径里已经有了，
     # 而快捷方式与「找不到 xx.exe」这类提示照着固定名字说更省事。
-    name=f"{APP_NAME}-{__version__}",
+    name=dist_name(APP_NAME, __version__, TRIAL_DAYS),
 )

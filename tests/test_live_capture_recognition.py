@@ -416,7 +416,7 @@ class MemberRouteRecognitionTests(unittest.TestCase):
         分开的依据是**挑战按钮本身**：队长页是「挑战」，队员页那个位置是
         「等待队长进入挑战」，得分只有 0.232。
         """
-        for path in (f"{MEMBER_SHOTS}/加入队伍后.png",):
+        for path in (f"{MEMBER_SHOTS}/加入队伍后_合作券文字移到按钮下方.png",):
             with self.subTest(截图=path):
                 tracker = WorkflowStateTracker.build()
 
@@ -472,7 +472,7 @@ class MemberRouteRecognitionTests(unittest.TestCase):
         tracker = WorkflowStateTracker.build()
 
         self.assertEqual(
-            _confirm(tracker, _load(f"{MEMBER_SHOTS}/加入队伍后.png")), "MEMBER_WAITING"
+            _confirm(tracker, _load(f"{MEMBER_SHOTS}/加入队伍后_合作券文字移到按钮下方.png")), "MEMBER_WAITING"
         )
 
     def test_the_recruit_channel_is_recognised_across_accounts(self):
