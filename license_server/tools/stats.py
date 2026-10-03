@@ -30,7 +30,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from app import db
+from app import db, region
 
 UTC = dt.timezone.utc
 试用档 = "试用"
@@ -43,8 +43,12 @@ def _时刻(text: str | None) -> dt.datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
-def 汇总(conn: sqlite3.Connection, now: dt.datetime, *, 天数: int = 14) -> dict:
-    """把库里的数算成一张表。纯计算，`格式化` 负责印。"""
+def 汇总(conn: sqlite3.Connection, now: dt.datetime, *, 天数: int = 14, 查地区=None) -> dict:
+    """把库里的数算成一张表。纯计算，`格式化` 负责印。
+
+    `查地区`：`app.region.打开()` 给的 `查(ip) -> 地区`；``None`` = 没有地区库，
+    报告里不出「按地区」一节（但说一句为什么）。
+    """
     卡 = conn.execute("SELECT code, tier FROM licenses").fetchall()
     激活 = {
         code: (mid, _时刻(首次), _时刻(到期), _时刻(最近), ip)
@@ -104,9 +108,34 @@ def 汇总(conn: sqlite3.Connection, now: dt.datetime, *, 天数: int = 14) -> d
         for ip in ips:
             ip的卡[ip].add(code)
     多卡ip = sorted(
-        ((ip, len(cs)) for ip, cs in ip的卡.items() if len(cs) > 1),
+        (
+            (ip, len(cs), 查地区(ip).全称 if 查地区 else None)
+            for ip, cs in ip的卡.items() if len(cs) > 1
+        ),
         key=lambda x: (-x[1], x[0]),
     )
+
+    # 按地区：一张卡在几个地区出现过就各算一次（换过网络、出差都会这样）
+    地区表 = None
+    if 查地区 is not None:
+        组的ip: dict[str, set[str]] = defaultdict(set)
+        组的卡: dict[str, set[str]] = defaultdict(set)
+        for ip, cs in ip的卡.items():
+            组 = 查地区(ip).组
+            组的ip[组].add(ip)
+            组的卡[组] |= cs
+        地区表 = sorted(
+            (
+                {
+                    "地区": 组,
+                    "IP": len(组的ip[组]),
+                    "卡": len(组的卡[组]),
+                    "试用卡": sum(1 for c in 组的卡[组] if 档位of.get(c) == 试用档),
+                }
+                for 组 in 组的ip
+            ),
+            key=lambda r: (-r["卡"], -r["IP"], r["地区"]),
+        )
 
     # 最近 N 天每天新激活，按档位
     起点 = (now - dt.timedelta(days=天数)).date()
@@ -124,6 +153,7 @@ def 汇总(conn: sqlite3.Connection, now: dt.datetime, *, 天数: int = 14) -> d
         "不同IP": len(ip的卡),
         "试用转正": {"试用机器": len(试用机器), "转正机器": len(转正机器)},
         "多卡IP": 多卡ip,
+        "地区": 地区表,
         "每天新激活": dict(sorted(每天.items())),
     }
 
@@ -147,9 +177,21 @@ def 格式化(汇总: dict) -> str:
     else:
         行们.append("试用转正：还没有机器激活过试用卡")
 
+    if 汇总["地区"] is None:
+        行们 += ["", "按地区：没有找到 IP 地区库（ipdb/ip2region_v4.xdb），这一节不显示"]
+    elif 汇总["地区"]:
+        行们 += ["", "按地区（国内按省、国外按国家；一张卡在几个地区出现过就各算一次）："]
+        行们 += [
+            f"  {r['地区']}  IP {r['IP']} 个  卡 {r['卡']} 张（其中试用 {r['试用卡']}）"
+            for r in 汇总["地区"]
+        ]
+
     if 汇总["多卡IP"]:
         行们 += ["", "同一个 IP 绑过多张卡（可能是一人反复领试用，也可能是网吧/公司出口，人来判断）："]
-        行们 += [f"  {ip}  {n} 张" for ip, n in 汇总["多卡IP"][:20]]
+        行们 += [
+            f"  {ip}  {n} 张" + (f"  {全称}" if 全称 else "")
+            for ip, n, 全称 in 汇总["多卡IP"][:20]
+        ]
 
     行们 += ["", f"最近 {汇总['天数']} 天每天新激活："]
     if 汇总["每天新激活"]:
@@ -169,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="卡密统计（只读）")
     p.add_argument("--db", default="license.db", help="容器里是 /data/license.db")
     p.add_argument("--days", type=int, default=14, help="「每天新激活」往回看几天")
+    p.add_argument("--ipdb", default=str(region.默认库), help="IP 地区库，默认用镜像里那份")
     args = p.parse_args(argv)
     # `db.connect` 会给不存在的路径建一个空库，于是 `--db` 写错时报告说「还没有发过
     # 任何卡」——看着像数据全丢了。只读工具不该建库。
@@ -177,7 +220,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     conn = db.connect(args.db)
     try:
-        print(格式化(汇总(conn, dt.datetime.now(UTC), 天数=args.days)))
+        查 = region.打开(Path(args.ipdb))
+        print(格式化(汇总(conn, dt.datetime.now(UTC), 天数=args.days, 查地区=查)))
     finally:
         conn.close()
     return 0

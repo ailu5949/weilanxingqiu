@@ -105,7 +105,7 @@ def test_一个_IP_绑了多张卡要列出来():
     """同一个 IP 先后绑过多张卡：可能是一人反复领试用、也可能是网吧。列出来，人来判断。"""
     汇总 = stats.汇总(_库(), 现在)
 
-    assert 汇总["多卡IP"] == [("2.2.2.2", 2)]
+    assert 汇总["多卡IP"] == [("2.2.2.2", 2, None)]
 
 
 def test_每天新激活():
@@ -149,3 +149,57 @@ def test_库文件不存在就报错_不悄悄建空库(tmp_path, capsys):
     assert stats.main(["--db", str(不存在)]) != 0
     assert not 不存在.exists()
     assert "/data/license.db" in capsys.readouterr().err
+
+
+
+# ---------------------------------------------------------------- 地区
+
+from app.region import 地区  # noqa: E402
+
+_假地区 = {"1.1.1.1": 地区("江苏省", "江苏省南京市"), "2.2.2.2": 地区("广东省", "广东省深圳市")}
+
+
+def _查(ip):
+    return _假地区.get(ip, 地区("未知", "未知"))
+
+
+def test_按地区归组_数IP与卡():
+    """一行一个地区：多少个 IP、多少张卡、其中多少张试用。"""
+    汇总 = stats.汇总(_库(), 现在, 查地区=_查)
+
+    assert 汇总["地区"] == [
+        {"地区": "广东省", "IP": 1, "卡": 2, "试用卡": 1},
+        {"地区": "江苏省", "IP": 1, "卡": 1, "试用卡": 1},
+    ]
+
+
+def test_多卡IP带上地区全称():
+    汇总 = stats.汇总(_库(), 现在, 查地区=_查)
+
+    assert 汇总["多卡IP"] == [("2.2.2.2", 2, "广东省深圳市")]
+
+
+def test_没有地区库时不出地区一节_但说一句():
+    汇总 = stats.汇总(_库(), 现在)
+
+    assert 汇总["地区"] is None
+    assert "地区库" in stats.格式化(汇总)
+
+
+def test_报告里印出地区():
+    文本 = stats.格式化(stats.汇总(_库(), 现在, 查地区=_查))
+
+    assert "广东省" in 文本
+    assert "广东省深圳市" in 文本
+
+
+def test_命令行默认用镜像里那份库(tmp_path, capsys):
+    库 = tmp_path / "license.db"
+    conn = db.connect(str(库))
+    _发卡(conn, "T-A", "试用")
+    _激活(conn, "T-A", "机器甲", 首次=_前(days=1), 到期=_后(days=2), 最近=_前(hours=2), ip="114.114.114.114")
+    conn.commit()
+    conn.close()
+
+    assert stats.main(["--db", str(库)]) == 0
+    assert "江苏省" in capsys.readouterr().out

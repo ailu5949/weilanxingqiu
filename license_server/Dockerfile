@@ -10,6 +10,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY license_protocol /srv/license_protocol
 COPY license_server/app /srv/app
 COPY license_server/tools /srv/tools
+# IP → 地区的离线库（只给统计用，`app/region.py`）。进版本库、随镜像走，不在构建时
+# 现下载——大陆服务器拉 GitHub 经常失败。
+COPY license_server/ipdb /srv/ipdb
 
 # **必须 --factory。** `app.main` 里没有模块层的 `app` 对象，那是有意的
 # （import 这个模块就会连库、读私钥）；写成 `app.main:app` 会直接

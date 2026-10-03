@@ -63,6 +63,12 @@ class DockerfileTests(unittest.TestCase):
         self.assertIn("--proxy-headers", 命令)
         self.assertIn('"--forwarded-allow-ips", "*"', 命令)
 
+    def test_把_IP_地区库拷进镜像(self):
+        """`app.region.默认库` 是 `/srv/ipdb/ip2region_v4.xdb`。漏拷的话统计照样出、
+        只是永远印「没有找到 IP 地区库」——不报错，最容易漏看。"""
+        self.assertIn("COPY license_server/ipdb /srv/ipdb", self.文本)
+        self.assertIn("py-ip2region==", _读("requirements.txt"))
+
     def test_把共享协议拷进镜像(self):
         self.assertIn("COPY license_protocol", self.文本)
 
