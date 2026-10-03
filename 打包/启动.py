@@ -39,6 +39,18 @@ def main() -> int:
 
         return expiry_notice.notify_gui()
 
+    # **然后查「这个包配好了没有」。** 授权公钥与服务器地址忘了换的话，包照样
+    # 打得出来、界面照样打得开，出错要到客户输入卡密那一刻才发生，而两种提示都
+    # 会把排查引向使用者的网络。宁可自己这边打不开，也不要发出去之后每个客户都
+    # 装不上。它与有效期那道闸接在同一处、理由也一样：这是打包版专属入口，源码
+    # 模式物理上不经过，`not_configured()` 自己再查一次 `is_frozen()`。
+    from wechat_helper.license import shipcheck
+
+    if shipcheck.not_configured():
+        if len(sys.argv) > 1:
+            return shipcheck.notify_console()
+        return shipcheck.notify_gui()
+
     # **带参数时转交命令行入口**，最要紧的是 `--check`：
     #
     #     蔚蓝助手.exe --check

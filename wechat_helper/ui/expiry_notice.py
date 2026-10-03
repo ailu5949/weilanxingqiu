@@ -30,8 +30,14 @@ import sys
 from wechat_helper.expiry import EXPIRY_MESSAGE, notify_console, update_notice
 
 
-def _show_box() -> None:
-    """弹那个只有一颗「确定」的框。异常由调用方兜。"""
+def show_plain_box(title: str, text: str) -> None:
+    """弹那个只有一颗「确定」的框。异常由调用方兜。
+
+    **「不许继续使用」的场合不止到期一种**（还有「这个包的占位值没换」），
+    而它们要说的话不同、要守的规矩完全一样：绝不构造 MainWindow、
+    `enable_dpi_awareness()` 必须在 `QApplication` 之前、弹不出来也不许放行。
+    所以把框本身抽出来，别让第二种场合去照抄这几条——照抄的那份迟早漏一条。
+    """
     # 必须在 QApplication 之前，见模块说明。**不要**把这个 import 提到顶部。
     from wechat_helper.window import enable_dpi_awareness
 
@@ -41,13 +47,18 @@ def _show_box() -> None:
 
     app = QApplication.instance() or QApplication(sys.argv)
     box = QMessageBox()
-    box.setWindowTitle(EXPIRY_MESSAGE)
+    box.setWindowTitle(title)
     box.setIcon(QMessageBox.Icon.Information)
-    box.setText(EXPIRY_MESSAGE)
-    box.setInformativeText(update_notice())
+    box.setText(title)
+    box.setInformativeText(text)
     box.setStandardButtons(QMessageBox.StandardButton.Ok)
     box.exec()
     del app  # 只是让「这个 app 是本函数造的」这件事在读代码时看得见
+
+
+def _show_box() -> None:
+    """到期那一种。"""
+    show_plain_box(EXPIRY_MESSAGE, update_notice())
 
 
 def notify_gui() -> int:

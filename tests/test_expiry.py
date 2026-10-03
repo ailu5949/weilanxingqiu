@@ -14,10 +14,17 @@
 所以下面既钉「到期要拦」，也钉「源码模式永远不拦」。后者是这个文件里最要紧的
 一条：它保护的是开发本身。
 
-## 边界为什么是到期次日才拦
+## 边界为什么是次日才拦
 
-使用者的原话是「有效期至 2026-10-01」，含当天（拍板于 2026-08-24）；2026-10-03
-挪到 2026-11-02（同样含当天）。所以 11-02 放行、11-03 起拦。这一天的差别写成断言，免得日后有人「顺手」改成 `>=`。
+使用者的原话是「有效期至 X」，含当天（拍板于 2026-08-24）。所以当天放行、
+次日起拦。这一天的差别写成断言，免得日后有人「顺手」改成 `>=`。
+
+## 有效期与「卡」的到期日是两件事
+
+卡管的是「这个客户买到什么时候」（在软件「授权」页看），`EXPIRES_ON` 管的是
+「这一版程序本身还能用到什么时候」——它认的是画面，游戏一更新旧版本就可能认错
+东西。两者混为一谈的后果很具体：**有效期比年卡还短的话，买了年卡的客户会在
+中途被告知需要更新**，而那正是发行说明里承诺的反面。所以另有一条下限测试。
 """
 from __future__ import annotations
 
@@ -27,7 +34,7 @@ import re
 import sys
 import unittest
 from contextlib import redirect_stdout
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -58,28 +65,55 @@ class 到期判定Tests(unittest.TestCase):
         补丁.start()
         self.addCleanup(补丁.stop)
 
-    def test_到期日就是_2026_11_02(self) -> None:
+    def test_到期日就是_2027_11_07(self) -> None:
         """这个数要与发行说明里写给朋友的那一天一致，所以钉死它。
 
         别的版本号类断言刻意不钉具体值（免得每次发版都来改绿），这一条相反：
         它不是随版本走的实现细节，是对使用者的承诺。
+
+        2026-10-01 那个旧值是**授权方案之前的临时日期**（使用者 2026-09-03 确认
+        没有对任何客户承诺过），它比年卡还短。
         """
-        self.assertEqual(date(2026, 11, 2), expiry.EXPIRES_ON)
+        self.assertEqual(date(2027, 11, 7), expiry.EXPIRES_ON)
 
     def test_到期当天仍可用(self) -> None:
-        self.assertFalse(expiry.is_expired(date(2026, 11, 2)))
+        self.assertFalse(expiry.is_expired(expiry.EXPIRES_ON))
 
     def test_到期前一天可用(self) -> None:
-        self.assertFalse(expiry.is_expired(date(2026, 11, 1)))
+        self.assertFalse(expiry.is_expired(expiry.EXPIRES_ON - timedelta(days=1)))
 
     def test_次日起拦下(self) -> None:
-        self.assertTrue(expiry.is_expired(date(2026, 11, 3)))
+        self.assertTrue(expiry.is_expired(expiry.EXPIRES_ON + timedelta(days=1)))
 
     def test_很久以后照样拦(self) -> None:
-        self.assertTrue(expiry.is_expired(date(2030, 1, 1)))
+        self.assertTrue(expiry.is_expired(expiry.EXPIRES_ON + timedelta(days=3650)))
 
     def test_不传日期时按今天算(self) -> None:
         self.assertEqual(expiry.is_expired(date.today()), expiry.is_expired())
+
+
+class 有效期要覆盖最长卡期Tests(unittest.TestCase):
+    """`EXPIRES_ON` 必须比最长的卡（年卡 365 天）更远。
+
+    否则会出现「客户买了年卡，半年后程序说需要更新」——那正是发行说明里承诺的
+    反面，而且**它不会被任何别的测试发现**：到期判定本身是对的，坏的是那个数
+    与商品之间的关系。
+
+    规则：每次发版把它设成**发版日 + 400 天**。多出来的 35 天是留给「卡在到期
+    前几天买、程序在到期后几天才更新」这段重叠的。
+
+    2026-10-01 那个旧值是授权方案之前的临时日期（使用者 2026-09-03 确认没有对
+    任何客户承诺过）。
+
+    **这条会随时间自然变红**——它就是提醒发版的那只闹钟：真到了「离今天不足
+    一年」的那天，这一版也确实不该再发出去了。
+    """
+
+    def test_至少比今天晚一年(self) -> None:
+        self.assertGreater(
+            expiry.EXPIRES_ON, date.today() + timedelta(days=365),
+            msg="有效期比年卡还短——买了年卡的客户会在中途被要求更新",
+        )
 
 
 class 源码模式Tests(unittest.TestCase):

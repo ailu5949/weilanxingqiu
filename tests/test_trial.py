@@ -3,12 +3,12 @@
 
 ## 与既有那道闸的关系
 
-`expiry.EXPIRES_ON`（2026-11-02，含当天）是**绝对**到期日，它不动——那个数有测试
+`expiry.EXPIRES_ON`（含当天）是**绝对**到期日，它不动——那个数有测试
 钉死，也是写给使用者的承诺。试用期是**另一道**闸，两者哪个先到算哪个：
 
 - 7 日包：首战当天起第 7 天仍可用，第 8 天起拦；
 - 30 日包：第 30 天仍可用，第 31 天起拦；
-- 绝对到期日照旧：试用期没用完但过了 2026-11-02，一样拦。
+- 绝对到期日照旧：试用期没用完但过了 `EXPIRES_ON`，一样拦。
 
 「N 日内」按**含首日**算（首战那天是第 1 天），与「有效期至 X 含当天」同一条惯例。
 
@@ -102,15 +102,16 @@ class 试用期判定Tests(unittest.TestCase):
         """出厂那个包（`TRIAL_DAYS is None`）只看绝对到期日。"""
         self._记下首战(date(2020, 1, 1))
         self.assertIsNone(expiry.TRIAL_DAYS, "默认不带试用期")
-        self.assertFalse(expiry.is_expired(date(2026, 11, 2)))
-        self.assertTrue(expiry.is_expired(date(2026, 11, 3)))
+        self.assertFalse(expiry.is_expired(expiry.EXPIRES_ON))
+        self.assertTrue(expiry.is_expired(expiry.EXPIRES_ON + timedelta(days=1)))
 
     def test_绝对到期日仍然生效(self) -> None:
-        """试用期还没用完，但过了 2026-11-02——一样拦。哪个先到算哪个。"""
-        self._记下首战(date(2026, 10, 30))
+        """试用期还没用完，但过了 `EXPIRES_ON`——一样拦。哪个先到算哪个。"""
+        次日 = expiry.EXPIRES_ON + timedelta(days=1)
+        self._记下首战(expiry.EXPIRES_ON - timedelta(days=3))
         with mock.patch.object(expiry, "TRIAL_DAYS", 30):
-            self.assertFalse(expiry.trial_expired(date(2026, 11, 3)))
-            self.assertTrue(expiry.is_expired(date(2026, 11, 3)))
+            self.assertFalse(expiry.trial_expired(次日))
+            self.assertTrue(expiry.is_expired(次日))
 
 
 class 源码模式Tests(unittest.TestCase):

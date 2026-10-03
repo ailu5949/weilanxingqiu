@@ -1,0 +1,34 @@
+services:
+  app:
+    build:
+      # 上下文是仓库根，因为 license_protocol 在服务端目录外面。
+      context: ..
+      dockerfile: license_server/Dockerfile
+    environment:
+      # 私钥只从环境变量来，绝不进版本库。用 tools/gen_keys.py 生成。
+      # `:?` 让没设时**当场起不来**——起来了却签不出有效签名的话，
+      # 服务照常回 200 而每个客户都验不过，日志一切正常。
+      LICENSE_PRIVATE_KEY: ${LICENSE_PRIVATE_KEY:?必须设置，见 README}
+      LICENSE_DB: /data/license.db
+      # 这两个下发给客户端，改了不用重新打包 exe——它们正是最可能要调的两个数。
+      LICENSE_HEARTBEAT_MIN: "60"
+      LICENSE_GRACE_HOURS: "24"
+    volumes:
+      # 数据就是这一个文件，备份 = 拷贝它。
+      - ./data:/data
+    restart: unless-stopped
+
+  caddy:
+    # HTTPS 证书由 Caddy 自动申请续期。客户端只认 https——
+    # 明文的话，中间人改一个 expires_at 就能白送时长（虽然签名会拦下来，
+    # 但那时客户看到的是「签名不对」这句吓人的话）。
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+    depends_on: [app]
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
