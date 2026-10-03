@@ -49,6 +49,20 @@ class DockerfileTests(unittest.TestCase):
         self.assertEqual(len(命令), 1, "CMD 不止一行？")
         self.assertNotIn("app.main:app", 命令[0])
 
+    def test_信任_Caddy_转发来的真实客户端_IP(self):
+        """服务前面套着 Caddy，`request.client.host` 永远是 Caddy 容器的内网地址。
+
+        uvicorn 默认只信任 127.0.0.1 发来的 `X-Forwarded-For`，而 Caddy 在另一个
+        容器里（172.x），于是库里每一条 `ip`／`last_ip` 都是同一个内网地址——
+        统计「多少 IP 在用」时全部算成一个人，排查共享卡时也毫无线索
+        （2026-10-03 写统计脚本时发现）。信任全部来源是安全的：8000 端口不对外，
+        能连到它的只有 Caddy。
+        """
+        命令 = [行 for 行 in self.文本.splitlines() if 行.startswith("CMD")][0]
+
+        self.assertIn("--proxy-headers", 命令)
+        self.assertIn('"--forwarded-allow-ips", "*"', 命令)
+
     def test_把共享协议拷进镜像(self):
         self.assertIn("COPY license_protocol", self.文本)
 

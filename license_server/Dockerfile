@@ -14,4 +14,7 @@ COPY license_server/tools /srv/tools
 # **必须 --factory。** `app.main` 里没有模块层的 `app` 对象，那是有意的
 # （import 这个模块就会连库、读私钥）；写成 `app.main:app` 会直接
 # `AttributeError: module 'app.main' has no attribute 'app'`，容器起不来。
-CMD ["uvicorn", "--factory", "app.main:create_app", "--host", "0.0.0.0", "--port", "8000"]
+# **必须信任 Caddy 转发来的 `X-Forwarded-For`**：不然 `request.client.host` 永远是
+# Caddy 容器的内网地址，库里每一条 IP 都一样。信任全部来源是安全的——8000 端口
+# 不对外，能连到它的只有 Caddy。
+CMD ["uvicorn", "--factory", "app.main:create_app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
