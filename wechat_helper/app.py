@@ -1010,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
             f"  保留{rule.min_keep}个"
             f"  总星级{rule.max_total_star or '不限'}"
             f"  棋盘未满{'不合' if rule.merge_only_when_full else '照合'}"
+            + (f"  出现{rule.stop_after_star}星后停合" if rule.stop_after_star else "")
         )
     # **顺序要单独印一行、而且要说清它两处都生效**：它原先叫「僵局合成顺序」、
     # 只在僵局里管用，这一行照旧写在①里的话，改动最大的那件事反而看不出来。
@@ -1021,6 +1022,11 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "     ← 这个顺序**僵局与常规局面都生效**；它压过「先合低星」，"
             "高星的高优先英雄会插到低星前面"
+        )
+    if rules.main_carry:
+        print(
+            f"  主C：{rules.main_carry}　← 场上还没有 3 星{rules.main_carry}时改成"
+            "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条"
         )
     print(
         f"今日局数：{report['daily_progress']}"

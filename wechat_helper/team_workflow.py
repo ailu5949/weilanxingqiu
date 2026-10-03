@@ -92,6 +92,10 @@ from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
 from wechat_helper.policy.mount_policy import MountSnapshot, should_release
+from wechat_helper.policy.transform_policy import (
+    MAX_TRANSFORMS_PER_BATTLE,
+    HeroDetailSnapshot,
+)
 from wechat_helper.policy.stamina_policy import (
     STAMINA_PER_BATTLE,
     STAMINA_PER_DOUBLE_REWARD,
@@ -141,6 +145,14 @@ ACTION_PICK_COOP_MODE = "模式选择合作模式卡片"
 #: 战斗中弹出的「单卡浮窗」（套装徽标集满后那张紫色标题条的大卡）。**点一下才会
 #: 消失**，所以点卡片正中。使用者 2026-09-11：「发现单卡的就先点一下再说」。
 ACTION_DISMISS_SINGLE_CARD = "单卡浮窗点击"
+#: 变身术三步：战斗页点那一格英雄（坐标现算）→ 英雄详情页点「变身术」（坐标现量）
+#: → 不变的时候点空白处关面板（固定坐标，登记在 regions.json）。
+ACTION_PICK_HERO = "点英雄准备变身"
+ACTION_TRANSFORM = "变身术"
+ACTION_CLOSE_HERO_DETAIL = "英雄详情空白处"
+#: 点了英雄之后，面板最多等几帧还没出来就放弃这一局的变身。
+#: **不重点同一格**：面板要是正在出来，再点一次可能把它关掉，开开关关没完。
+TRANSFORM_WAIT_FRAMES = 3
 #: 招募频道底部「合作模式 / 保卫宠物」切换条上的「合作模式」那一半（游戏 2026-09
 #: 更新后才有）。保卫宠物亮着时先点它，列表里才是合作模式的队伍。
 ACTION_SELECT_COOP_TAB = "招募频道合作模式页签"
@@ -374,6 +386,8 @@ MEMBER_IN_TEAM_STATES = frozenset(
         "BOSS_CHEST",
         # 盖在战斗页上的单卡浮窗——还在打，漏掉的话会被当成「被请离了」。
         "SINGLE_CARD_POPUP",
+        # 点了棋盘上的英雄弹出的详情面板（变身术），同样还在打。
+        "HERO_DETAIL",
         "VICTORY_RESULT",
         "FAILURE_RESULT",
         # 领双倍奖励那两页也还在队里，漏掉的话「被请离了」会误判成立。
@@ -508,6 +522,7 @@ TEAM_STATES = (
             "BATTLE",
             "BOSS_CHEST",
             "SINGLE_CARD_POPUP",
+            "HERO_DETAIL",
             "VICTORY_RESULT",
             "FAILURE_RESULT",
             "DOUBLE_REWARD_CONFIRM",
@@ -621,6 +636,14 @@ class TeamSessionVariables:
     #: 「体力不够」，而恢复只有每 6 分钟 1 点；人手动补满也没用，下一局照样
     #: 再夹一次。所以判据必须是**每局一次**，与「本局已发布招募」同类。
     stamina_spent: bool = False
+    #: 这一局用了几次变身术（每局最多 `MAX_TRANSFORMS_PER_BATTLE` 次）。
+    transforms_used: int = 0
+    #: 已经点了英雄、正等着详情面板出来。
+    transform_pending: bool = False
+    #: 等面板／等按钮已经等了几帧。
+    transform_waited: int = 0
+    #: 这一局放弃变身（按钮一直没出来）。不放弃的话每帧都去点，没完没了。
+    transform_gave_up: bool = False
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -644,6 +667,10 @@ class TeamSessionVariables:
         self.difficulty_direction = None
         self.pointless_summons = 0
         self.stamina_spent = False
+        self.transforms_used = 0
+        self.transform_pending = False
+        self.transform_waited = 0
+        self.transform_gave_up = False
 
 
 class TeamWorkflowEngine:
@@ -904,6 +931,7 @@ class TeamWorkflowEngine:
         member_waiting: MemberWaitingSnapshot | None = None,
         result: ResultSnapshot | None = None,
         invite_dialog=None,
+        hero_detail: HeroDetailSnapshot | None = None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -986,7 +1014,7 @@ class TeamWorkflowEngine:
 
         return self._decide(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
-            invite_dialog,
+            invite_dialog, hero_detail,
         )
 
     def _track_member_kick(self, state: str) -> None:
@@ -1056,6 +1084,7 @@ class TeamWorkflowEngine:
         member_waiting: MemberWaitingSnapshot | None = None,
         result: ResultSnapshot | None = None,
         invite_dialog=None,
+        hero_detail: HeroDetailSnapshot | None = None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
         # 「模式选择」框两条路线处置相同，放在分派之前，免得两处各写一份。
@@ -1069,6 +1098,8 @@ class TeamWorkflowEngine:
             # 不点就一直挡着战斗页。**不设点击上限**：点了还在就再点，与宝箱页
             # 「没关掉再等一会儿重试」同一个路数；门控自带冷却，不会连点刷屏。
             return self._make_intent(ACTION_DISMISS_SINGLE_CARD, state, confidence)
+        if state == "HERO_DETAIL":
+            return self._decide_hero_detail(state, confidence, hero_detail)
         if self._team_mode is TeamMode.MEMBER_JOIN:
             return self._decide_member_join(
                 state, confidence, cards, battle, recruit, member_waiting, result
@@ -1606,6 +1637,18 @@ class TeamWorkflowEngine:
                 self.session.difficulty_ticked.add(layer)
                 # 勾到东西说明方向没错，先前那些拖动不算"白拖"。
                 self.session.difficulty_scrolls = 0
+        elif intent.action == ACTION_PICK_HERO:
+            self.session.transform_pending = True
+            self.session.transform_waited = 0
+        elif intent.action == ACTION_TRANSFORM:
+            self.session.transform_pending = False
+            self.session.transform_waited = 0
+            self.session.transforms_used += 1
+            logger.info(
+                "用了变身术（本局第 %s/%s 次）",
+                self.session.transforms_used,
+                MAX_TRANSFORMS_PER_BATTLE,
+            )
         elif intent.action == ACTION_RELEASE_MOUNT:
             # **跟随执行结果**：门控拒绝那一下根本没发出去，技能还在屏幕上，
             # 记成「放过了」会让疏通规则以为队列已经往前走了（与点击预算同一条）。
@@ -1975,6 +2018,10 @@ class TeamWorkflowEngine:
         if mount is not None:
             return mount
 
+        transform = self._decide_transform(state, confidence, battle)
+        if transform is not None:
+            return transform
+
         action = choose_battle_action(battle)
         if action == "merge":
             return self._make_merge_intent(state, confidence, battle.merge_pair)
@@ -1991,6 +2038,73 @@ class TeamWorkflowEngine:
             return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
         # "wait"：银币不足，继续攒钱，不产生任何动作。
         return None
+
+    def _decide_transform(
+        self, state: str, confidence: float, battle: BattleSnapshot
+    ) -> ActionIntent | None:
+        """战斗页上要不要去点那一格英雄准备变身。排在合成之前：一次变身就是一个
+        3 星主C的机会，而合成晚一帧毫无损失。
+
+        点过了、面板还没出来时**不重点**，只数帧：面板要是正在出来，再点一次可能把
+        它关掉。等满 `TRANSFORM_WAIT_FRAMES` 帧就放弃这一局的变身，说一句为什么。
+        """
+        session = self.session
+        if session.transform_pending:
+            session.transform_waited += 1
+            if session.transform_waited >= TRANSFORM_WAIT_FRAMES:
+                self._give_up_transform("点了英雄却一直没弹出详情面板")
+            return None
+        if (
+            battle.transform_slot is None
+            or session.transform_gave_up
+            or session.transforms_used >= MAX_TRANSFORMS_PER_BATTLE
+            or self._slot_point is None
+        ):
+            return None
+        point = self._slot_point(battle.transform_slot)
+        if point is None:
+            return None
+        return ActionIntent(
+            action=ACTION_PICK_HERO,
+            kind=ActionKind.CLICK_AT,
+            state=state,
+            state_version=self._state_version,
+            confidence=confidence,
+            point=point,
+            reason=f"变身术：先点格{battle.transform_slot}的非主C 3 星",
+        )
+
+    def _decide_hero_detail(
+        self, state: str, confidence: float, hero_detail: HeroDetailSnapshot | None
+    ) -> ActionIntent | None:
+        """英雄详情面板：等着变身就点「变身术」，否则点空白处关掉它。
+
+        面板挡着战斗页顶部（波次、坐骑、强化都认不出来），所以没打算变身时一律
+        关掉——它也可能是别的原因点出来的。
+        """
+        session = self.session
+        if session.transform_pending:
+            point = hero_detail.button_point if hero_detail is not None else None
+            if point is not None:
+                return ActionIntent(
+                    action=ACTION_TRANSFORM,
+                    kind=ActionKind.CLICK_AT,
+                    state=state,
+                    state_version=self._state_version,
+                    confidence=confidence,
+                    point=point,
+                    reason=f"变身术第 {session.transforms_used + 1} 次",
+                )
+            session.transform_waited += 1
+            if session.transform_waited < TRANSFORM_WAIT_FRAMES:
+                return None
+            self._give_up_transform("详情面板出来了，却一直找不到「变身术」按钮（次数用完或模板对不上）")
+        return self._make_intent(ACTION_CLOSE_HERO_DETAIL, state, confidence)
+
+    def _give_up_transform(self, why: str) -> None:
+        self.session.transform_pending = False
+        self.session.transform_gave_up = True
+        logger.warning("本局不再用变身术：%s", why)
 
     def _decide_mount(
         self, state: str, confidence: float, battle: BattleSnapshot

@@ -903,6 +903,11 @@ _HERO_RULE_FIELDS = {
     "总星级上限": (0, BOARD_SLOT_COUNT * DEFAULT_MAX_STAR),
 }
 _HERO_RULE_FLAGS = ("棋盘未满不合成",)
+#: **可以不写**的逐英雄设置：名字 → (下界, 上界)，不写取 0（不限）。
+#:
+#: 「必须写全四项」那条挡的是半吊子配置；这一项是后加的，设成必填会让升级前
+#: 写好的方案文件直接起不来——与「坐骑技能波次可以整节缺」同一条纪律。
+_HERO_RULE_OPTIONAL = {"出现几星后停合": (0, DEFAULT_MAX_STAR)}
 
 
 def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
@@ -917,7 +922,7 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
 
     expected = set(_HERO_RULE_FIELDS) | set(_HERO_RULE_FLAGS)
     missing = sorted(expected - set(value))
-    unknown = sorted(set(value) - expected)
+    unknown = sorted(set(value) - expected - set(_HERO_RULE_OPTIONAL))
     if missing:
         raise ConfigError(f"「英雄合成规则 → 英雄 → {hero}」缺少设置项：{'、'.join(missing)}")
     if unknown:
@@ -933,6 +938,15 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
             )
         numbers[field_name] = raw
 
+    for field_name, (low, high) in _HERO_RULE_OPTIONAL.items():
+        raw = value.get(field_name, 0)
+        if not isinstance(raw, int) or isinstance(raw, bool) or not (low <= raw <= high):
+            raise ConfigError(
+                f"「英雄合成规则 → 英雄 → {hero} → {field_name}」={raw!r} "
+                f"必须是 {low}~{high} 的整数（0 表示不限）"
+            )
+        numbers[field_name] = raw
+
     for flag_name in _HERO_RULE_FLAGS:
         if not isinstance(value[flag_name], bool):
             raise ConfigError(
@@ -944,6 +958,7 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
         min_keep=numbers["最少保留"],
         max_total_star=numbers["总星级上限"],
         merge_only_when_full=value["棋盘未满不合成"],
+        stop_after_star=numbers["出现几星后停合"],
     )
 
 
@@ -1013,11 +1028,17 @@ def _parse_merge_rules(value: object) -> MergeRules:
             raise ConfigError("「英雄合成规则 → 英雄」存在空的英雄名")
         parsed[hero] = _parse_hero_rule(hero, rule)
 
+    # 主C 可以不写（= 不冲三星）；写了就得是字符串，空串同样表示不用。
+    carry = value.get("主C", "")
+    if not isinstance(carry, str):
+        raise ConfigError("「英雄合成规则 → 主C」必须是英雄名字符串（留空表示不用）")
+
     return MergeRules(
         heroes=parsed,
         default_hero=HeroMergeRule(),
         min_heroes_on_board=floor,
         merge_priority=tuple(order),
+        main_carry=carry.strip(),
     )
 
 

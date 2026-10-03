@@ -74,6 +74,9 @@ _RECRUIT_SWITCHES = (
 _NAMED_FRIEND = "指定好友"
 _DIFFICULTY = "难度层数"
 _MIN_ON_BOARD = "场上英雄数下限"
+_MAIN_CARRY = "主C"
+#: 主C 下拉框第一项：不冲三星。落盘写空串（`config.py` 认空串 = 不用）。
+_NO_CARRY = "（不用）"
 #: 合成优先级那一项的键名。**旧名 `僵局合成顺序` 仍然读得进来**（见
 #: `config.MERGE_PRIORITY_KEY`）；界面这边只认新名去读、保存时也只写新名，
 #: 于是使用者随手保存一次就完成了迁移，不必手工改文件。
@@ -964,8 +967,38 @@ class RoleSection(QWidget):
         row.addStretch(1)
         box.addLayout(row)
 
+        carry_row = QHBoxLayout()
+        carry_label = QLabel("主C")
+        carry_label.setFixedWidth(110)
+        carry_row.addWidget(carry_label)
+        self._main_carry = QComboBox()
+        self._main_carry.setMinimumWidth(110)
+        # 选项要到 `reload_from_document` 才填：英雄名单由规则表提供，此时它还没建。
+        self._main_carry.currentTextChanged.connect(self._on_main_carry_changed)
+        carry_row.addWidget(self._main_carry)
+        carry_note = QLabel(
+            "场上还没有 3 星主C时先合高星，尽快凑出两个 3 星（第一个 3 星不是主C时，"
+            "第二个一定是主C）；有了就回到下面的合成优先级"
+        )
+        carry_note.setProperty("role", "dim")
+        carry_note.setWordWrap(True)
+        carry_row.addWidget(carry_note, stretch=1)
+        box.addLayout(carry_row)
+
         box.addLayout(self._build_deadlock_order())
         return box
+
+    def _reload_main_carry(self) -> None:
+        current = str(self._rules().get(_MAIN_CARRY, "") or "")
+        names = list(self._hero_table.hero_names())
+        if current and current not in names:
+            names.append(current)  # 配了一个现在没有素材的英雄：照实显示，不悄悄改掉
+        self._main_carry.clear()
+        self._main_carry.addItems([_NO_CARRY, *names])
+        self._main_carry.setCurrentText(current or _NO_CARRY)
+
+    def _on_main_carry_changed(self, text: str) -> None:
+        self._set_rule(_MAIN_CARRY, "" if text == _NO_CARRY else text)
 
     def _build_deadlock_order(self) -> QHBoxLayout:
         """合成优先级：左「已排序」、右「未列入」。
@@ -1073,6 +1106,7 @@ class RoleSection(QWidget):
                 self._reload_layers()
             self._reload_mount()
             self._hero_table.reload()
+            self._reload_main_carry()
         finally:
             self._loading = False
 

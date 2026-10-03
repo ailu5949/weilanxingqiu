@@ -48,11 +48,14 @@ FIELD_MAX_STAR = "最高星级"
 FIELD_MIN_KEEP = "最少保留"
 FIELD_MAX_TOTAL_STAR = "总星级上限"
 FIELD_ONLY_WHEN_FULL = "棋盘未满不合成"
+#: 可以不写的那一项（`config.py:_HERO_RULE_OPTIONAL`），0 表示不限。
+FIELD_STOP_AFTER = "出现几星后停合"
 
 _RANGES = {
     FIELD_MAX_STAR: (1, DEFAULT_MAX_STAR),
     FIELD_MIN_KEEP: (0, BOARD_SLOT_COUNT),
     FIELD_MAX_TOTAL_STAR: (0, BOARD_SLOT_COUNT * DEFAULT_MAX_STAR),
+    FIELD_STOP_AFTER: (0, DEFAULT_MAX_STAR),
 }
 
 #: 默认值。与 `HeroMergeRule` 的字段默认值同源，不另写一份数字。
@@ -61,9 +64,15 @@ _DEFAULTS = {
     FIELD_MIN_KEEP: DEFAULT_MIN_KEEP,
     FIELD_MAX_TOTAL_STAR: HeroMergeRule().max_total_star,
     FIELD_ONLY_WHEN_FULL: HeroMergeRule().merge_only_when_full,
+    FIELD_STOP_AFTER: HeroMergeRule().stop_after_star,
 }
 
-_COLUMNS = ("英雄", FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR, FIELD_ONLY_WHEN_FULL, "说明", "")
+_COLUMNS = (
+    "英雄", FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR, "几星后停合",
+    FIELD_ONLY_WHEN_FULL, "说明", "",
+)
+#: 各列的下标。列多了一项之后，散落的数字字面量最容易错位。
+_COL_SWITCH, _COL_NOTE, _COL_RESET = 5, 6, 7
 
 #: 英雄名单来自公共库（`game_catalog`），界面不自己扫素材——那是业务知识，
 #: 而 `ui/` 不放业务判定。留这个别名只为不改本文件里的默认参数写法。
@@ -80,6 +89,7 @@ def describe_rule(rule: dict) -> str:
     min_keep = rule.get(FIELD_MIN_KEEP, _DEFAULTS[FIELD_MIN_KEEP])
     total = rule.get(FIELD_MAX_TOTAL_STAR, _DEFAULTS[FIELD_MAX_TOTAL_STAR])
     only_full = rule.get(FIELD_ONLY_WHEN_FULL, _DEFAULTS[FIELD_ONLY_WHEN_FULL])
+    stop_after = rule.get(FIELD_STOP_AFTER, _DEFAULTS[FIELD_STOP_AFTER])
 
     parts = [
         "完全不合" if max_star <= 1 else f"升到 {max_star} 星停手",
@@ -87,6 +97,8 @@ def describe_rule(rule: dict) -> str:
         "总星级不限" if not total else f"总星级 ≤ {total}",
         "未满不动" if only_full else "未满也合",
     ]
+    if stop_after:
+        parts.append(f"出现 {stop_after} 星后停合")
     return " · ".join(parts)
 
 
@@ -156,17 +168,18 @@ class HeroRulesTable(QWidget):
         head = self._table.horizontalHeader()
         head.setSectionResizeMode(0, QHeaderView.Fixed)
         self._table.setColumnWidth(0, 82)
-        for column in (1, 2, 3, 4):
+        for column in range(1, _COL_NOTE):
             head.setSectionResizeMode(column, QHeaderView.Fixed)
             self._table.setColumnWidth(column, 92)
-        head.setSectionResizeMode(5, QHeaderView.Stretch)
-        head.setSectionResizeMode(6, QHeaderView.Fixed)
-        self._table.setColumnWidth(6, 84)
+        head.setSectionResizeMode(_COL_NOTE, QHeaderView.Stretch)
+        head.setSectionResizeMode(_COL_RESET, QHeaderView.Fixed)
+        self._table.setColumnWidth(_COL_RESET, 84)
         outer.addWidget(self._table)
 
         note = QLabel(
             "灰色的行表示这个英雄没写进配置、整组用默认值；改动其中任何一项就会把它"
-            "四项一起写进配置。「恢复默认」把该英雄整节删掉，回到默认值。"
+            "全部设置一起写进配置。「恢复默认」把该英雄整节删掉，回到默认值。"
+            "「几星后停合」：场上这个英雄只要有一个到了这个星级，它就不再合成（0 = 不限）。"
         )
         note.setProperty("role", "dim")
         note.setWordWrap(True)
@@ -213,12 +226,12 @@ class HeroRulesTable(QWidget):
 
         spins: dict[str, Spin] = {}
         for column, field in enumerate(
-            (FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR), start=1
+            (FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR, FIELD_STOP_AFTER), start=1
         ):
             low, high = _RANGES[field]
             spin = Spin()
             spin.setRange(low, high)
-            if field == FIELD_MAX_TOTAL_STAR:
+            if field in (FIELD_MAX_TOTAL_STAR, FIELD_STOP_AFTER):
                 # 0 显示成「不限」，与配置里「0 表示不限制」的约定一致。
                 spin.setSpecialValueText("不限")
             spin.setValue(int(rule[field]))
@@ -233,15 +246,15 @@ class HeroRulesTable(QWidget):
         switch.toggled.connect(
             lambda on, h=hero: self._on_field_changed(h, FIELD_ONLY_WHEN_FULL, on)
         )
-        self._table.setCellWidget(row, 4, self._center(switch))
+        self._table.setCellWidget(row, _COL_SWITCH, self._center(switch))
 
         note_item = QTableWidgetItem("")
         note_item.setFlags(Qt.ItemIsEnabled)
-        self._table.setItem(row, 5, note_item)
+        self._table.setItem(row, _COL_NOTE, note_item)
 
         reset = QPushButton("恢复默认")
         reset.clicked.connect(lambda _checked=False, h=hero: self._reset_hero(h))
-        self._table.setCellWidget(row, 6, self._center(reset))
+        self._table.setCellWidget(row, _COL_RESET, self._center(reset))
         self._table.setRowHeight(row, 30)
 
         self._rows[hero] = {
@@ -274,12 +287,12 @@ class HeroRulesTable(QWidget):
         # 看不见：主窗口是先建页面、后套 QSS 的，构造时取到的是 Qt 默认调色板，而
         # 一旦写成显式前景色，之后 QSS 再也覆盖不了。单独冒烟时先套了样式所以没暴露。
         brush = QBrush(self._dim_color) if is_default else QBrush()
-        for column in (0, 5):
+        for column in (0, _COL_NOTE):
             item = self._table.item(row, column)
             if item is not None:
                 item.setForeground(brush)
 
-        note = self._table.item(row, 5)
+        note = self._table.item(row, _COL_NOTE)
         if note is not None:
             text = (
                 f"使用默认值（{describe_rule(rule)}）" if is_default else describe_rule(rule)

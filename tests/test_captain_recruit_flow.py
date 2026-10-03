@@ -252,6 +252,8 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "自动洗炼勾选框",  # 同上，`reforge.auto_point`
             "洗炼按钮",  # 同上，`reforge.reforge_point`
             "替换按钮",  # 同上，`reforge.replace_point`
+            "点英雄准备变身",  # 那一格的坐标由 `slot_point` 按格位现算，与合成拖动同源
+            "变身术",  # 英雄详情页上的按钮，落点由 TransformButtonDetector 现场量
         }
     )
 

@@ -97,6 +97,16 @@ class HeroMergeRule:
     #: 与 `MergeRules.min_heroes_on_board` 的区别：那条是整体门槛（不够就谁都
     #: 别合），这条是按英雄的（没坐满时只有它不合，别人照常）。
     merge_only_when_full: bool = False
+    #: 场上**任意一个**该英雄的星级达到它，这个英雄就不再合成。0 表示不限。
+    #:
+    #: 由来是强袭：同一时刻只有星级最高的那一个会攻击，其余的星级不重要、数量才
+    #: 重要，所以有了 3 星之后就该停手（使用者 2026-09-30）。`max_star` 表达不了
+    #: ——它管单个能到几星，2+2→3 照样会合出第二个 3 星；`max_total_star` 靠星级
+    #: 之和，而未激活强袭的星级常常读不出（按 0 计），会系统性地放行。
+    #:
+    #: **只认读得出的星级**：读不出的不能当成「已经有了」，否则一格没认出来就把
+    #: 整个英雄冻住。
+    stop_after_star: int = 0
 
 
 @dataclass(frozen=True)
@@ -118,6 +128,13 @@ class MergeRules:
     min_heroes_on_board: int = DEFAULT_MIN_HEROES_ON_BOARD
     #: 棋盘僵局时的强制合成顺序，排在前面的先合。未列出的英雄排在最后。
     merge_priority: tuple[str, ...] = ()
+    #: 主C。设了它、而场上还没有 3 星主C时，合成改成**先合高星**（冲三星）；
+    #: 空串表示不用这条。
+    #:
+    #: 依据是游戏规则：第一个 3 星不是主C时，第二个合出来的 3 星一定是主C
+    #: （使用者 2026-09-30）。于是在主C有 3 星之前，最快的路是尽快凑出两个 3 星，
+    #: 谁的都行——按英雄优先级、同英雄内先合低星恰好是反方向。
+    main_carry: str = ""
 
     def for_hero(self, hero: str) -> HeroMergeRule:
         """取某个英雄的规则，未列出则整组用默认值。"""
@@ -245,19 +262,36 @@ class ForcedMergeConfirmer:
         self._streak = 0
 
 
+#: 冲三星要冲到的星级：主C有了这个星级就回到平常的排序。
+RUSH_TARGET_STAR = 3
+
+
 def _pick_pair(
     pairs_by_kind: dict[tuple[str, int], list[int]],
     priority: Sequence[str],
+    *,
+    high_star_first: bool = False,
 ) -> tuple[str, int, int, int] | None:
     """按「英雄优先级 → 低星优先」挑一对，返回 ``(英雄, 星级, 格位甲, 格位乙)``。
 
     优先级列表里没有的英雄排在所有列出者之后（用列表长度作为它们的序号），
     这样列表里的英雄都凑不出对时仍会合别人——否则这条用来打破僵局的规则
     自己就会僵住。
+
+    `high_star_first`（冲三星）把星级提到最前面：**星级高的先合**，同星级之间
+    再按英雄优先级。
     """
     order = {hero: index for index, hero in enumerate(priority)}
     ranked = [
-        (order.get(hero, len(order)), star, indexes[0], indexes[1], hero)
+        (
+            (-star, order.get(hero, len(order)))
+            if high_star_first
+            else (order.get(hero, len(order)), star),
+            star,
+            indexes[0],
+            indexes[1],
+            hero,
+        )
         for (hero, star), indexes in pairs_by_kind.items()
         if len(indexes) >= 2
     ]
@@ -388,6 +422,9 @@ def decide_merge(
     #: 每个英雄的总星级（各个体星级之和）。星级没认出来的个体只能按 0 计，
     #: 方向上偏保守地**放行**合成——总星级被低估时不会误挡。
     total_star: dict[str, int] = defaultdict(int)
+    #: 每个英雄**读得出的**最高星级，给「出现几星后停合」与「冲三星」用。
+    #: 读不出的不算：一格没认出来不该被当成「已经有了」。
+    best_star: dict[str, int] = defaultdict(int)
     for slot in slots:
         if slot is None:
             continue
@@ -395,8 +432,18 @@ def decide_merge(
         on_board[hero] += 1
         if star is not None:
             total_star[hero] += star
+            best_star[hero] = max(best_star[hero], star)
         else:
             unknown_star[hero] += 1
+
+    # 冲三星：设了主C、而主C还没有 3 星。一有就回到平常的排序。
+    rushing = bool(rules.main_carry) and best_star[rules.main_carry] < RUSH_TARGET_STAR
+
+    def _stopped(hero: str, rule: HeroMergeRule) -> str | None:
+        """「出现几星后停合」挡住了就返回理由。"""
+        if rule.stop_after_star and best_star[hero] >= rule.stop_after_star:
+            return f"出现{rule.stop_after_star}星后停合，场上已有 {best_star[hero]} 星"
+        return None
 
     # 所有星级已知、且未达游戏硬上限（4 星）的格子，按 (英雄, 星级) 归类。
     # 这是「理论上可以合的对」，各项配置限制在此基础上再做筛除。
@@ -459,6 +506,9 @@ def decide_merge(
             whys.append(f"总星级已达 {total_star[hero]}/{rule.max_total_star}")
         if rule.merge_only_when_full and not board_full:
             whys.append("棋盘未满不合成")
+        停 = _stopped(hero, rule)
+        if 停:
+            whys.append(停)
         # **僵局破例那一档也要守住这些设置，只放行「棋盘未满不合成」。**
         # 僵局的前提就是坐满，那条规则的条件本来就满足了，继续拿它挡是自相矛盾
         # （2026-09-02 实机正是这么卡死的：下界比本帧高，`board_full` 算成 False）。
@@ -534,6 +584,8 @@ def decide_merge(
             continue
         if rule.merge_only_when_full and not board_full:
             continue
+        if _stopped(hero, rule):
+            continue
         wildcard_pool[(hero, star)] = indexes
 
     # **与星级无关的保护要单独算一遍。** 上面那一轮只走了「星级读得出」的候选，
@@ -545,6 +597,8 @@ def decide_merge(
         rule = rules.for_hero(hero)
         if count - _MERGE_CONSUMES < rule.min_keep:
             受保护[hero] = f"最少保留={rule.min_keep}，在场只有 {count} 个"
+        elif _stopped(hero, rule):
+            受保护[hero] = _stopped(hero, rule)
 
     frozen_rejected = tuple(rejected)
 
@@ -569,7 +623,7 @@ def decide_merge(
         board_stuck = _board_is_stuck(total, unlocked_slots)
     僵局说明 = stuck_note or f"坐满 {total}/{unlocked_slots} 格且未开满 12"
     if board_stuck:
-        picked = _pick_pair(allowed, rules.merge_priority)
+        picked = _pick_pair(allowed, rules.merge_priority, high_star_first=rushing)
         if picked is not None:
             hero, star, first, second = picked
             return MergeDecision(
@@ -596,7 +650,7 @@ def decide_merge(
         # **第三档：放宽，但不碾过使用者明确配的保护。** 这一档原先直接拿
         # `mergeable` 挑，无视全部逐英雄限制——实机 2026-09-06 01:07:04 于是出现
         # 同一行日志里「破例合 暴风1星」与「暴风1星被挡（最少保留=3）」并排。
-        picked = _pick_pair(僵局可破, rules.merge_priority)
+        picked = _pick_pair(僵局可破, rules.merge_priority, high_star_first=rushing)
         if picked is None:
             # 最后一档：星级读不出来的格子，同英雄两个凑一对**盲拖**。
             #
@@ -672,7 +726,7 @@ def decide_merge(
     #    代价写在测试里（`合成优先级Tests::test_优先级压过先合低星`）：高星的
     #    高优先英雄会插到低星前面，「低星便宜、能滚雪球」那条让位。没配顺序时
     #    仍然退回先合低星——`_pick_pair` 对空顺序天然就是这个行为。
-    picked = _pick_pair(allowed, rules.merge_priority)
+    picked = _pick_pair(allowed, rules.merge_priority, high_star_first=rushing)
     if picked is None:
         # **凑不出普通对子了，这才动幻天使**（使用者拍板 2026-08-31）。
         # 顺序写在这里就是那条策略本身：`allowed` 先挑，挑不出来才轮到万能牌。
@@ -694,6 +748,16 @@ def decide_merge(
             rejected=frozen_rejected,
         )
     hero, star, first, second = picked
+    if rushing:
+        # 与平常那句**必须分得开**：看日志的人要知道这一下为什么没按优先级走。
+        return MergeDecision(
+            pair=(first, second),
+            reason=(
+                f"合 {hero}{star}星（冲三星：主C {rules.main_carry} 还没有 "
+                f"{RUSH_TARGET_STAR} 星，先合高星，同星级按合成优先级）"
+            ),
+            rejected=frozen_rejected,
+        )
     how = "按合成优先级" if rules.merge_priority else "先合低星"
     return MergeDecision(
         pair=(first, second),
@@ -760,6 +824,9 @@ class BattleSnapshot:
     mount_point: tuple[int, int] | None = None
     #: 当前第几波（顶部「波次: N」）。读不出为 ``None``——上层据此一律不放技能。
     wave: int | None = None
+    #: 该用变身术的那一格（`transform_policy.pick_transform_slot`）；不该变为 ``None``。
+    #: 每局还剩几次由引擎记，这里只回答「按棋盘看该不该变、变哪一格」。
+    transform_slot: int | None = None
 
     @property
     def merge_available(self) -> bool:

@@ -346,7 +346,12 @@ class EngineRouter:
         invite_dialog=None,
         reforge=None,
         hit_dialog=None,
+        hero_detail=None,
     ) -> ActionIntent | None:
+        # 英雄详情页的变身术按钮。**按帧记在这里、由 `_team_step` 取**，而不是再往
+        # 三处调用上各加一个参数——`_team_step` 的注释说得清楚：每加一个就改三处，
+        # 漏一处就是间歇性失效。每帧开头覆盖，不会带到下一帧。
+        self._hero_detail = hero_detail
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
         # 限时且当场就有队，而抢队可能空转很久、矿的计时器 1~5 小时。
@@ -590,7 +595,7 @@ class EngineRouter:
         """
         return self._team.step(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
-            invite_dialog,
+            invite_dialog, getattr(self, "_hero_detail", None),
         )
 
     def _step_detour(

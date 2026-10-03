@@ -57,7 +57,8 @@ from wechat_helper.result_detector import ResultDetector
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
-from wechat_helper.team_workflow import ACTION_MERGE
+from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM
+from wechat_helper.policy.transform_policy import pick_transform_slot
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.stamina_detector import STAMINA_OVERLAY_STATES, STAMINA_STATES
@@ -335,6 +336,7 @@ class AutomationRunner:
         anomaly_archive=None,
         ticket_detector=None,
         reforge_detector=None,
+        transform_detector=None,
         role_settings=None,
         can_demote_to_member: bool = False,
         max_unknown_captures: int = 20,
@@ -459,6 +461,14 @@ class AutomationRunner:
         #: 直接构造 runner 的测试大多与杂项任务无关。**只能在洗炼页调用**：
         #: 这是纯颜色判据，非洗炼页会给出确信的错答（见该模块 docstring）。
         self._reforge_detector = reforge_detector
+        #: 英雄详情页上的「变身术」按钮。没接就不给引擎传 `hero_detail`。
+        self._transform_detector = transform_detector
+        #: 最近一帧逐格识别的结果（`_find_merge_pair` 那一步），给变身术挑格子用。
+        self._last_slots: list = []
+        #: 最近一帧该变身的格，以及真的点下去的那一格——变身成功后要清掉它的身份
+        #: 记忆，否则记忆会一直说那里还是原来那个 3 星（与合成后清两格同一条）。
+        self._last_transform_slot: int | None = None
+        self._transform_target: int | None = None
         #: 角色 -> 那个角色的整套设置（`config.roles`）。换角色时从这里取。
         self._role_settings = dict(role_settings or {})
         #: 配置里开着「当队员」吗——没开就无处可降，只能就地停手。
@@ -502,6 +512,7 @@ class AutomationRunner:
             ACTION_ENTER_COOP_MODE,
             ACTION_PICK_COOP_MODE,
             ACTION_DISMISS_SINGLE_CARD,
+            ACTION_CLOSE_HERO_DETAIL,
             ACTION_SELECT_COOP_TAB,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
@@ -550,6 +561,7 @@ class AutomationRunner:
             ACTION_OPEN_REFORGE_TAB,
         )
         from wechat_helper.reforge_detector import ReforgeDetector
+        from wechat_helper.transform_detector import TransformButtonDetector
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -580,6 +592,8 @@ class AutomationRunner:
             ACTION_CLOSE_MODE_SELECT,
             # 战斗中弹出的单卡浮窗，点一下才消失。
             ACTION_DISMISS_SINGLE_CARD,
+            # 英雄详情面板（变身术），不变的时候点两块棋盘中间的空地关掉。
+            ACTION_CLOSE_HERO_DETAIL,
             # 招募频道底部新多出来的「合作模式 / 保卫宠物」切换条。
             ACTION_SELECT_COOP_TAB,
             ACTION_START_CHALLENGE,
@@ -746,6 +760,7 @@ class AutomationRunner:
             # 一字不差：条件性装配是最容易漂移的东西，走不走由配置开关决定，
             # 不是由「装没装」决定。
             reforge_detector=ReforgeDetector(),
+            transform_detector=TransformButtonDetector.build(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
@@ -1071,6 +1086,17 @@ class AutomationRunner:
         # ——而那正是最需要素材的配置之一。
         self._collect_invite_sample(frame, state)
 
+        # 英雄详情页上的「变身术」按钮。**只在那一页上找**，坐标自己换算回实际客户区。
+        hero_detail = None
+        if state == "HERO_DETAIL" and self._transform_detector is not None:
+            from dataclasses import replace as _replace_detail
+
+            raw_detail = self._transform_detector.detect(frame)
+            hero_detail = _replace_detail(
+                raw_detail, button_point=self._scale_point(raw_detail.button_point)
+            )
+            logger.debug("英雄详情页：%s", hero_detail)
+
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
@@ -1080,6 +1106,7 @@ class AutomationRunner:
             **self._invite_kwargs(invite),
             **self._daily_kwargs(mine, badge, shop),
             **self._misc_kwargs(reforge, hit_dialog),
+            **({"hero_detail": hero_detail} if self._transform_detector is not None else {}),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
@@ -1377,8 +1404,15 @@ class AutomationRunner:
             # **与合成读的是同一个数**。写死在 policy 里的话，把配置改成 6 只有
             # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
+            transform_slot=self._pick_transform_slot(),
             **self._mount_fields(frame),
         )
+
+    def _pick_transform_slot(self) -> int | None:
+        """按这一帧的棋盘挑变身的格；主C与冲三星读的是同一个配置值。"""
+        slot = pick_transform_slot(self._last_slots, self._merge_rules.main_carry)
+        self._last_transform_slot = slot
+        return slot
 
     def _without_scenery(self, count):
         """把判成布景的格从棋盘读数里减掉。`None`（没接识别器）原样透传。"""
@@ -1424,6 +1458,7 @@ class AutomationRunner:
         # **先逐格识别再取数**：布景格是在 `_board_slots` 那一步认出来的，
         # 取数取在前面的话这一帧仍然按棋盘原始读数走，要等下一帧才纠正。
         slots = self._board_slots(frame, board, mirrored=self._board_is_mirrored())
+        self._last_slots = list(slots)
         occupied = self._without_scenery(getattr(board, "occupied_count", None))
         unlocked = self._without_scenery(getattr(board, "unlocked_count", None))
         raw_unlocked = unlocked
@@ -1643,6 +1678,12 @@ class AutomationRunner:
             return
         if intent.action == ACTION_MERGE:
             self._forget_merged_slots(self._last_merge_pair)
+        elif intent.action == ACTION_PICK_HERO:
+            self._transform_target = self._last_transform_slot
+        elif intent.action == ACTION_TRANSFORM and self._transform_target is not None:
+            # 那一格换了个英雄：旧的「某某 3 星」记忆作废。
+            self._slot_identities.pop(self._transform_target, None)
+            self._transform_target = None
 
     def _forget_slot_identities(self) -> None:
         """整盘忘掉——离开战斗、或一局结束时调用。

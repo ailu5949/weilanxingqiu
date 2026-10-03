@@ -21,8 +21,9 @@
 
 ## 缺口，别当成已完成
 
-- 死亡骑士、妲己只有 `朝右`（左侧棋盘，当队长）；右侧那张 1 星死亡骑士做成模板
-  会在别的英雄身上拿到 0.48（门槛 0.45），宁可不做。
+- 死亡骑士、妲己的 `朝左`（右侧棋盘，当队员）只有 1 星，2026-09-30 从实机留档补的
+  ——补之前右侧的妲己被认成**安妮**，僵局里「盲合两个安妮」合的其实是两个妲己。
+  213531 那张 1 星死亡骑士做成模板会在别的英雄身上拿到 0.48，所以改从实机留档取。
 - 4 星一个都没有；天使 4 星那两格互比只有 0.43，也没做。
 - **既有问题**：左侧棋盘上的 2 星天使被认成哪吒（0.52~0.58）。天使只有 `朝左`
   模板；拿这两格做 `朝右` 的话假阳比留出分还高，没做。下面有一条测试钉着现状。
@@ -144,6 +145,27 @@ class 英雄模板Tests(unittest.TestCase):
                 )
                 with self.subTest(模板=str(path)):
                     self.assertLess(最高, DEFAULT_MATCH_THRESHOLD, f"最高假阳 {最高:.3f}")
+
+
+class 右侧实机留档Tests(unittest.TestCase):
+    """当队员时的右侧棋盘，取自 2026-09-30 实机留档（程序自己截的帧，598x1116）。"""
+
+    _格 = {
+        ("20260930_114010", 7): Q, ("20260930_114010", 8): K, ("20260930_114010", 10): J,
+        ("20260930_114559", 6): J,
+        ("20260930_115723", 8): J, ("20260930_115723", 10): K,
+    }
+
+    def test_右侧的新英雄都认得出(self) -> None:
+        detector = HeroDetector.build()
+        for (后缀, 格), 英雄 in sorted(self._格.items()):
+            with self.subTest(截图=后缀, 格=格):
+                with Image.open(_对齐.parent / f"实机留档_{后缀}.png") as image:
+                    身份 = detector.identify(
+                        image.convert("RGB"), slot_region_for(格, mirrored=True)
+                    )
+                self.assertIsNotNone(身份)
+                self.assertEqual(英雄, 身份.hero, "右侧的妲己曾被认成安妮")
 
 
 class 星级Tests(unittest.TestCase):

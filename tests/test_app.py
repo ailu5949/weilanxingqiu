@@ -68,7 +68,13 @@ class PreflightTests(unittest.TestCase):
         #
         # 2026-09-11 加孙悟空，同一种情形：2026-09-09 那 31 张截图里没有 4 星孙悟空，
         # 见 `tests/test_wukong_assets.py` 的模块说明。
-        _已知缺口: set[tuple[str, int]] = {("天使", 4), ("孙悟空", 4)}
+        #
+        # 2026-09-29 加强袭／死亡骑士／妲己：标注过的截图里没有 4 星，妲己也没有 3 星，
+        # 见 `tests/test_three_new_heroes_board.py` 的模块说明。
+        _已知缺口: set[tuple[str, int]] = {
+            ("天使", 4), ("孙悟空", 4),
+            ("妲己", 3), ("妲己", 4), ("强袭", 4), ("死亡骑士", 4),
+        }
         self.assertEqual(
             report["star_class_covered"],
             len(heroes()) * 4 - len(_已知缺口),

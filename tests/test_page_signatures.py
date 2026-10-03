@@ -48,6 +48,8 @@ _EXPECTED_STATE_FILES = (
     ("UPGRADE_BONUS_SELECTION", "测试/满星额外技能_安妮.png"),
     # 套装徽标集满后弹出的单卡浮窗，点一下才消失。见 `test_single_card_popup`。
     ("SINGLE_CARD_POPUP", "孙悟空/ScreenShot_2026-09-09_142946_782.png"),
+    # 点了棋盘上的英雄弹出的详情面板（变身术）。见 `test_transform`。
+    ("HERO_DETAIL", "三个新英雄/变身术_点了三星死亡骑士.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），

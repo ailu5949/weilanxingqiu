@@ -60,6 +60,7 @@ BLIND_STATES = frozenset(
         "UPGRADE_SELECTION",
         "UPGRADE_BONUS_SELECTION",
         "SINGLE_CARD_POPUP",
+        "HERO_DETAIL",
         # 已匹配到队友
         "TEAM_READY",
         "MEMBER_WAITING",
