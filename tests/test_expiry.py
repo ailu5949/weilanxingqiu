@@ -7,17 +7,17 @@
 
 - **漏拦**——判据写成 `>=` 少一天、或者忘了在某条入口支路上接线，表现是「到期
   之后照样能用」，没人会去查；
-- **误拦**——`is_frozen()` 那半漏掉的话，**源码模式与全套单元测试会在 2026-10-02
+- **误拦**——`is_frozen()` 那半漏掉的话，**源码模式与全套单元测试会在到期次日
   那天集体开始报「需要更新」**。那一天没有任何代码改动，症状却是程序整个起不来，
   而排查会从最近的提交开始找——那里什么都没有。
 
 所以下面既钉「到期要拦」，也钉「源码模式永远不拦」。后者是这个文件里最要紧的
 一条：它保护的是开发本身。
 
-## 边界为什么是 10-02 才拦
+## 边界为什么是到期次日才拦
 
-使用者的原话是「有效期至 2026-10-01」，含当天（拍板于 2026-08-24）。所以
-10-01 放行、10-02 起拦。这一天的差别写成断言，免得日后有人「顺手」改成 `>=`。
+使用者的原话是「有效期至 2026-10-01」，含当天（拍板于 2026-08-24）；2026-10-03
+挪到 2026-11-02（同样含当天）。所以 11-02 放行、11-03 起拦。这一天的差别写成断言，免得日后有人「顺手」改成 `>=`。
 """
 from __future__ import annotations
 
@@ -58,22 +58,22 @@ class 到期判定Tests(unittest.TestCase):
         补丁.start()
         self.addCleanup(补丁.stop)
 
-    def test_到期日就是_2026_10_01(self) -> None:
+    def test_到期日就是_2026_11_02(self) -> None:
         """这个数要与发行说明里写给朋友的那一天一致，所以钉死它。
 
         别的版本号类断言刻意不钉具体值（免得每次发版都来改绿），这一条相反：
         它不是随版本走的实现细节，是对使用者的承诺。
         """
-        self.assertEqual(date(2026, 10, 1), expiry.EXPIRES_ON)
+        self.assertEqual(date(2026, 11, 2), expiry.EXPIRES_ON)
 
     def test_到期当天仍可用(self) -> None:
-        self.assertFalse(expiry.is_expired(date(2026, 10, 1)))
+        self.assertFalse(expiry.is_expired(date(2026, 11, 2)))
 
     def test_到期前一天可用(self) -> None:
-        self.assertFalse(expiry.is_expired(date(2026, 9, 30)))
+        self.assertFalse(expiry.is_expired(date(2026, 11, 1)))
 
     def test_次日起拦下(self) -> None:
-        self.assertTrue(expiry.is_expired(date(2026, 10, 2)))
+        self.assertTrue(expiry.is_expired(date(2026, 11, 3)))
 
     def test_很久以后照样拦(self) -> None:
         self.assertTrue(expiry.is_expired(date(2030, 1, 1)))
