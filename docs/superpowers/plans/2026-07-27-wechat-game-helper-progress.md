@@ -1340,3 +1340,11 @@ Windows图9 是 22~30），没有局部「加好友图标」差异——新帧�
 - 规则与流程见 CLAUDE.md「变身术」；测试 `tests/test_transform.py`（20 条）。
 - **待实机验证**：关面板那一下的落点（两块棋盘中间空地）、按钮在别的英雄/别的格子上
   能不能认出来。
+
+## 2026-10-03 授权系统并入、图腾洗炼停用
+
+- 新分支 `feature/license-integration`：当前开发线 + `feature/license-system` 合并（`918eedf`）。
+  `EXPIRES_ON` 按授权规则「发版日 + 400 天」改为 2027-11-07。
+- 合并后全套 2582 条：只有 `test_recruit_channel_signature` 8 条报错，原因是它读的
+  `cache/未识别页面/` 两张留档已被滚动删除（`cache/` 不进版本库），与合并无关、待改成读进版本库的素材。
+- 图腾洗炼整块停用（`config.TOTEM_REFORGE_RETIRED`），见 CLAUDE.md；测试 `tests/test_reforge_retired.py`。

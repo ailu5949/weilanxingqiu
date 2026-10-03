@@ -372,6 +372,15 @@ class 材料行缺字模要点名Tests(unittest.TestCase):
     这条断言**不写死缺的是哪个数字**：补齐之后它什么都不要求，补上又退化时才红。
     """
 
+    def setUp(self) -> None:
+        # 图腾洗炼已停用时 `--check` 只说一句「已停用」，这里测的是停用前那份报告
+        # 本身（代码还在，恢复只翻一个常量），所以临时拨回去。
+        from unittest import mock
+
+        补丁 = mock.patch("wechat_helper.config.TOTEM_REFORGE_RETIRED", False)
+        补丁.start()
+        self.addCleanup(补丁.stop)
+
     def _报告(self) -> str:
         """**输入由这条测试自己给，不读使用者那份配置。**
 

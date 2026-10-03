@@ -207,6 +207,9 @@ class MiscTaskSettings:
 
     enabled: bool = False
     reforge: TotemReforgeSettings = TotemReforgeSettings()
+    #: 配置里原本开着图腾洗炼、却因 `TOTEM_REFORGE_RETIRED` 被按关处理。只用来
+    #: 提示（启动时说一句），不驱动任何行为。
+    retired_requested: bool = False
 
     @property
     def active(self) -> bool:
@@ -286,8 +289,28 @@ def _parse_totem_reforge(value: object) -> TotemReforgeSettings:
     )
 
 
+#: 图腾洗炼已停用（使用者 2026-10-03 拍板：官方已改版，那一套不再需要）。
+#:
+#: **配置里写开还是关，一律按关处理，而且里面的内容不再校验。** 只在界面上置灰
+#: 不够：旧配置可能开着它，而杂项任务一开，本次运行就整块跳过合作模式——整晚
+#: 一局副本都不打；界面置灰之后人还关不掉它。也不能因为这一节写得不全就报错：
+#: 那是一节已经不生效的内容，为它让程序起不来说不过去。
+#:
+#: 停用不是删掉：流水线的代码与测试原样留着，哪天要恢复，把它改回 False 即可。
+TOTEM_REFORGE_RETIRED = True
+TOTEM_REFORGE_RETIRED_NOTICE = "图腾洗炼已停用：官方已改版，配置里开着也一律按关闭处理"
+
+
 def _parse_misc_tasks(value: object) -> MiscTaskSettings:
     """解析并校验「杂项任务」。**整节可缺 = 整块关掉。**"""
+    if TOTEM_REFORGE_RETIRED:
+        requested = (
+            isinstance(value, dict)
+            and value.get("启用") is True
+            and isinstance(value.get("图腾洗炼"), dict)
+            and value["图腾洗炼"].get("启用") is True
+        )
+        return MiscTaskSettings(retired_requested=requested)
     if value is None:
         return MiscTaskSettings()
     if not isinstance(value, dict):
@@ -1347,9 +1370,12 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         # 这一项」。日常任务落地之后那个理由失效了：只跑采矿是个说得通的配置。
         # 杂项任务落地之后再扩一次：只做图腾洗炼同样说得通。现在拦的是
         # **三个都关掉**——那才是真正的什么都不做。
+        停用说明 = (
+            f"（{TOTEM_REFORGE_RETIRED_NOTICE}）" if misc_tasks.retired_requested else ""
+        )
         raise ConfigError(
             "用户设置的「合作模式 → 启用」「日常任务 → 启用」「杂项任务」三者全是"
-            "关着的，程序没有任何事情可做。至少开一个"
+            f"关着的，程序没有任何事情可做。至少开一个{停用说明}"
         )
 
     if (

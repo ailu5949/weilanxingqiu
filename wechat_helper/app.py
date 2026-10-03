@@ -192,6 +192,11 @@ def report_misc_tasks(settings) -> None:
     from wechat_helper.reforge_detector import ReforgeDetector
 
     print("杂项任务")
+    from wechat_helper.config import TOTEM_REFORGE_RETIRED, TOTEM_REFORGE_RETIRED_NOTICE
+
+    if TOTEM_REFORGE_RETIRED:
+        print(f"  ⚠ {TOTEM_REFORGE_RETIRED_NOTICE}")
+        return
     跳过合作模式 = (
         " —— **本次运行跳过合作模式**（当队长/当队员/接受战斗邀请三条路都不走）"
         if settings.active
@@ -276,7 +281,7 @@ def _report_material_glyph_gaps() -> None:
     )
 
 
-def describe_misc_startup_notice(active: bool) -> str | None:
+def describe_misc_startup_notice(active: bool, *, retired_requested: bool = False) -> str | None:
     """常驻入口启动时要不要多印一行「本次运行跳过合作模式」。
 
     「杂项任务开着」是本次运行的重大行为改变：只在 `--check` 里说、常驻入口
@@ -288,6 +293,12 @@ def describe_misc_startup_notice(active: bool) -> str | None:
     跳过合作模式的判据一致——不是裸 `enabled`：只开外层没开洗炼时 `active`
     是 False，此时合作模式并未让路，不该提示。
     """
+    if retired_requested:
+        # 配置里开着，但图腾洗炼已停用、按关处理（`config.TOTEM_REFORGE_RETIRED`）。
+        # 不说的话，人会以为它在洗炼——而合作模式其实照常在跑。
+        from wechat_helper.config import TOTEM_REFORGE_RETIRED_NOTICE
+
+        return TOTEM_REFORGE_RETIRED_NOTICE
     if not active:
         return None
     return (
@@ -561,7 +572,10 @@ def run_resident() -> int:
     step = assembled.step
 
     logging.info("组队路线：%s", runtime_config.team_mode.value)
-    misc_notice = describe_misc_startup_notice(runtime_config.misc_tasks.active)
+    misc_notice = describe_misc_startup_notice(
+        runtime_config.misc_tasks.active,
+        retired_requested=runtime_config.misc_tasks.retired_requested,
+    )
     if misc_notice is not None:
         logging.warning(misc_notice)
     if runtime_config.dry_run:

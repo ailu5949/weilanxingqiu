@@ -61,6 +61,29 @@ def _temp_user_config() -> Path:
     return path
 
 
+# 图腾洗炼已停用（`config.TOTEM_REFORGE_RETIRED`，2026-10-03）。这一组测的是
+# **洗炼机制本身**——它没删、哪天要恢复只翻那个常量——所以整个模块临时拨回 False。
+# 「停用后一律按关」由 `tests/test_reforge_retired.py` 钉着。
+_停用补丁 = []
+
+
+def setUpModule() -> None:
+    from unittest import mock
+
+    # **顺序有讲究：先 page_misc、后 config。** 反过来的话 page_misc 会在 config
+    # 已被拨成 False 之后才第一次 import，把 False 当成「原值」记下，模块结束时
+    # 恢复的也是 False——后面的用例看到的就是一个没停用的页面。
+    for 目标 in ("wechat_helper.ui.page_misc.TOTEM_REFORGE_RETIRED", "wechat_helper.config.TOTEM_REFORGE_RETIRED"):
+        补丁 = mock.patch(目标, False)
+        补丁.start()
+        _停用补丁.append(补丁)
+
+
+def tearDownModule() -> None:
+    while _停用补丁:
+        _停用补丁.pop().stop()
+
+
 class 不扫素材目录Tests(unittest.TestCase):
     """扫源码，不需要 Qt。"""
 

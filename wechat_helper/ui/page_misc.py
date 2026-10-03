@@ -54,6 +54,7 @@ from wechat_helper.config import (
     REFORGE_MATCH_ANY,
     REFORGE_SLOTS,
     REFORGE_TARGETS,
+    TOTEM_REFORGE_RETIRED,
 )
 from wechat_helper.config_io import UserDocument
 from wechat_helper.ui.switch import Switch
@@ -66,6 +67,8 @@ _TOP_HINT = (
     "开着时本次运行会跳过合作模式（当队长/当队员/接受战斗邀请都不走）。"
     "与日常任务并列，可以只开其中一个。"
 )
+
+_RETIRED_NOTICE = "官方已改版，图腾洗炼已停用。配置里开着也一律按关闭处理，这一页不能再选。"
 
 _REFORGE_NOTE = (
     "进度只记在内存，重启会把每个勾中的部位重看一遍（已达成的直接跳过，"
@@ -96,6 +99,22 @@ class MiscPage(QWidget):
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(10)
 
+        # 图腾洗炼已停用（`config.TOTEM_REFORGE_RETIRED`）：顶上写明，下面整页置灰。
+        # 置灰的是**一个外壳**而不是逐个控件，接线照旧——恢复时只改那个常量。
+        self._retired_notice = QLabel(_RETIRED_NOTICE if TOTEM_REFORGE_RETIRED else "")
+        self._retired_notice.setProperty("role", "error")
+        self._retired_notice.setWordWrap(True)
+        self._retired_notice.setVisible(TOTEM_REFORGE_RETIRED)
+        outer.addWidget(self._retired_notice)
+
+        self._shell = QWidget()
+        shell_box = QVBoxLayout(self._shell)
+        shell_box.setContentsMargins(0, 0, 0, 0)
+        shell_box.setSpacing(10)
+        outer.addWidget(self._shell)
+        outer.addStretch(1)
+        outer = shell_box
+
         head = QHBoxLayout()
         title = QLabel("启用杂项任务")
         title.setProperty("role", "group")
@@ -119,7 +138,7 @@ class MiscPage(QWidget):
         body_box.setSpacing(10)
         body_box.addWidget(self._build_reforge_group())
         outer.addWidget(self._body)
-        outer.addStretch(1)
+        self._shell.setEnabled(not TOTEM_REFORGE_RETIRED)
 
     def _build_reforge_group(self) -> QWidget:
         holder = QWidget()
@@ -378,6 +397,15 @@ class MiscPage(QWidget):
         self._warning.setText("、".join(problems) + "，保存时会被拦下" if problems else "")
 
     # ------------------------------------------------------- 供测试与主窗口
+
+    def retired_notice_text(self) -> str:
+        return self._retired_notice.text()
+
+    def enabled_switch(self) -> Switch:
+        return self._enabled
+
+    def reforge_switch(self) -> Switch:
+        return self._reforge_enabled
 
     def body_widget(self) -> QWidget:
         return self._body

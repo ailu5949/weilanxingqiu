@@ -71,6 +71,18 @@ class ComposeTests(unittest.TestCase):
         服务照常回 200 而每个客户都验不过，日志一切正常。"""
         self.assertIn("${LICENSE_PRIVATE_KEY:?", self.文本)
 
+    def test_域名传进了_Caddy_容器(self):
+        """`Caddyfile` 写的是 `{$LICENSE_DOMAIN}`，读的是 **caddy 容器自己**的环境变量。
+
+        `.env` 里的变量只会被代入 compose 文件本身，**不会自动进容器**——caddy
+        服务不显式列出来的话，它拿到的站点地址是空串，不会去申请证书，客户那边
+        就是「联不上」（2026-10-03 写部署文档时发现，此前从未真部署过）。
+        同样要带 `:?`：没设就当场拒绝，而不是起一个没有证书的 Caddy。
+        """
+        caddy段 = self.文本.split("caddy:", 1)[1]
+
+        self.assertIn("LICENSE_DOMAIN: ${LICENSE_DOMAIN:?", caddy段)
+
     def test_库文件挂在卷上(self):
         """不挂的话，`docker compose up --build` 一次就把全部卡密记录清了。"""
         self.assertIn("/data", self.文本)

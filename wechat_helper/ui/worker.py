@@ -62,7 +62,10 @@ class AutomationWorker(QThread):
         # 与控制台入口 `app.run_resident()` 同一份判据（`misc_tasks.active`）：
         # 杂项任务开着时本次运行整块跳过合作模式，这是重大行为改变，两个入口
         # 都要说，否则从配置界面跑起来的人看不到这一句。
-        misc_notice = describe_misc_startup_notice(config.misc_tasks.active)
+        misc_notice = describe_misc_startup_notice(
+            config.misc_tasks.active,
+            retired_requested=config.misc_tasks.retired_requested,
+        )
         if misc_notice is not None:
             logger.warning(misc_notice)
         if config.dry_run:

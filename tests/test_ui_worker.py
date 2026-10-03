@@ -36,7 +36,7 @@ def _fake_assembled(misc_active: bool, worker: "AutomationWorker"):
     config = SimpleNamespace(
         team_mode=SimpleNamespace(value="队长"),
         dry_run=True,
-        misc_tasks=SimpleNamespace(active=misc_active),
+        misc_tasks=SimpleNamespace(active=misc_active, retired_requested=False),
         capture_interval_ms=0,
         next_post_action_delay_seconds=lambda: 0.0,
     )

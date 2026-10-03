@@ -65,8 +65,14 @@ python -m PyInstaller 打包/助手.spec --noconfirm --clean
 ## 发卡
 
 ```
-python tools/gen_cards.py --tier 月卡 --days 30 --count 50 --batch 2026-09 --out 月卡.csv
+docker compose exec app python -m tools.gen_cards --db /data/license.db --tier 月卡 --days 30 --count 50 --batch 2026-09 --out /data/月卡.csv
 ```
+
+**必须 `python -m tools.gen_cards`，不能 `python tools/gen_cards.py`**：后者把
+`tools/` 当成脚本目录，`from app import …` 找不到包，直接 `ModuleNotFoundError`。
+**`--db` 必须指向容器里那份 `/data/license.db`**：不写的话默认是当前目录下一个新建
+的空库，卡发出去了服务却不认识，客户激活报「卡密不存在」。导出的 CSV 落在宿主机
+`license_server/data/` 下。
 
 CSV 是 `utf-8-sig`，Excel 直接双击不乱码。**`--days` 必须是正整数**——0 天的卡
 一激活就报服务器错误，而那时卡已经在买家手里了，所以这一步就挡住。

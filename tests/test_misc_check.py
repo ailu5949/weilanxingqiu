@@ -24,6 +24,26 @@ def _报告(设置: MiscTaskSettings) -> str:
     return buffer.getvalue()
 
 
+# 图腾洗炼已停用（`config.TOTEM_REFORGE_RETIRED`，2026-10-03）。这一组测的是
+# **洗炼机制本身**——它没删、哪天要恢复只翻那个常量——所以整个模块临时拨回 False。
+# 「停用后一律按关」由 `tests/test_reforge_retired.py` 钉着。
+_停用补丁 = []
+
+
+def setUpModule() -> None:
+    from unittest import mock
+
+    for 目标 in ("wechat_helper.config.TOTEM_REFORGE_RETIRED",):
+        补丁 = mock.patch(目标, False)
+        补丁.start()
+        _停用补丁.append(补丁)
+
+
+def tearDownModule() -> None:
+    while _停用补丁:
+        _停用补丁.pop().stop()
+
+
 class 报告Tests(unittest.TestCase):
     def test_开着时说清会跳过合作模式(self):
         文本 = _报告(MiscTaskSettings(

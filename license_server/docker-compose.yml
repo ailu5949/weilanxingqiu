@@ -23,6 +23,10 @@ services:
     # 明文的话，中间人改一个 expires_at 就能白送时长（虽然签名会拦下来，
     # 但那时客户看到的是「签名不对」这句吓人的话）。
     image: caddy:2
+    environment:
+      # Caddyfile 里的 {$LICENSE_DOMAIN} 读的是**这个容器**的环境变量。`.env` 只代入
+      # compose 文件本身、不会自动进容器——不列在这里，Caddy 拿到的是空地址、不申请证书。
+      LICENSE_DOMAIN: ${LICENSE_DOMAIN:?必须设置，见 README}
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
