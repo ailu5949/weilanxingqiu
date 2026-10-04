@@ -23,14 +23,13 @@ logger = logging.getLogger(__name__)
 
 #: 服务端签发用的私钥所对应的公钥（base64 的裸 32 字节）。
 #:
-#: **部署时替换成你自己那把。** 生成方法见
-#: `license_server/tools/gen_keys.py`；私钥只放服务器，绝不进这个仓库。
+#: **2026-10-04 部署 license.schome.vip 时生成的正式公钥**（有测试钉着）。生成方法见
+#: `license_server/tools/gen_keys.py`；对应的私钥只在服务器 `.env` 里，绝不进这个仓库。
+#: 换服务器、重新生成密钥时，这里与所有已经发出去的客户端**一起**作废，要重新打包。
 #:
-#: 这串占位符解码后恰好 32 字节（Ed25519 公钥的定长）——多一个字节
-#: `from_public_bytes` 就会拒绝，`load_builtin_public_key()` 只能返回
-#: `None`，`test_内置公钥是一把合法的_ed25519_公钥` 当场就红。占位符
-#: 也必须是一把「构造得出来」的假公钥，不能只是随手一串字符。
-PUBLIC_KEY_B64 = "ZG9uJ3Qgc2hpcCB0aGlzIHBsYWNlaG9sZGVyIGtleSE="
+#: 原先的占位值（`shipcheck.占位公钥`）解码后恰好 32 字节，是一把「构造得出来」的假
+#: 公钥；shipcheck 靠它认出「忘了换」。
+PUBLIC_KEY_B64 = "5gFF+AEFqGjk05JOZEQxKcfSp2N0b3Ti6VGl9wqpVK4="
 
 
 def load_builtin_public_key():

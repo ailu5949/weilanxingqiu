@@ -44,6 +44,15 @@ class 源码模式Tests(unittest.TestCase):
             self.assertFalse(shipcheck.not_configured())
 
 
+class 正式公钥Tests(unittest.TestCase):
+    def test_内置的是正式部署那一把(self):
+        """2026-10-04 部署 license.schome.vip 时用 `gen_keys.py` 生成的那一对的公钥。
+        服务器 `.env` 里的私钥与它必须是同一对，否则每个客户都是「授权签名不对」。
+        换服务器、重新生成密钥时，这里与已经发出去的客户端**一起**作废，要重新打包。"""
+        self.assertEqual("5gFF+AEFqGjk05JOZEQxKcfSp2N0b3Ti6VGl9wqpVK4=", verify.PUBLIC_KEY_B64)
+        self.assertIsNotNone(verify.load_builtin_public_key())
+
+
 class 服务器地址Tests(unittest.TestCase):
     def test_所有客户端包都连这一台(self):
         """使用者 2026-10-04 定的：后续所有客户端打包，服务器地址默认就是它。
