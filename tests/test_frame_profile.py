@@ -158,3 +158,244 @@ class 顺手修掉的小程序漏认Tests(unittest.TestCase):
     def test_竞技场上的恭喜获得两种判法都算对(self):
         """两者同帧同时成立，靠的是两种结果都安全（CLAUDE.md），不靠分类器分胜负。"""
         self.assertIn(self._认("竞技场/03点击获取后提示成功.png"), {"ARENA", "MINE_PURCHASE_REWARD"})
+
+
+class 窗口层Tests(unittest.TestCase):
+    """截图补边、点击与拖动减掉补边——都在 `window.py` 里，三条路共用同一个补边算式。"""
+
+    def setUp(self):
+        from unittest import mock
+
+        from wechat_helper import window as win
+
+        self.win = win
+        self.addCleanup(win.set_frame_profile, win.set_frame_profile(fp.PROFILE_916))
+        for 名, 值 in (
+            ("get_client_bounds", lambda hwnd, **kw: win.ClientBounds(10, 20, 10 + 723, 20 + 1289)),
+            ("user32", mock.MagicMock()),
+        ):
+            补丁 = mock.patch.object(win, 名, 值)
+            补丁.start()
+            self.addCleanup(补丁.stop)
+
+    def test_截图在上方补白边到标准比例(self):
+        from unittest import mock
+
+        with mock.patch.object(self.win.ImageGrab, "grab", return_value=Image.new("RGB", (723, 1289), (1, 2, 3))):
+            帧 = self.win.capture_client(1)
+        self.assertEqual((723, 1349), 帧.size)
+        self.assertEqual((255, 255, 255), 帧.getpixel((300, 10)))
+        self.assertEqual((1, 2, 3), 帧.getpixel((300, 700)))
+
+    def test_量壳要的是没补过的原图(self):
+        from unittest import mock
+
+        with mock.patch.object(self.win.ImageGrab, "grab", return_value=Image.new("RGB", (723, 1289))):
+            self.assertEqual((723, 1289), self.win.capture_client(1, apply_insets=False).size)
+
+    def test_点击减掉补边(self):
+        self.win.click_client_point(1, 100, 500)
+        self.win.user32.SetCursorPos.assert_called_once_with(10 + 100, 20 + 500 - 60)
+
+    def test_点在补边里就不点_也不按鼠标(self):
+        with self.assertRaises(ValueError):
+            self.win.click_client_point(1, 100, 30)
+        self.win.user32.mouse_event.assert_not_called()
+
+    def test_拖动起点终点都减掉补边(self):
+        from unittest import mock
+
+        with mock.patch("time.sleep"):
+            self.win.drag_client_point(1, 100, 500, 200, 700)
+        坐标 = [c.args for c in self.win.user32.SetCursorPos.call_args_list]
+        self.assertEqual((110, 20 + 440), 坐标[0])
+        self.assertEqual((210, 20 + 640), 坐标[-1])
+
+    def test_小程序窗口一个像素都不动(self):
+        from unittest import mock
+
+        self.win.set_frame_profile(fp.PROFILE_MINI)
+        self.win.click_client_point(1, 100, 30)
+        self.win.user32.SetCursorPos.assert_called_once_with(110, 50)
+        with mock.patch.object(self.win.ImageGrab, "grab", return_value=Image.new("RGB", (723, 1289))):
+            self.assertEqual((723, 1289), self.win.capture_client(1).size)
+
+    def test_规格只认两个值(self):
+        with self.assertRaises(ValueError):
+            self.win.set_frame_profile("16:9")
+
+
+def _载入(画面规格=None):
+    import json
+    import tempfile
+
+    from tests._live_config import live_user_payload
+    from wechat_helper.config import load_runtime_config
+
+    payload = live_user_payload()
+    payload.pop("画面规格", None)
+    if 画面规格 is not None:
+        payload["画面规格"] = 画面规格
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "用户设置.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return load_runtime_config(user_path=path, preset_root=Path("config/方案"))
+
+
+class 配置Tests(unittest.TestCase):
+    def test_不写就是小程序窗口(self):
+        self.assertEqual(fp.PROFILE_MINI, _载入().frame_profile)
+
+    def test_写了九比十六(self):
+        self.assertEqual(fp.PROFILE_916, _载入(fp.PROFILE_916).frame_profile)
+
+    def test_写错报错并说出两个可选值(self):
+        from wechat_helper.config import ConfigError
+
+        with self.assertRaises(ConfigError) as 捕获:
+            _载入("16:9")
+        self.assertIn("画面规格", str(捕获.exception))
+        self.assertIn(fp.PROFILE_916, str(捕获.exception))
+
+
+class 主循环装配Tests(unittest.TestCase):
+    """规格只在装配层拨一次（与内边距、详细日志同一条）；9:16 时不调窗口大小、首帧量壳。"""
+
+    def _装配(self, 规格):
+        import dataclasses
+        from unittest import mock
+
+        from wechat_helper import loop_assembly, window as win
+        from wechat_helper.runtime import RuntimeController
+
+        self.addCleanup(win.set_frame_profile, win.frame_profile())
+        self.addCleanup(win.set_client_insets, win.client_insets())
+        config = dataclasses.replace(_载入(规格), normalize_window_size=True)
+        with mock.patch.object(loop_assembly, "load_runtime_config", return_value=config):
+            return loop_assembly.build_capture_step(RuntimeController()), win, loop_assembly
+
+    def test_装配时把规格拨到窗口层(self):
+        _, win, _ = self._装配(fp.PROFILE_916)
+        self.assertEqual(fp.PROFILE_916, win.frame_profile())
+
+    def test_九比十六首帧量壳装上_且不调窗口大小(self):
+        from unittest import mock
+
+        assembled, win, la = self._装配(fp.PROFILE_916)
+        原图 = Image.open(_样本 / "首页.png").convert("RGB")
+        with mock.patch.object(la, "normalize_window") as 调大小, \
+                mock.patch.object(la, "capture_client") as 截, \
+                mock.patch("wechat_helper.window.get_window_title", return_value="永远的蔚蓝星球"):
+            截.side_effect = lambda hwnd, apply_insets=True: _上下文(原图 if not apply_insets else Image.new("RGB", (10, 10)))
+            assembled.step._capture(1)
+        调大小.assert_not_called()
+        左, 上, 右, 下 = win.inset_for_title("永远的蔚蓝星球")
+        self.assertTrue(39 <= 上 <= 41 and 44 <= 右 <= 47, (左, 上, 右, 下))
+
+    def test_小程序窗口照旧调窗口大小(self):
+        from unittest import mock
+
+        assembled, _, la = self._装配(fp.PROFILE_MINI)
+        with mock.patch.object(la, "normalize_window") as 调大小, \
+                mock.patch.object(la, "capture_client",
+                                  side_effect=lambda hwnd, apply_insets=True: _上下文(Image.new("RGB", (598, 1116)))), \
+                mock.patch("wechat_helper.window.get_window_title", return_value="永远的蔚蓝星球"):
+            assembled.step._capture(1)
+        调大小.assert_called_once()
+
+
+class _上下文:
+    """`capture_client` 在装配层里是当上下文管理器用的。"""
+
+    def __init__(self, image):
+        self.image = image
+
+    def __enter__(self):
+        return self.image
+
+    def __exit__(self, *exc):
+        return False
+
+
+class 窗口自检报告Tests(unittest.TestCase):
+    def test_小程序窗口只说一句(self):
+        from wechat_helper.app import frame_profile_lines
+
+        行 = frame_profile_lines(fp.PROFILE_MINI, shell=None, game_size=(598, 1116))
+        self.assertEqual(["  画面规格：小程序窗口"], 行)
+
+    def test_九比十六说清裁了什么_补了多少(self):
+        from wechat_helper.app import frame_profile_lines
+
+        文本 = "\n".join(frame_profile_lines(fp.PROFILE_916, shell=(1, 40, 45, 1), game_size=(722, 1288)))
+        self.assertIn("9:16应用窗口", 文本)
+        self.assertIn("[1, 40, 45, 1]", 文本)
+        self.assertIn("补 59 像素", 文本)  # 722 宽：round(722×1116÷598)=1347，1347-1288=59
+
+    def test_九比十六量不出壳要提醒(self):
+        from wechat_helper.app import frame_profile_lines
+
+        文本 = "\n".join(frame_profile_lines(fp.PROFILE_916, shell=None, game_size=(722, 1288)))
+        self.assertIn("没量出", 文本)
+
+
+try:  # pragma: no cover
+    from PySide6.QtWidgets import QApplication
+except ImportError:  # pragma: no cover
+    QApplication = None
+
+
+@unittest.skipIf(QApplication is None, "没装 PySide6")
+class 基本页Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _页(self, 画面规格=None):
+        import json
+        import tempfile
+
+        from tests._live_config import live_user_payload
+        from wechat_helper.config_io import load_document
+        from wechat_helper.ui.page_basic import BasicPage
+
+        payload = live_user_payload()
+        payload.pop("画面规格", None)
+        if 画面规格 is not None:
+            payload["画面规格"] = 画面规格
+        path = Path(tempfile.mkdtemp()) / "用户设置.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        self.doc = load_document(path)
+        页 = BasicPage(self.doc)
+        self.addCleanup(页.deleteLater)
+        return 页
+
+    def test_没写时显示小程序窗口_且不往配置里写(self):
+        页 = self._页()
+        self.assertEqual(fp.PROFILE_MINI, 页.frame_profile_value())
+        self.assertNotIn("画面规格", self.doc.data)
+
+    def test_读出配置里的值(self):
+        self.assertEqual(fp.PROFILE_916, self._页(fp.PROFILE_916).frame_profile_value())
+
+    def test_改了写回配置且算未保存(self):
+        页 = self._页()
+        收到 = []
+        页.changed.connect(lambda: 收到.append(1))
+        页.set_frame_profile(fp.PROFILE_916)
+        self.assertEqual(fp.PROFILE_916, self.doc.data["画面规格"])
+        self.assertEqual(1, len(收到))
+
+    def test_改完能用真解析器存下去(self):
+        from wechat_helper.config_io import save_document
+
+        页 = self._页()
+        页.set_frame_profile(fp.PROFILE_916)
+        save_document(self.doc)
+
+
+class 自检报告Tests(unittest.TestCase):
+    def test_check_里有画面规格(self):
+        from wechat_helper.app import preflight_check
+
+        self.assertIn("frame_profile", preflight_check())

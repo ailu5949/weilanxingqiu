@@ -180,6 +180,48 @@ def apply_inset(
     return result
 
 
+#: 画面规格（`frame_profile.PROFILES`）。「9:16应用窗口」时截图在游戏区上方补一条白边、
+#: 点击与拖动把 y 减回去——**补边只做在这一处**，与内边距同一条不变式：截图、点击、
+#: 拖动三条路各算各的，迟早一条漏掉，而漏掉的表现是点击照常 `executed` 却整体偏一条。
+_frame_profile = "小程序窗口"
+
+
+def set_frame_profile(profile: str) -> str:
+    """设定画面规格，**返回上一份**（便于测试复位）。"""
+    from wechat_helper.frame_profile import PROFILES
+
+    global _frame_profile
+    if profile not in PROFILES:
+        raise ValueError(f"画面规格只能是 {'、'.join(PROFILES)} 之一，收到的是 {profile!r}")
+    previous, _frame_profile = _frame_profile, profile
+    return previous
+
+
+def frame_profile() -> str:
+    return _frame_profile
+
+
+def _virtual_pad(bounds: ClientBounds) -> int:
+    """当前规格下，虚拟画面在游戏区上方补了多少像素（小程序窗口恒为 0）。"""
+    from wechat_helper.frame_profile import PROFILE_916, top_pad
+
+    if _frame_profile != PROFILE_916:
+        return 0
+    return top_pad(bounds.width, bounds.height)
+
+
+def _to_screen(bounds: ClientBounds, x: int, y: int) -> tuple[int, int]:
+    """虚拟画面上的点 → 屏幕坐标。落在补出来的白边里就拒绝（那块屏幕上是别的东西）。"""
+    from wechat_helper.frame_profile import to_game_point
+
+    point = to_game_point(x, y, pad=_virtual_pad(bounds))
+    if point is None:
+        raise ValueError(
+            f"点 ({x}, {y}) 落在 9:16 画面上方补出来的白边里，屏幕上对应的不是游戏画面，不点"
+        )
+    return bounds.left + point[0], bounds.top + point[1]
+
+
 def get_window_title(hwnd: int) -> str:
     """读取窗口标题，失败时返回空串——这是诊断用的，不该因此中断流程。"""
     if not hwnd:
@@ -373,17 +415,25 @@ def resize_client(hwnd: int, width: int, height: int) -> tuple[int, int]:
 
 
 def capture_client(hwnd: int, *, apply_insets: bool = True) -> Image.Image:
-    """截客户区。`apply_insets=False` 只给「量壳有多厚」用（那一步要看未裁的画面）。"""
+    """截客户区。`apply_insets=False` 只给「量壳有多厚」用（那一步要看未裁的画面，
+    所以也不补边）。9:16 规格下在上方补白边回到标准比例（`frame_profile`）。"""
     bounds = get_client_bounds(hwnd, apply_insets=apply_insets)
-    return ImageGrab.grab(
+    image = ImageGrab.grab(
         bbox=(bounds.left, bounds.top, bounds.right, bounds.bottom),
         include_layered_windows=True,
     )
+    if not apply_insets:
+        return image
+    from wechat_helper.frame_profile import pad_top
+
+    return pad_top(image, _virtual_pad(bounds))
 
 
 def click_client_point(hwnd: int, x: int, y: int) -> None:
     bounds = get_client_bounds(hwnd)
-    user32.SetCursorPos(bounds.left + x, bounds.top + y)
+    # 先换算再按：落在补边里的点在这一步就抛错，鼠标一下都不动。
+    sx, sy = _to_screen(bounds, x, y)
+    user32.SetCursorPos(sx, sy)
     user32.mouse_event(0x0002, 0, 0, 0, 0)
     user32.mouse_event(0x0004, 0, 0, 0, 0)
 
@@ -411,14 +461,17 @@ def drag_client_point(hwnd: int, x0: int, y0: int, x1: int, y1: int) -> None:
     import time
 
     bounds = get_client_bounds(hwnd)
-    user32.SetCursorPos(bounds.left + x0, bounds.top + y0)
+    # 两端都先换算（落在补边里就在按下之前抛错），中间按屏幕坐标插值。
+    sx0, sy0 = _to_screen(bounds, x0, y0)
+    sx1, sy1 = _to_screen(bounds, x1, y1)
+    user32.SetCursorPos(sx0, sy0)
     user32.mouse_event(0x0002, 0, 0, 0, 0)  # 左键按下
     try:
         for step in range(1, DRAG_STEPS + 1):
             ratio = step / DRAG_STEPS
             user32.SetCursorPos(
-                bounds.left + round(x0 + (x1 - x0) * ratio),
-                bounds.top + round(y0 + (y1 - y0) * ratio),
+                round(sx0 + (sx1 - sx0) * ratio),
+                round(sy0 + (sy1 - sy0) * ratio),
             )
             time.sleep(DRAG_STEP_SECONDS)
         # 停住再松手，把松手速度降到约等于零——否则游戏的惯性滚动会接着飞一段。

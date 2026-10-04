@@ -127,8 +127,15 @@ class 接线Tests(unittest.TestCase):
         self.assertIn("runtime_hooks=", self.source)
 
     def test_spec_的目录名走dist_name(self) -> None:
-        """名字里不许再出现手拼的 f-string——那样试用后缀就会漏在某一处。"""
-        self.assertIn("name=dist_name(", self.source)
+        """名字里不许再出现手拼的 f-string——那样试用后缀就会漏在某一处。
+
+        外面可以再包一层（`dist_suffix` 加「-9比16」，`tools/frame_build.py`），
+        但 `name=` 那一行里必须经过 `dist_name(`。"""
+        # 两处 `name=`：EXE 那一处是固定的 exe 名，COLLECT 那一处才是文件夹名。
+        名字行 = [行 for 行 in self.source.splitlines()
+                 if 行.strip().startswith("name=") and "APP_NAME," not in 行.split("name=")[1][:9]]
+        self.assertEqual(1, len(名字行), 名字行)
+        self.assertIn("dist_name(APP_NAME, __version__, TRIAL_DAYS)", 名字行[0])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from wechat_helper.config import ConfigError, load_runtime_config
 from wechat_helper.config_io import UserDocument
+from wechat_helper.frame_profile import PROFILE_MINI, PROFILES
 from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
 
@@ -219,6 +221,17 @@ class BasicPage(QWidget):
             grid, 3, "启动时切到前台", self._focus_window,
             "按下 F8 时把游戏窗口切到最前。关掉的话需要自己先点一下游戏窗口",
         )
+
+        self._frame_profile = QComboBox()
+        self._frame_profile.addItems(list(PROFILES))
+        self._frame_profile.currentTextChanged.connect(
+            lambda text: self._set_value("画面规格", text)
+        )
+        self._row(
+            grid, 4, "画面规格", self._frame_profile,
+            "在微信电脑版里玩选「小程序窗口」；在带右侧工具栏、画面 9:16 的那种应用里玩选"
+            "「9:16应用窗口」——程序会自己量掉那个软件的顶栏和工具栏",
+        )
         return grid
 
     def _build_system_params(self) -> QWidget:
@@ -280,6 +293,8 @@ class BasicPage(QWidget):
             self._delay_min.setValue(int(delay.get(_DELAY_MIN, 800)))
             self._delay_max.setValue(int(delay.get(_DELAY_MAX, 1600)))
             self._focus_window.setChecked(bool(data.get("启动时切到前台", True)))
+            # 只读 `.get()`：没写这一项时显示默认值，不往配置里建键。
+            self._frame_profile.setCurrentText(str(data.get("画面规格", PROFILE_MINI)))
             # 只读 `.get()`：没有这一节时显示默认值，**绝不往配置里建键**——半吊子的
             # 一节比缺失更糟（解析器见到对象就要求写全）。
             t = {**_TRANSFORM_DEFAULTS, **(data.get(_TRANSFORM_KEY) or {})}
@@ -293,6 +308,12 @@ class BasicPage(QWidget):
         self._refresh_transform_error()
 
     # ---------- 供测试与主窗口 ----------
+
+    def frame_profile_value(self) -> str:
+        return self._frame_profile.currentText()
+
+    def set_frame_profile(self, profile: str) -> None:
+        self._frame_profile.setCurrentText(profile)
 
     def set_verbose_log(self, on: bool) -> None:
         self._verbose_log.setChecked(on)

@@ -43,6 +43,7 @@ from tools.asset_manifest import (
     load_manifest,
 )
 from tools.trial_build import dist_name, hook_source, trial_days_from_env
+from tools.frame_build import build_factory_config, dist_suffix, profile_from_env
 from wechat_helper.version import APP_NAME, AUTHOR, __version__
 
 
@@ -112,7 +113,7 @@ def _datas():
     #                star_detector 会去 `<exe>/用户游戏截图/` 找取材图，找不到。
     #
     # 打两份看着重复，但它表达的是两件不同的事。合成一份必然有一半是错的。
-    items.append((str(PROJECT_ROOT / "config"), "config出厂"))
+    items.append((str(出厂配置目录), "config出厂"))
     items.append((str(PROJECT_ROOT / "config"), "config"))
     return items
 
@@ -129,6 +130,16 @@ if not MANIFEST_PATH.exists():
 # PyInstaller 缓存分析结果，不 `--clean` 会打出一个内容是旧值的包，详见
 # `tools/trial_build.py`。**两次构建之间仍然要带 `--clean`。**
 TRIAL_DAYS = trial_days_from_env(os.environ)
+
+# 画面规格按**包**注入：`set FRAME_PROFILE=916` 打「9:16 版」，不设就是标准版。
+# 改的是出厂配置的**副本**（`build/config出厂_9比16`），仓库里那份不动；两个包代码一样，
+# 差别只在「画面规格」的默认值与文件夹名。详见 `tools/frame_build.py`。
+FRAME_PROFILE = profile_from_env(os.environ)
+出厂配置目录 = PROJECT_ROOT / "config"
+if FRAME_PROFILE is not None:
+    出厂配置目录 = build_factory_config(
+        PROJECT_ROOT / "config", PROJECT_ROOT / "build" / "config出厂_9比16", FRAME_PROFILE
+    )
 
 RUNTIME_HOOKS = []
 if TRIAL_DAYS is not None:
@@ -189,5 +200,5 @@ coll = COLLECT(
     # 而朋友那边多半会同时存着两三个版本；名字一样的话，谁也说不清正在跑的是哪个，
     # 覆盖解压还会把两版的文件混在一起。exe 本身不带版本号——路径里已经有了，
     # 而快捷方式与「找不到 xx.exe」这类提示照着固定名字说更省事。
-    name=dist_name(APP_NAME, __version__, TRIAL_DAYS),
+    name=dist_suffix(dist_name(APP_NAME, __version__, TRIAL_DAYS), FRAME_PROFILE),
 )

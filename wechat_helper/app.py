@@ -307,6 +307,28 @@ def describe_misc_startup_notice(active: bool, *, retired_requested: bool = Fals
     )
 
 
+def frame_profile_lines(profile: str, *, shell, game_size) -> list[str]:
+    """`--window` 里「画面规格」那几行。纯函数，Win32 那几句留在调用方。"""
+    from wechat_helper.frame_profile import PROFILE_916, top_pad
+
+    lines = [f"  画面规格：{profile}"]
+    if profile != PROFILE_916:
+        return lines
+    if shell is None:
+        lines.append(
+            "  ⚠ 没量出那个软件的顶栏／工具栏，这一次不裁边——看下面那张自检图，"
+            "上面或右边还带着软件自己的东西的话，把截图发给作者"
+        )
+    else:
+        lines.append(f"  裁掉软件自己的壳 [左, 上, 右, 下] = {list(shell)}")
+    w, h = game_size
+    lines.append(
+        f"  游戏画面 {w}x{h}，上方补 {top_pad(w, h)} 像素白边回到标准比例"
+        "（9:16 画面就是小程序画面去掉微信标题栏）"
+    )
+    return lines
+
+
 def describe_transform(t) -> str:
     """`--check` 里变身术那一行（用户设置「变身术」，账号能力）。"""
     if not t.active:
@@ -361,6 +383,7 @@ def preflight_check() -> dict:
         )
     report["merge_rules"] = config.merge_rules
     report["transform"] = config.transform
+    report["frame_profile"] = config.frame_profile
     # 队长这一轮用哪几种方式招人。**键恒存在**（没配也在），理由与「难度层缺
     # 字模」同：只在有内容时才建键的话，「这一项没问题」与「这一项根本没查」
     # 在报告里长得一样。
@@ -732,13 +755,16 @@ def run_window_check() -> int:
         inset_for_title,
         is_window_minimized,
         set_client_insets,
+        set_frame_profile,
     )
+    from wechat_helper.frame_profile import PROFILE_916, measure_app_shell
 
     # 任何窗口查询之前都要先声明 DPI 感知，否则量到的是逻辑像素——那正是
     # 「所有识别都不可信」那条的成因，而这份报告的全部意义就是量准。
     enable_dpi_awareness()
     config = load_runtime_config()
     set_client_insets(config.client_insets)
+    set_frame_profile(config.frame_profile)
     print(credit_line())
 
     hwnd = find_window_by_title(config.window_titles)
@@ -768,6 +794,23 @@ def run_window_check() -> int:
         print(line)
 
     if hwnd and not minimized:
+        # 9:16：与主循环同一套——没手填内边距就现量壳、装上，再报一遍（`loop_assembly`）。
+        shell = None
+        if config.frame_profile == PROFILE_916:
+            if inset_for_title(matched) == (0, 0, 0, 0):
+                from wechat_helper.window import capture_client as _raw916
+
+                with _raw916(hwnd, apply_insets=False) as 未裁916:
+                    shell = measure_app_shell(未裁916)
+                if shell is not None:
+                    set_client_insets({**config.client_insets, matched: shell})
+            else:
+                shell = inset_for_title(matched)
+        game = get_client_bounds(hwnd)
+        for line in frame_profile_lines(
+            config.frame_profile, shell=shell, game_size=(game.width, game.height)
+        ):
+            print(line)
         # 存的是**程序实际会拿去识别的那张图**（已裁）。看图比看数字快得多：
         # 裁多了裁少了一眼就看得出来。
         from wechat_helper.window import capture_client
@@ -1054,6 +1097,10 @@ def main(argv: list[str] | None = None) -> int:
             "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条"
         )
     print(describe_transform(report["transform"]))
+    print(
+        f"画面规格：{report['frame_profile']}"
+        "　← 在带工具栏的 9:16 应用里玩选「9:16应用窗口」（基本页可改）"
+    )
     print(
         f"今日局数：{report['daily_progress']}"
         "　← 打满就暂停（票券还有也不打，暂停后不再截图），跨天自动清零"

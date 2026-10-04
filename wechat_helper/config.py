@@ -519,6 +519,8 @@ class RuntimeConfig:
     misc_tasks: MiscTaskSettings = MiscTaskSettings()
     #: 「变身术」一节（账号能力：有没有、每局几次、能变几星）。可缺省 = 原来的行为。
     transform: TransformSettings = TransformSettings()
+    #: 画面规格：「小程序窗口」（默认）或「9:16应用窗口」（`frame_profile`）。
+    frame_profile: str = "小程序窗口"
     #: 日志要不要带明细（页面状态、动作意图、每一帧的合成决策）。
     #:
     #: **可缺省，默认关**：这一项是后加的，设成必填会让升级前写好的用户设置直接
@@ -1295,6 +1297,23 @@ def _parse_join_pace(coop: dict) -> "JoinPace":
     return JoinPace(attempts=attempts, rest_seconds=float(rest), click_speed=speed)
 
 
+def _parse_frame_profile(value: object) -> str:
+    """「画面规格」。**可缺省 = 小程序窗口**（加这一项之前的行为）。
+
+    9:16 应用窗口（使用者 2026-10-04）：那种软件里的游戏画面就是小程序画面去掉微信
+    标题栏，所以不另做模板，只换算画面——见 `frame_profile`。
+    """
+    from wechat_helper.frame_profile import PROFILE_MINI, PROFILES
+
+    if value is None:
+        return PROFILE_MINI
+    if value not in PROFILES:
+        raise ConfigError(
+            "用户设置的「画面规格」只能是" + "、".join(f"「{p}」" for p in PROFILES) + "之一"
+        )
+    return value
+
+
 _TRANSFORM_SECTION = "变身术"
 _TRANSFORM_KEYS = ("启用", "每局次数", "最高可变星级", "从几星开始变")
 
@@ -1492,6 +1511,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "daily_tasks": daily_tasks,
         "misc_tasks": misc_tasks,
         "transform": _parse_transform(data.get(_TRANSFORM_SECTION)),
+        "frame_profile": _parse_frame_profile(data.get("画面规格")),
     }
 
 
@@ -1637,6 +1657,7 @@ def load_runtime_config(
         daily_tasks=user["daily_tasks"],
         misc_tasks=user["misc_tasks"],
         transform=user["transform"],
+        frame_profile=user["frame_profile"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,

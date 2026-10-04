@@ -20,11 +20,13 @@ from wechat_helper.config import RuntimeConfig, load_runtime_config
 from wechat_helper.log_detail import set_verbose
 from wechat_helper.runner import AutomationRunner
 from wechat_helper.runtime import RuntimeController
+from wechat_helper.frame_profile import PROFILE_916
 from wechat_helper.window import (
     ForegroundKeeper,
     capture_client,
     find_window_by_title,
     set_client_insets,
+    set_frame_profile,
 )
 
 #: 表示「确实发出了输入或通过了全部门控」的结果——只有这类才需要等界面稳定。
@@ -97,6 +99,9 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
     # 「模拟器自己那圈壳要裁掉多少」，而截图、点击、拖动三条路全都经过
     # `window.get_client_bounds`——设在这里就不可能有哪一条漏掉。
     set_client_insets(runtime_config.client_insets)
+    # **画面规格同理只在这一处拨**：截图补边与点击减边都在 `window` 里按它算。
+    set_frame_profile(runtime_config.frame_profile)
+    九比十六 = runtime_config.frame_profile == PROFILE_916
 
     size_checked = False
     inset_probed = False
@@ -116,6 +121,8 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
         title = get_window_title(hwnd)
         if not title or inset_for_title(title) != (0, 0, 0, 0):
             return False
+        if 九比十六:
+            return _probe_app_shell(hwnd, title)
         with capture_client(hwnd, apply_insets=False) as raw:
             measured = measure_top_chrome(raw, REFERENCE_CLIENT_SIZE)
         if measured.inset is None:
@@ -132,6 +139,30 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
         )
         return True
 
+    def _probe_app_shell(hwnd, title: str) -> bool:
+        """9:16 应用窗口：量那个软件自己的壳（顶栏 + 右侧工具栏），量到就装上。
+
+        **每次启动都量，不写死**：顶栏 40、工具栏约 45 像素是一台电脑上的数，屏幕缩放
+        不同就跟着变。量不出来（软件换了样子）也照样跑，只是不裁——补边仍然做，
+        日志说清楚，人看 `--window` 的自检图就知道裁对没有。
+        """
+        from wechat_helper.frame_profile import measure_app_shell
+
+        with capture_client(hwnd, apply_insets=False) as raw:
+            inset = measure_app_shell(raw)
+        if inset is None:
+            logger.warning(
+                "画面规格是 9:16，但没量出窗口「%s」的顶栏／工具栏，这一次不裁边；"
+                "画面不对的话跑一下 `--window` 看自检图", title,
+            )
+            return False
+        set_client_insets({**runtime_config.client_insets, title: inset})
+        logger.info(
+            "9:16 应用窗口：裁掉了窗口「%s」的壳 [左, 上, 右, 下] = %s，"
+            "并在上方补白边回到标准比例", title, list(inset),
+        )
+        return True
+
     def _first_frame_check(frame) -> None:
         """首帧自检客户区尺寸——尺寸不符会让所有相对坐标整体偏移。"""
         nonlocal size_checked
@@ -141,7 +172,9 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
 
     def _capture(hwnd):
         nonlocal inset_probed
-        if not size_checked and runtime_config.normalize_window_size:
+        # 9:16 应用窗口**不调窗口大小**：调成 598x1116 的客户区等于把那个软件的窗口
+        # 硬拉成小程序的比例，壳与游戏区一起变形。
+        if not size_checked and runtime_config.normalize_window_size and not 九比十六:
             normalize_window(hwnd, runtime_config.client_size)
         if not inset_probed:
             # 量壳要在首帧自检**之前**，否则第一帧报的是没裁的尺寸，
