@@ -37,16 +37,40 @@ class 源码模式Tests(unittest.TestCase):
         self.assertFalse(shipcheck.not_configured())
 
     def test_源码模式下就算占位值全在也不拦(self):
-        """现在仓库里放的就是占位值，所以这一条与上一条不是重复的：
-        上一条可能因为「碰巧已经换过了」而绿。"""
-        self.assertEqual(verify.PUBLIC_KEY_B64, shipcheck.占位公钥)
-        self.assertEqual(gate.SERVER_URL, shipcheck.占位地址)
+        """**两个占位值都由这条测试自己拨进去**，不读仓库现在放的是什么：服务器地址
+        2026-10-04 已经换成真域名，这一条若还靠仓库里恰好是占位值，就会因为「碰巧
+        已经换过了」而失去意义。"""
+        with mock.patch.object(verify, "PUBLIC_KEY_B64", shipcheck.占位公钥),                 mock.patch.object(gate, "SERVER_URL", shipcheck.占位地址):
+            self.assertFalse(shipcheck.not_configured())
 
-        self.assertFalse(shipcheck.not_configured())
+
+class 服务器地址Tests(unittest.TestCase):
+    def test_所有客户端包都连这一台(self):
+        """使用者 2026-10-04 定的：后续所有客户端打包，服务器地址默认就是它。
+        **端口不能漏**——那台服务器的 443 被 xray 占着、8443 被 x-ui 占着，授权服务在
+        9443；漏了端口客户端会去连 443，撞上代理，表现是「所有人都联不上」。"""
+        self.assertEqual("https://license.schome.vip:9443", gate.SERVER_URL)
+
+
+def _拨回占位值(case: unittest.TestCase) -> None:
+    """两个值都由测试自己拨成占位值，不读仓库现在放的是什么。
+
+    服务器地址 2026-10-04 已换成真域名（`gate.SERVER_URL`），公钥迟早也会换。这几组测的
+    是「占位值在时怎么拦、怎么提示」，输入要写在测试里——挂在仓库当前值上的话，一换
+    真值就整组变红，而那既不是回归也不是配置错误（CLAUDE.md「测试不许挂在使用者的
+    配置选择上」）。
+    """
+    for 补丁 in (
+        mock.patch.object(verify, "PUBLIC_KEY_B64", shipcheck.占位公钥),
+        mock.patch.object(gate, "SERVER_URL", shipcheck.占位地址),
+    ):
+        补丁.start()
+        case.addCleanup(补丁.stop)
 
 
 class 打包版Tests(unittest.TestCase):
     def setUp(self):
+        _拨回占位值(self)
         补丁 = mock.patch.object(shipcheck, "is_frozen", return_value=True)
         补丁.start()
         self.addCleanup(补丁.stop)
@@ -69,6 +93,9 @@ class 打包版Tests(unittest.TestCase):
 
 
 class 提示Tests(unittest.TestCase):
+    def setUp(self):
+        _拨回占位值(self)
+
     def test_把每一处都列出来_不是碰上的第一处(self):
         """只说第一处的话，人改完再打一次包又被第二处拦住，而两次提示长得一样。"""
         文本 = shipcheck.message()

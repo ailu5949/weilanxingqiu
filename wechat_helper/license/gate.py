@@ -95,10 +95,12 @@ class LicenseGate:
         return d
 
 
-#: 授权服务地址。**Task 14 部署时必须换成真域名**，并加一条测试钉住它不再是
-#: 这个占位值——发出去的 exe 指向一个不存在的域名时，表现是「所有人都激活不了，
-#: 而且报的是网络错误」，那句提示会把排查引向使用者的网络。
-SERVER_URL = "https://license.example.com"
+#: 授权服务地址。使用者 2026-10-04 定的：**后续所有客户端包都连这一台**，有测试钉着。
+#:
+#: **端口不能漏**：那台服务器的 443 被 xray 占着、8443 被 x-ui 占着，授权服务开在
+#: 9443（服务端 `.env` 的 LICENSE_HTTPS_PORT）。漏了端口客户端会去连 443、撞上代理，
+#: 表现是「所有人都激活不了，而且报的是网络错误」，那句提示会把排查引向使用者的网络。
+SERVER_URL = "https://license.schome.vip:9443"
 
 
 def build_default(app_version: str):
