@@ -307,6 +307,16 @@ def describe_misc_startup_notice(active: bool, *, retired_requested: bool = Fals
     )
 
 
+def describe_transform(t) -> str:
+    """`--check` 里变身术那一行（用户设置「变身术」，账号能力）。"""
+    if not t.active:
+        return "变身术：不用"
+    return (
+        f"变身术：开，每局 {t.per_battle} 次，{t.min_star}~{t.max_star} 星"
+        "（只挑比主C最高星级还高的那一格）"
+    )
+
+
 def preflight_check() -> dict:
     """起飞前检查：把**生产装配**真的跑一遍，并报出决定安全性的两个设置。
 
@@ -350,6 +360,7 @@ def preflight_check() -> dict:
             "只想跑队员的话，把「当队长」改成 false"
         )
     report["merge_rules"] = config.merge_rules
+    report["transform"] = config.transform
     # 队长这一轮用哪几种方式招人。**键恒存在**（没配也在），理由与「难度层缺
     # 字模」同：只在有内容时才建键的话，「这一项没问题」与「这一项根本没查」
     # 在报告里长得一样。
@@ -1042,6 +1053,7 @@ def main(argv: list[str] | None = None) -> int:
             f"  主C：{rules.main_carry}　← 场上还没有 3 星{rules.main_carry}时改成"
             "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条"
         )
+    print(describe_transform(report["transform"]))
     print(
         f"今日局数：{report['daily_progress']}"
         "　← 打满就暂停（票券还有也不打，暂停后不再截图），跨天自动清零"

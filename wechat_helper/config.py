@@ -34,6 +34,7 @@ from wechat_helper.policy.battle_policy import (
     MergeRules,
 )
 from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorities
+from wechat_helper.policy.transform_policy import MAX_TRANSFORMS_PER_BATTLE, TransformSettings
 from wechat_helper.paths import runtime_root, writable_path
 from wechat_helper.vision import Region
 
@@ -516,6 +517,8 @@ class RuntimeConfig:
     daily_tasks: DailyTaskSettings
     #: 杂项任务。**可整节缺**（= 整块关掉）。它 `active` 时本次运行整块跳过合作模式。
     misc_tasks: MiscTaskSettings = MiscTaskSettings()
+    #: 「变身术」一节（账号能力：有没有、每局几次、能变几星）。可缺省 = 原来的行为。
+    transform: TransformSettings = TransformSettings()
     #: 日志要不要带明细（页面状态、动作意图、每一帧的合成决策）。
     #:
     #: **可缺省，默认关**：这一项是后加的，设成必填会让升级前写好的用户设置直接
@@ -1292,6 +1295,50 @@ def _parse_join_pace(coop: dict) -> "JoinPace":
     return JoinPace(attempts=attempts, rest_seconds=float(rest), click_speed=speed)
 
 
+_TRANSFORM_SECTION = "变身术"
+_TRANSFORM_KEYS = ("启用", "每局次数", "最高可变星级", "从几星开始变")
+
+
+def _parse_transform(value: object) -> TransformSettings:
+    """「变身术」。**整节可缺 = 启用、每局 2 次、3 星到 3 星**（加这一节之前的行为）。
+
+    它是**账号能力**，因人而异（使用者 2026-10-04）：有的玩家没有，有的每局只能变
+    1 次；能变的星级也不同。所以进用户设置、不进打法方案——与坐骑同类，换方案不该
+    改变「这个号能不能变身」。写了就得写全，理由与「抢队节奏」相同。
+    """
+    if value is None:
+        return TransformSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_TRANSFORM_SECTION}」必须是对象")
+    if set(value) != set(_TRANSFORM_KEYS):
+        raise ConfigError(
+            f"用户设置的「{_TRANSFORM_SECTION}」必须同时含"
+            + "、".join(f"「{k}」" for k in _TRANSFORM_KEYS)
+            + "四项"
+        )
+    enabled = value["启用"]
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"用户设置的「{_TRANSFORM_SECTION} → 启用」必须是 true 或 false")
+
+    def _整数(键: str, 低: int, 高: int) -> int:
+        v = value[键]
+        if isinstance(v, bool) or not isinstance(v, int) or not 低 <= v <= 高:
+            raise ConfigError(
+                f"用户设置的「{_TRANSFORM_SECTION} → {键}」必须是 {低}~{高} 之间的整数"
+            )
+        return v
+
+    次数 = _整数("每局次数", 0, MAX_TRANSFORMS_PER_BATTLE)
+    最高 = _整数("最高可变星级", 1, 4)
+    最低 = _整数("从几星开始变", 1, 4)
+    if 最低 > 最高:
+        raise ConfigError(
+            f"用户设置的「{_TRANSFORM_SECTION} → 从几星开始变」（{最低}）不能高于"
+            f"「最高可变星级」（{最高}）——那样一个都挑不出来，变身术等于关着"
+        )
+    return TransformSettings(enabled=enabled, per_battle=次数, max_star=最高, min_star=最低)
+
+
 def _parse_roles(value: object, path: Path, preset_root: Path) -> dict[str, RoleSettings]:
     """解析「合作模式」下的两个角色小节。
 
@@ -1444,6 +1491,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "roles": _parse_roles(coop, path, preset_root),
         "daily_tasks": daily_tasks,
         "misc_tasks": misc_tasks,
+        "transform": _parse_transform(data.get(_TRANSFORM_SECTION)),
     }
 
 
@@ -1588,6 +1636,7 @@ def load_runtime_config(
         daily_compass_file=writable_path(daily_compass_file),
         daily_tasks=user["daily_tasks"],
         misc_tasks=user["misc_tasks"],
+        transform=user["transform"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,

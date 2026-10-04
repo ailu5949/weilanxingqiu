@@ -32,6 +32,10 @@ _CONTROL_WIDTH = 190
 
 #: 「点击后等待毫秒」那个嵌套小节的键名。
 _DELAY_KEY = "点击后等待毫秒"
+#: 「变身术」一节（`config._parse_transform`）。整节可缺，缺了按这组默认值显示——
+#: 与 `TransformSettings()` 是同一组数，界面不另写一份规则（校验仍只在 config.py）。
+_TRANSFORM_KEY = "变身术"
+_TRANSFORM_DEFAULTS = {"启用": True, "每局次数": 2, "最高可变星级": 3, "从几星开始变": 3}
 _DELAY_MIN = "最短"
 _DELAY_MAX = "最长"
 
@@ -62,6 +66,9 @@ class BasicPage(QWidget):
         outer.addWidget(self._build_separator())
         outer.addWidget(self._build_group_title("时间与节奏"))
         outer.addLayout(self._build_timing_group())
+        outer.addWidget(self._build_separator())
+        outer.addWidget(self._build_group_title("变身术（按你这个号的实际情况填）"))
+        outer.addLayout(self._build_transform_group())
         outer.addStretch(1)
         outer.addWidget(self._build_separator())
         outer.addWidget(self._build_system_params())
@@ -273,9 +280,17 @@ class BasicPage(QWidget):
             self._delay_min.setValue(int(delay.get(_DELAY_MIN, 800)))
             self._delay_max.setValue(int(delay.get(_DELAY_MAX, 1600)))
             self._focus_window.setChecked(bool(data.get("启动时切到前台", True)))
+            # 只读 `.get()`：没有这一节时显示默认值，**绝不往配置里建键**——半吊子的
+            # 一节比缺失更糟（解析器见到对象就要求写全）。
+            t = {**_TRANSFORM_DEFAULTS, **(data.get(_TRANSFORM_KEY) or {})}
+            self._transform_enabled.setChecked(bool(t["启用"]))
+            self._transform_per_battle.setValue(int(t["每局次数"]))
+            self._transform_max_star.setValue(int(t["最高可变星级"]))
+            self._transform_min_star.setValue(int(t["从几星开始变"]))
         finally:
             self._loading = False
         self._refresh_delay_error()
+        self._refresh_transform_error()
 
     # ---------- 供测试与主窗口 ----------
 
@@ -301,6 +316,111 @@ class BasicPage(QWidget):
         delay[_DELAY_MAX] = self._delay_max.value()
         self._refresh_delay_error()
         self.changed.emit()
+
+    def _build_transform_group(self) -> QGridLayout:
+        """变身术是**账号能力**，因人而异（使用者 2026-10-04）：有的号没有、有的每局只能
+        变 1 次，能变的星级也不同。所以放在不分角色的基本页，不进打法方案。"""
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        self._transform_enabled = Switch()
+        self._transform_enabled.toggled.connect(
+            lambda on: self._set_transform("启用", on)
+        )
+        self._row(
+            grid, 0, "使用变身术", self._transform_enabled,
+            "号上没有变身术就关掉，免得每局点开英雄面板白找一次按钮",
+        )
+
+        self._transform_per_battle = Spin()
+        self._transform_per_battle.setRange(0, 2)
+        self._transform_per_battle.setSuffix(" 次")
+        self._transform_per_battle.valueChanged.connect(
+            lambda v: self._set_transform("每局次数", v)
+        )
+        self._row(
+            grid, 1, "每局次数", self._transform_per_battle,
+            "所有英雄加起来每局能变几次（游戏上限 2 次）；用到这个数就不再去点",
+        )
+
+        self._transform_max_star = Spin()
+        self._transform_max_star.setRange(1, 4)
+        self._transform_max_star.setSuffix(" 星")
+        self._transform_max_star.valueChanged.connect(
+            lambda v: self._set_transform("最高可变星级", v)
+        )
+        self._row(
+            grid, 2, "最高可变星级", self._transform_max_star,
+            "这个号最高能变几星（变身是同星级随机换成别的英雄）",
+        )
+
+        self._transform_min_star = Spin()
+        self._transform_min_star.setRange(1, 4)
+        self._transform_min_star.setSuffix(" 星")
+        self._transform_min_star.valueChanged.connect(
+            lambda v: self._set_transform("从几星开始变", v)
+        )
+        self._row(
+            grid, 3, "从几星开始变", self._transform_min_star,
+            "低于这个星级的不去变，免得开局场上全是 1 星时把次数一口气用掉。"
+            "只挑比主C现在最高星级还高的那一格",
+        )
+
+        self._transform_error = QLabel("")
+        self._transform_error.setProperty("role", "error")
+        grid.addWidget(self._transform_error, 4, 1, 1, 2)
+        return grid
+
+    def _set_transform(self, key: str, value) -> None:
+        """拨任何一项都把整节四项写全——写了就得写全，只写一项会被保存时的试解析挡下，
+        而人看到的是「拨了个开关就存不进去」，那句报错完全指不到这里。"""
+        self._refresh_transform_error()
+        if self._loading:
+            return
+        section = self._doc.data.setdefault(_TRANSFORM_KEY, {})
+        for k, v in self._transform_from_controls().items():
+            section[k] = v
+        section[key] = value
+        self.changed.emit()
+
+    def _transform_from_controls(self) -> dict:
+        return {
+            "启用": self._transform_enabled.isChecked(),
+            "每局次数": self._transform_per_battle.value(),
+            "最高可变星级": self._transform_max_star.value(),
+            "从几星开始变": self._transform_min_star.value(),
+        }
+
+    def _refresh_transform_error(self) -> None:
+        """提前反馈，不是校验（权威在 `config._parse_transform`）。"""
+        low, high = self._transform_min_star.value(), self._transform_max_star.value()
+        self._transform_error.setText(
+            f"「从几星开始变」不能高于「最高可变星级」（当前 {low} > {high}），那样一个都挑不出来"
+            if low > high else ""
+        )
+
+    # 供测试
+    def transform_values(self) -> tuple:
+        v = self._transform_from_controls()
+        return (v["启用"], v["每局次数"], v["最高可变星级"], v["从几星开始变"])
+
+    def transform_error_text(self) -> str:
+        return self._transform_error.text()
+
+    def set_transform_enabled(self, on: bool) -> None:
+        self._transform_enabled.setChecked(on)
+
+    def set_transform_per_battle(self, n: int) -> None:
+        self._transform_per_battle.setValue(n)
+
+    def set_transform_max_star(self, n: int) -> None:
+        self._transform_max_star.setValue(n)
+
+    def set_transform_min_star(self, n: int) -> None:
+        self._transform_min_star.setValue(n)
 
     def _refresh_delay_error(self) -> None:
         """最短大于最长时标红并给出中文原因。

@@ -25,31 +25,62 @@ class HeroDetailSnapshot:
     score: float = 0.0
 
 
-#: 变身术只管 3 星：规则就是「变成别的 3 星」。
-TRANSFORM_STAR = 3
+@dataclass(frozen=True)
+class TransformSettings:
+    """用户设置「变身术」一节（使用者 2026-10-04）。
+
+    **变身术是账号能力，因人而异**：有的玩家没有，有的每局只能变 1 次；能变的星级也
+    不同（1 星及以下 / 2 星及以下 / 3 星及以下 / 4 星以下都能变）。变身是**同星级**
+    随机换成别的英雄。默认值就是加这几项之前的行为：启用、每局 2 次、3 星到 3 星。
+    """
+
+    enabled: bool = True
+    #: 每局最多用几次。0~`MAX_TRANSFORMS_PER_BATTLE`（游戏上限）。
+    per_battle: int = MAX_TRANSFORMS_PER_BATTLE
+    #: 这个账号最高能变几星（1~4）。
+    max_star: int = 3
+    #: 从几星开始才去变（1~`max_star`）：防开局场上全是 1 星时把次数一口气用掉。
+    min_star: int = 3
+
+    @property
+    def active(self) -> bool:
+        return self.enabled and self.per_battle > 0
 
 
 def pick_transform_slot(
-    slots: Sequence[tuple[str, int | None] | None], main_carry: str
+    slots: Sequence[tuple[str, int | None] | None],
+    main_carry: str,
+    *,
+    min_star: int = 3,
+    max_star: int = 3,
 ) -> int | None:
     """返回该变身的格位下标；不该变时返回 ``None``。
 
-    - 没设主C：不变（不知道要变成谁，变了也说不出好坏）；
-    - 主C已经有读得出的 3 星（或更高）：不变；
-    - 只挑**星级读得出、正好 3 星、不是主C** 的格子。星级读不出的不算——次数只有
-      两次，白用一次的代价不小。
+    规则（使用者 2026-10-04 拍板）：在「`min_star` ≤ 星级 ≤ `max_star`、不是主C、星级
+    读得出、而且**比主C现在最高的星级还高**」的格子里，挑星级最高的那一格。
 
-    有多格可选时取下标最小的一格：谁先变都一样，而固定的挑法让日志好对。
+    - 没设主C：不变（不知道要变成谁，变了也说不出好坏）；
+    - 比主C低或相等的不变：变身是同星级随机换，就算变成主C也没有提升；
+    - 星级读不出的不算——次数只有一两次，白用一次的代价不小；
+    - 并列取下标最小的一格：谁先变都一样，而固定的挑法让日志好对。
+
+    默认 `min_star = max_star = 3` 时与原来「只变 3 星、主C没 3 星才变」逐字相同。
     """
     if not main_carry:
         return None
-    for slot in slots:
-        if slot is not None and slot[0] == main_carry and (slot[1] or 0) >= TRANSFORM_STAR:
-            return None
+    主C最高 = max(
+        (slot[1] or 0 for slot in slots if slot is not None and slot[0] == main_carry),
+        default=0,
+    )
+    best: tuple[int, int] | None = None  # (星级, 下标)
     for index, slot in enumerate(slots):
         if slot is None:
             continue
         hero, star = slot
-        if star == TRANSFORM_STAR and hero != main_carry:
-            return index
-    return None
+        if hero == main_carry or star is None:
+            continue
+        if not min_star <= star <= max_star or star <= 主C最高:
+            continue
+        if best is None or star > best[0]:
+            best = (star, index)
+    return None if best is None else best[1]

@@ -719,6 +719,7 @@ class TeamWorkflowEngine:
         mount_plan: Mapping[str, int] | None = None,
         join_attempts: int = MAX_JOIN_ATTEMPTS,
         join_rest_seconds: float = JOIN_RETRY_SECONDS,
+        transforms_per_battle: int = MAX_TRANSFORMS_PER_BATTLE,
     ) -> None:
         self._controller = controller
         self._clock = clock
@@ -744,6 +745,10 @@ class TeamWorkflowEngine:
         #: 常量**，所以直接构造引擎的老调用方行为一字不变。
         self._join_attempts_limit = join_attempts
         self._join_rest_seconds = join_rest_seconds
+        #: 这个账号每局能变几次（用户设置「变身术 → 每局次数」，0~2）。默认是游戏上限，
+        #: 直接构造引擎的老调用方行为一字不变。**用到这个数就不再去点**：没有第二次的
+        #: 账号点开面板只会找不到按钮、白点一次再放弃，每局都来一遍。
+        self._transforms_per_battle = transforms_per_battle
         #: 队员路线要在招募频道勾上的难度层，来自「角色配置 → 队员 → 难度层数」。
         self._difficulty_layers = tuple(difficulty_layers)
         #: 合作券不够、又没处可降（配置里没开「当队员」）时落这个闩：队长路线
@@ -1673,7 +1678,7 @@ class TeamWorkflowEngine:
             logger.info(
                 "用了变身术（本局第 %s/%s 次）",
                 self.session.transforms_used,
-                MAX_TRANSFORMS_PER_BATTLE,
+                self._transforms_per_battle,
             )
         elif intent.action == ACTION_RELEASE_MOUNT:
             # **跟随执行结果**：门控拒绝那一下根本没发出去，技能还在屏幕上，
@@ -2083,7 +2088,7 @@ class TeamWorkflowEngine:
         if (
             battle.transform_slot is None
             or session.transform_gave_up
-            or session.transforms_used >= MAX_TRANSFORMS_PER_BATTLE
+            or session.transforms_used >= self._transforms_per_battle
             or self._slot_point is None
         ):
             return None

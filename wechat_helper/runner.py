@@ -58,7 +58,7 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM
-from wechat_helper.policy.transform_policy import pick_transform_slot
+from wechat_helper.policy.transform_policy import TransformSettings, pick_transform_slot
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.stamina_detector import STAMINA_OVERLAY_STATES, STAMINA_STATES
@@ -239,6 +239,10 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
         # 那两个常量，所以配置里没写这一节的人行为一字不变。
         join_attempts=config.join_pace.attempts,
         join_rest_seconds=config.join_pace.rest_seconds,
+        # 变身术是账号能力（有没有、每局几次）。没开或 0 次时传 0：引擎一下都不点。
+        transforms_per_battle=(
+            config.transform.per_battle if config.transform.enabled else 0
+        ),
     )
     return EngineRouter(
         team_engine=team,
@@ -337,6 +341,7 @@ class AutomationRunner:
         ticket_detector=None,
         reforge_detector=None,
         transform_detector=None,
+        transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
         max_unknown_captures: int = 20,
@@ -383,6 +388,8 @@ class AutomationRunner:
         #: 与「当前局面」（在场几个、开了几格）分开：前者来自配置，后者来自
         #: 识别层，混在一起传只会让参数表越堆越长、也分不清该由谁提供。
         self._merge_rules = merge_rules if merge_rules is not None else MergeRules()
+        #: 用户设置「变身术」（账号能力：有没有、每局几次、能变几星）。缺省 = 原来的行为。
+        self._transform = transform if transform is not None else TransformSettings()
         self._engine = engine
         self._executor = executor
         self._lobby_states = lobby_states
@@ -771,6 +778,7 @@ class AutomationRunner:
             ),
             point_source=point_source,
             merge_rules=config.merge_rules,
+            transform=config.transform,
         )
         # slot_point 与点击坐标必须同源：让 holder 跟着 runner 学到的实际尺寸走。
         original_sync = runner.sync_client_size
@@ -1410,7 +1418,15 @@ class AutomationRunner:
 
     def _pick_transform_slot(self) -> int | None:
         """按这一帧的棋盘挑变身的格；主C与冲三星读的是同一个配置值。"""
-        slot = pick_transform_slot(self._last_slots, self._merge_rules.main_carry)
+        t = self._transform
+        slot = (
+            pick_transform_slot(
+                self._last_slots, self._merge_rules.main_carry,
+                min_star=t.min_star, max_star=t.max_star,
+            )
+            if t.active
+            else None
+        )
         self._last_transform_slot = slot
         return slot
 
