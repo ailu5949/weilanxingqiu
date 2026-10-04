@@ -103,6 +103,13 @@ class ComposeTests(unittest.TestCase):
 
         self.assertIn("LICENSE_DOMAIN: ${LICENSE_DOMAIN:?", caddy段)
 
+    def test_HTTPS_端口可以用_env_改(self):
+        """服务器的 443 常被别的程序占着（实机 2026-10-04：xray 代理），Caddy 起不来、
+        报 `address already in use`。端口由 `.env` 的 LICENSE_HTTPS_PORT 决定，默认 443。
+        80 不改：Caddy 申请证书走 HTTP-01，要的就是 80。"""
+        self.assertIn('"${LICENSE_HTTPS_PORT:-443}:443"', self.文本)
+        self.assertIn('"80:80"', self.文本)
+
     def test_库文件挂在卷上(self):
         """不挂的话，`docker compose up --build` 一次就把全部卡密记录清了。"""
         self.assertIn("/data", self.文本)
