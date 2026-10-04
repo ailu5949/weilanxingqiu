@@ -240,6 +240,16 @@ def make_error_screenshot_hook(
     return hook
 
 
+
+#: 「认不出的页面上一律不点」的**唯一**例外：关英雄详情面板的战场空白处
+#: （值与 `team_workflow.ACTION_CLOSE_HERO_DETAIL` 相同，有测试钉着）。
+#:
+#: 使用者 2026-10-04 拍板：点了英雄准备变身之后详情面板认不出时，点空白处关掉它，
+#: 而不是等 20 秒暂停、一局停死。放行它是安全的：那个点在两块棋盘中间的通道上，
+#: 落在战斗页上什么都不会发生；而且引擎只在「刚点了英雄」之后、每局最多发一次。
+#: 置信度门槛对它同样不适用（认不出的页面置信度就是 0）。别的门控照旧。
+UNKNOWN_STATE_SAFE_ACTIONS = frozenset({"英雄详情空白处"})
+
 class ActionExecutor:
     """动作执行器：唯一允许真正触发鼠标输入的组件，统一处理安全门控。
 
@@ -417,7 +427,8 @@ class ActionExecutor:
         if self._controller.state is not RuntimeState.RUNNING:
             return ActionOutcome.REJECTED_NOT_RUNNING, "运行状态非 RUNNING，跳过动作", None
 
-        if intent.state == UNKNOWN_STATE:
+        保底放行 = intent.state == UNKNOWN_STATE and intent.action in UNKNOWN_STATE_SAFE_ACTIONS
+        if intent.state == UNKNOWN_STATE and not 保底放行:
             return ActionOutcome.REJECTED_UNKNOWN_STATE, "页面状态未知，禁止点击", None
 
         if intent.state != self._confirmed_state or intent.state_version != self._confirmed_version:
@@ -430,7 +441,7 @@ class ActionExecutor:
         if intent.kind is ActionKind.CLICK and not self._gate.can_click(intent.action):
             return ActionOutcome.REJECTED_UNREGISTERED_ACTION, f"动作「{intent.action}」未登记坐标", None
 
-        if intent.confidence < self._min_confidence:
+        if intent.confidence < self._min_confidence and not 保底放行:
             return ActionOutcome.REJECTED_LOW_CONFIDENCE, "置信度低于阈值", None
 
         last_time = self._last_action_time.get(intent.action)

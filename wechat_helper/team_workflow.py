@@ -153,6 +153,9 @@ ACTION_CLOSE_HERO_DETAIL = "英雄详情空白处"
 #: 点了英雄之后，面板最多等几帧还没出来就放弃这一局的变身。
 #: **不重点同一格**：面板要是正在出来，再点一次可能把它关掉，开开关关没完。
 TRANSFORM_WAIT_FRAMES = 3
+#: 点了英雄之后连着几帧认不出页面，就点战场空白处把面板关掉（保底，见
+#: `_handle_unknown_state`）。取 2 而不是 1：换页途中本来就常有一帧认不出。
+TRANSFORM_UNKNOWN_FRAMES = 2
 #: 招募频道底部「合作模式 / 保卫宠物」切换条上的「合作模式」那一半（游戏 2026-09
 #: 更新后才有）。保卫宠物亮着时先点它，列表里才是合作模式的队伍。
 ACTION_SELECT_COOP_TAB = "招募频道合作模式页签"
@@ -644,6 +647,8 @@ class TeamSessionVariables:
     transform_waited: int = 0
     #: 这一局放弃变身（按钮一直没出来）。不放弃的话每帧都去点，没完没了。
     transform_gave_up: bool = False
+    #: 点了英雄之后连着几帧认不出页面（详情面板认不出时的保底，见 `_handle_unknown_state`）。
+    transform_unknown_frames: int = 0
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -1051,27 +1056,47 @@ class TeamWorkflowEngine:
         )
         self.reset_session()
 
-    def _handle_unknown_state(self) -> None:
+    def _handle_unknown_state(self) -> ActionIntent | None:
         """未知页面：宽限期内静静等待，超时才暂停。
 
-        **绝不产生动作这一点没有放松**——看不懂的画面上永远不点。放松的只是
+        **原则上不产生动作**——看不懂的画面上不点（唯一例外见下面的「保底」）。放松的只是
         「要不要停掉整个流程」：页面切换本来就会经过认不出的画面（加载页、
         过场动画、弹窗淡入），当帧就暂停等于每次换页都要人工按键恢复。实机
         首次真点跑通时正是这样卡住的：点完「开始挑战」进了加载页，立刻暂停。
 
         超时仍然暂停：长时间认不出说明确实遇到了没预料到的画面，那才需要人。
+
+        保底（使用者 2026-10-04 拍板）：**刚点了英雄准备变身**之后认不出，几乎一定是
+        英雄详情面板没认出来——实机 01:43 正是这样一局停死的。此时点**一次**战场
+        空白处把面板关掉，并放弃这一局的变身（面板认不出就找不到按钮，再点只会重演）。
+        宽限计时照常走：点完之后要是还认不出，说明不是面板，到点照样暂停。
         """
+        保底 = self._transform_fallback()
+
         if self._unknown_grace_seconds <= 0:
             self._controller.pause("pause_unknown_state")
-            return None
+            return 保底
 
         now = self._clock()
         if self._unknown_since is None:
             self._unknown_since = now
-            return None
+            return 保底
         if now - self._unknown_since >= self._unknown_grace_seconds:
             self._controller.pause("pause_unknown_state")
-        return None
+        return 保底
+
+    def _transform_fallback(self) -> ActionIntent | None:
+        """点了英雄之后连着认不出：点一次战场空白处，放弃这一局的变身。"""
+        session = self.session
+        if not session.transform_pending:
+            return None
+        session.transform_unknown_frames += 1
+        if session.transform_unknown_frames < TRANSFORM_UNKNOWN_FRAMES:
+            return None
+        self._give_up_transform(
+            "点了英雄之后连着认不出页面（多半是详情面板没认出来），点战场空白处把它关掉"
+        )
+        return self._make_intent(ACTION_CLOSE_HERO_DETAIL, UNKNOWN_STATE, 0.0)
 
     def _decide(
         self,
@@ -1640,6 +1665,7 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_PICK_HERO:
             self.session.transform_pending = True
             self.session.transform_waited = 0
+            self.session.transform_unknown_frames = 0
         elif intent.action == ACTION_TRANSFORM:
             self.session.transform_pending = False
             self.session.transform_waited = 0

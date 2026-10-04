@@ -221,3 +221,131 @@ class 按钮识别Tests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class 详情页认不出时的保底Tests(unittest.TestCase):
+    """实机 2026-10-04 01:43：点了三星安妮准备变身，详情面板弹出来了却认不出（签名是
+    从带微信标题栏的截图裁的），页面一直是 UNKNOWN，20 秒宽限后 `pause_unknown_state`，
+    一局停在那儿。使用者拍板的保底：**认不出就点战场空白处**把面板关掉。
+
+    口子开得很窄：只在「刚点了英雄准备变身」之后、连着 `TRANSFORM_UNKNOWN_FRAMES` 帧
+    认不出时点**一次**，并放弃这一局的变身（面板认不出就找不到按钮，再点只会重演）。
+    其余任何 UNKNOWN 画面照旧一下都不点。
+    """
+
+    def _点过英雄(self):
+        engine, controller = _engine()
+        _ok(engine, engine.step("BATTLE", 0.95, battle=_battle(10)))
+        return engine, controller
+
+    def test_点了英雄后认不出_点空白处关面板(self) -> None:
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+        from wechat_helper.team_workflow import TRANSFORM_UNKNOWN_FRAMES
+
+        engine, _ = self._点过英雄()
+        intents = [engine.step(UNKNOWN_STATE, 0.0) for _ in range(TRANSFORM_UNKNOWN_FRAMES)]
+
+        self.assertEqual([None] * (TRANSFORM_UNKNOWN_FRAMES - 1), intents[:-1])
+        self.assertEqual(ACTION_CLOSE_HERO_DETAIL, intents[-1].action)
+        self.assertEqual(UNKNOWN_STATE, intents[-1].state)
+
+    def test_只点一次_并放弃这一局的变身(self) -> None:
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        engine, _ = self._点过英雄()
+        intents = [engine.step(UNKNOWN_STATE, 0.0) for _ in range(6)]
+
+        self.assertEqual(1, sum(1 for i in intents if i is not None))
+        self.assertTrue(engine.session.transform_gave_up)
+        again = engine.step("BATTLE", 0.95, battle=_battle(10))
+        self.assertTrue(again is None or again.action != ACTION_PICK_HERO)
+
+    def test_没点过英雄时认不出照旧一下都不点(self) -> None:
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        engine, _ = _engine()
+        engine.step("BATTLE", 0.95, battle=_battle(None))
+        self.assertEqual([None] * 6, [engine.step(UNKNOWN_STATE, 0.0) for _ in range(6)])
+
+    def test_宽限计时照旧_真卡死仍然暂停(self) -> None:
+        """点了空白处之后要是还认不出（不是面板，是别的画面），宽限照常走、到点照样暂停。"""
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        时刻 = [0.0]
+        controller = RuntimeController()
+        controller.start()
+        engine = TeamWorkflowEngine(
+            controller=controller, team_mode=TeamMode.MEMBER_JOIN, min_confidence=0.6,
+            slot_point=lambda index: (100 + index, 500), clock=lambda: 时刻[0],
+            unknown_grace_seconds=20,
+        )
+        _ok(engine, engine.step("BATTLE", 0.95, battle=_battle(10)))
+        for t in range(0, 25):
+            时刻[0] = float(t)
+            engine.step(UNKNOWN_STATE, 0.0)
+
+        self.assertEqual("pause_unknown_state", controller.last_action)
+
+
+class 门控只为空白处开口子Tests(unittest.TestCase):
+    """执行层「UNKNOWN 一律不点」是总闸，这里只放行关详情面板那一下。"""
+
+    def _executor(self):
+        from wechat_helper.actions import ActionExecutor
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        controller = RuntimeController()
+        controller.start()
+        executor = ActionExecutor(
+            controller=controller,
+            click_points={ACTION_CLOSE_HERO_DETAIL: (300, 670), "召唤按钮": (400, 1000)},
+            window_titles="永远的蔚蓝星球",
+            find_window=lambda _t: 1,
+            is_window_foreground=lambda _h: True,
+            dry_run=True,
+            min_confidence=0.6,
+            cooldown_seconds=0.0,
+        )
+        executor.confirm_state(UNKNOWN_STATE, 7)
+        return executor, UNKNOWN_STATE
+
+    def _intent(self, action, state):
+        from wechat_helper.actions import ActionIntent, ActionKind
+
+        return ActionIntent(action=action, kind=ActionKind.CLICK, state=state,
+                            state_version=7, confidence=0.0)
+
+    def test_空白处在认不出的页面上放行(self) -> None:
+        executor, UNKNOWN = self._executor()
+        outcome = executor.execute(self._intent(ACTION_CLOSE_HERO_DETAIL, UNKNOWN))
+        self.assertNotIn("REJECTED", outcome.name)
+
+    def test_别的动作在认不出的页面上照旧拦(self) -> None:
+        executor, UNKNOWN = self._executor()
+        outcome = executor.execute(self._intent("召唤按钮", UNKNOWN))
+        self.assertEqual(ActionOutcome.REJECTED_UNKNOWN_STATE, outcome)
+
+    def test_放行名单就这一个_且与引擎用的是同一个名字(self) -> None:
+        from wechat_helper.actions import UNKNOWN_STATE_SAFE_ACTIONS
+
+        self.assertEqual(frozenset({ACTION_CLOSE_HERO_DETAIL}), UNKNOWN_STATE_SAFE_ACTIONS)
+
+
+class 保底经过_router_也交得出去Tests(unittest.TestCase):
+    """runner 的顺序是 `router.step` → `confirm_state(router.current_state, router.state_version)`
+    → `execute`。意图的标签必须与 router 报的一致，否则执行器判成 `rejected_stale_intent`。"""
+
+    def test_router_交出保底意图且标签对得上(self) -> None:
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+        from tests.test_engine_router import _router
+
+        router, _ = _router(coop_enabled=True, team_mode=TeamMode.MEMBER_JOIN)
+        router._team._slot_point = lambda index: (100 + index, 500)
+        _ok(router._team, router.step("BATTLE", 0.95, battle=_battle(10)))
+
+        intents = [router.step(UNKNOWN_STATE, 0.0) for _ in range(2)]
+        保底 = intents[-1]
+
+        self.assertEqual(ACTION_CLOSE_HERO_DETAIL, 保底.action)
+        self.assertEqual((保底.state, 保底.state_version),
+                         (router.current_state, router.state_version))
