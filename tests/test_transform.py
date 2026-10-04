@@ -51,6 +51,11 @@ from wechat_helper.actions import ActionOutcome
 
 STATE = "HERO_DETAIL"
 _SHOT = Path("用户游戏截图/三个新英雄/变身术_点了三星死亡骑士.png")
+_SHOTS = (
+    _SHOT,
+    Path("用户游戏截图/三个新英雄/变身术_点了安妮_实机未认出.png"),
+    Path("用户游戏截图/三个新英雄/变身术_点了天使_实机.png"),
+)
 
 
 class 挑哪一格Tests(unittest.TestCase):
@@ -178,10 +183,32 @@ class 引擎流程Tests(unittest.TestCase):
 
 class 页面与接线Tests(unittest.TestCase):
     def test_认得出英雄详情页(self) -> None:
+        """三个英雄、三张实机帧，**换了英雄、换了地图都要认得出**。
+
+        原签名的两个「面板角」锚点框进了面板外的战场背景，只在取材那一局（死亡骑士）
+        认得出；实机 2026-10-04 01:43 换成安妮就掉到 0.71／0.46，一局停死。天使那张
+        是 10-02 同样没认出、被存进 `cache/未识别页面/` 的帧——它的类型标签是「辅助」
+        不是「召唤」，所以类型标签也不能当锚点。
+        """
         signatures = load_page_signatures()
         classifier = AnchorPageClassifier(signatures, build_anchor_matcher(signatures))
-        with Image.open(_SHOT) as image:
-            self.assertEqual(STATE, classifier.classify(image.convert("RGB")).state)
+        for shot in _SHOTS:
+            with self.subTest(shot=shot.name), Image.open(shot) as image:
+                self.assertEqual(STATE, classifier.classify(image.convert("RGB")).state)
+
+    def test_三张帧上都找得到变身术按钮(self) -> None:
+        detector = TransformButtonDetector.build()
+        for shot in _SHOTS:
+            with self.subTest(shot=shot.name), Image.open(shot) as image:
+                self.assertIsNotNone(detector.detect(image.convert("RGB")).button_point)
+
+    def test_锚点只取面板自己的壳_不碰面板外(self) -> None:
+        """面板左右外沿之外是战场，随地图变。锚点的横向范围必须落在面板里
+        （x 0.04~0.96）——原签名的两个角锚点就是越过了这条线。"""
+        for anchor in load_page_signatures()[STATE].anchors:
+            with self.subTest(anchor=anchor.name):
+                self.assertGreaterEqual(anchor.region.x, 0.04)
+                self.assertLessEqual(anchor.region.x + anchor.region.width, 0.96)
 
     def test_锚点不许取随英雄变的内容(self) -> None:
         for anchor in load_page_signatures()[STATE].anchors:
@@ -224,9 +251,10 @@ if __name__ == "__main__":  # pragma: no cover
 
 
 class 详情页认不出时的保底Tests(unittest.TestCase):
-    """实机 2026-10-04 01:43：点了三星安妮准备变身，详情面板弹出来了却认不出（签名是
-    从带微信标题栏的截图裁的），页面一直是 UNKNOWN，20 秒宽限后 `pause_unknown_state`，
-    一局停在那儿。使用者拍板的保底：**认不出就点战场空白处**把面板关掉。
+    """实机 2026-10-04 01:43：点了三星安妮准备变身，详情面板弹出来了却认不出（签名的
+    角锚点框进了面板外的战场背景，换个英雄就对不上），页面一直是 UNKNOWN，20 秒宽限后 `pause_unknown_state`，
+    一局停在那儿。使用者拍板的保底：**认不出就点战场空白处**把面板关掉。签名已经修了，这条保底留着
+    兜下一次（别的英雄、别的地图上还可能有没见过的版式）。
 
     口子开得很窄：只在「刚点了英雄准备变身」之后、连着 `TRANSFORM_UNKNOWN_FRAMES` 帧
     认不出时点**一次**，并放弃这一局的变身（面板认不出就找不到按钮，再点只会重演）。
