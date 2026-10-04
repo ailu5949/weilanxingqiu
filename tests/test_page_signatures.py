@@ -506,17 +506,21 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
         self.assertIn("刷新按钮", result.anchor_hits)
         self.assertIn("当局剩余观看次数", result.anchor_hits)
 
-    def test_team_lobby_still_confirmed_when_challenge_button_anchor_is_perturbed(self):
+    def test_team_lobby_falls_back_to_unknown_when_challenge_button_anchor_is_perturbed(self):
+        """**2026-10-04 起组队大厅要三个锚点全中**，挡住任何一个都退回 UNKNOWN。
+
+        原先只要中 2 个，这条测的是「挑战按钮被挡住也照样认得出」。但「队长」牌子与
+        「挑战」按钮在**有队友的页面上也有**，只中 2 个时彩虹层「队友已进来、还没准备」
+        那一页会被认成空大厅——认错的代价是在有队友的页面上去点发布招募，而认不出只是
+        等一等、超时才暂停。宁可暂停不盲点。
+        """
         reference = Image.open(SCREENSHOT_ROOT / "Windows图3_组队大厅.png").convert("RGB")
         anchor = next(a for a in self.signatures["TEAM_LOBBY_EMPTY"].anchors if a.name == "挑战按钮")
         perturbed = _perturb_region(reference, anchor.region, seed=6)
 
         self._assert_anchor_score_drops_below_threshold("TEAM_LOBBY_EMPTY", "挑战按钮", perturbed)
 
-        result = self.classifier.classify(perturbed)
-        self.assertEqual(result.state, "TEAM_LOBBY_EMPTY")
-        self.assertIn("邀请卡片", result.anchor_hits)
-        self.assertIn("队长标签", result.anchor_hits)
+        self.assertNotEqual("TEAM_LOBBY_EMPTY", self.classifier.classify(perturbed).state)
 
 
 class ContinuousStateConfirmerTests(unittest.TestCase):
