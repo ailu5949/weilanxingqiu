@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -35,6 +36,18 @@ from wechat_helper.license.state import LicenseStatus
 #: 源码模式（没有门）时显示的那句话。**不能显示「未激活」**：那会让开发者
 #: 以为得先弄一张卡密才能跑，而实际上源码模式压根不查。
 源码模式提示 = "源码模式，不校验授权"
+
+#: 「立即续费」打开的店铺页（使用者 2026-10-04 给的）。交给系统默认浏览器打开——
+#: 程序自己不联网，「只有授权模块能 import 网络栈」那条照旧成立。
+续费网址 = (
+    "https://item.taobao.com/item.htm?id=1083334389729"
+    "&mi_id=0000NcC_1CY2s9ur2K7FryJXV-v3NOKaJCQHStOpSz24OUY"
+    "&spm=a21xtw.29178619.0.0&xxc=shop&skuId=6301052715520"
+)
+
+
+def _系统浏览器打开(url: str) -> None:
+    QDesktopServices.openUrl(QUrl(url))
 
 
 def 可以启动(decision) -> bool:
@@ -72,9 +85,13 @@ class LicensePage(QWidget):
     #: 每次 `apply()` 都发一次，底栏靠它跟着更新。
     授权变化 = Signal(object)
 
-    def __init__(self, gate, *, fingerprint_text: str = "", clock=None, parent=None) -> None:
+    def __init__(
+        self, gate, *, fingerprint_text: str = "", clock=None, open_url=None, parent=None
+    ) -> None:
         super().__init__(parent)
         self._gate = gate
+        #: 打开网页的函数，测试里换成记录用的假函数，免得跑测试时真弹浏览器。
+        self._open_url = open_url or _系统浏览器打开
         self._机器码 = fingerprint_text
         self._clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self._决定 = None
@@ -86,9 +103,18 @@ class LicensePage(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
+        # 到期日那一行：左边是「级别 · 到期 … （还剩 N 天）」，紧跟着「立即续费」。
+        摘要行 = QHBoxLayout()
         self._摘要 = QLabel("")
         self._摘要.setWordWrap(True)
-        layout.addWidget(self._摘要)
+        摘要行.addWidget(self._摘要, stretch=1)
+        self._续费按钮 = QPushButton("立即续费")
+        self._续费按钮.setProperty("role", "primary")
+        self._续费按钮.clicked.connect(self._点续费)
+        # 打包版里一直显示（有效、宽限、到期、没激活都在）；源码模式没有授权这回事。
+        self._续费按钮.setVisible(self._gate is not None)
+        摘要行.addWidget(self._续费按钮)
+        layout.addLayout(摘要行)
 
         一行 = QHBoxLayout()
         一行.addWidget(QLabel("激活码"))
@@ -128,6 +154,12 @@ class LicensePage(QWidget):
 
     def 摘要文本(self) -> str:
         return self._摘要.text()
+
+    def 摘要标签(self) -> QLabel:
+        return self._摘要
+
+    def 续费按钮(self) -> QPushButton:
+        return self._续费按钮
 
     def apply(self, decision) -> None:
         """把状态机算出来的结论画上去，并通知底栏。"""
@@ -187,6 +219,9 @@ class LicensePage(QWidget):
         if not 码:
             return
         self.apply(self._gate.activate(码))
+
+    def _点续费(self) -> None:
+        self._open_url(续费网址)
 
     def _复制机器码(self) -> None:
         剪贴板 = QApplication.clipboard()

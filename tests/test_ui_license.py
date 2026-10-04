@@ -361,3 +361,75 @@ class 主窗口Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_续费网址 = (
+    "https://item.taobao.com/item.htm?id=1083334389729&mi_id=0000NcC_1CY2s9ur2K7FryJXV-v3NOKaJCQHStOpSz24OUY"
+    "&spm=a21xtw.29178619.0.0&xxc=shop&skuId=6301052715520"
+)
+
+
+@unittest.skipIf(QApplication is None, "没装 PySide6")
+class 立即续费Tests(unittest.TestCase):
+    """使用者 2026-10-04：到期日后面放一个「立即续费」，点了打开店铺页。
+
+    打包版里**一直显示**（有效、宽限、到期、还没激活都在）——到期前也可能想续，没激活
+    的人同样需要一个买卡的入口。打开网页交给系统默认浏览器，程序自己不联网
+    （「只有授权模块能 import 网络栈」那条照旧成立）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _页(self, gate=True):
+        from wechat_helper.ui.page_license import LicensePage
+
+        class _假门:
+            def refresh(self, purpose):
+                return _有效
+
+            def activate(self, code):
+                return _有效
+
+        self.打开过 = []
+        页 = LicensePage(
+            _假门() if gate else None, fingerprint_text="ABC123", clock=lambda: 现在,
+            open_url=self.打开过.append,
+        )
+        self.addCleanup(页.deleteLater)
+        return 页
+
+    def test_网址就是使用者给的那一个(self):
+        from wechat_helper.ui.page_license import 续费网址
+
+        self.assertEqual(_续费网址, 续费网址)
+
+    def test_按钮写着立即续费_紧跟在到期日那一行(self):
+        页 = self._页()
+        页.apply(_有效)
+
+        self.assertEqual("立即续费", 页.续费按钮().text())
+        self.assertIs(页.续费按钮().parentWidget(), 页.摘要标签().parentWidget())
+
+    def test_点了就打开店铺页(self):
+        页 = self._页()
+        页.续费按钮().click()
+
+        self.assertEqual([_续费网址], self.打开过)
+
+    def test_各种授权状态下都显示(self):
+        页 = self._页()
+        for 决定 in (
+            _有效,
+            _决定(state.LicenseStatus.宽限中, "联不上服务器", _有效.payload),
+            _决定(state.LicenseStatus.失效, "这张卡已经到期了"),
+            _决定(state.LicenseStatus.未激活, "还没有激活"),
+        ):
+            with self.subTest(status=决定.status.name):
+                页.apply(决定)
+                self.assertFalse(页.续费按钮().isHidden())
+
+    def test_源码模式不显示(self):
+        """源码模式没有授权这回事，放个续费按钮只会让人困惑。"""
+        self.assertTrue(self._页(gate=False).续费按钮().isHidden())
