@@ -232,3 +232,90 @@ class 禁令Tests(unittest.TestCase):
         with open(ph.__file__, encoding="utf-8") as f:
             源 = f.read()
         self.assertNotIn('"遗迹夺宝挑战"', 源)
+
+
+class 九比十六Tests(unittest.TestCase):
+    """**登记的点击坐标一个都不许落在 9:16 的白边里。**
+
+    9:16 模式下，程序把那个软件的壳裁掉、在**上方补一条白边**回到标准比例
+    （`frame_profile.top_pad`），点击时再把那段 y 减回去；落在补边里的点
+    **会被 `window._to_screen` 拒绝**——那块屏幕上是人家的顶栏甚至桌面。
+
+    白边有多高取决于游戏区的实际比例：使用者那台模拟器实测 721x1288，白边占
+    4.31%；**正正好 9:16 的窗口是 4.74%**，那是最坏情况。所以门槛按 4.74% 再
+    留一点余量取 0.055。
+
+    这条当场抓到过一个：`竞技券面板空白处` 原先在 y=0.0493，离最坏情况的白边
+    只差 0.0019（约 2 像素）——在小程序窗口上一直好好的，换到 9:16 就会静静地
+    点不出去。现在挪到 0.0788。
+    """
+
+    #: 正正好 9:16 的窗口上，白边占画面高度的比例。
+    最坏白边 = 0.0474
+    门槛 = 0.055
+
+    def test_白边比例就是这么算的(self):
+        """标准比例是 598:1116；9:16 的窗口要补到这个比例，补的那一条就是白边。"""
+        宽 = 598
+        标准高 = 宽 * 1116 / 598
+        九比十六高 = 宽 * 16 / 9
+        白边 = (标准高 - 九比十六高) / 标准高
+
+        self.assertAlmostEqual(self.最坏白边, 白边, places=4)
+        self.assertGreater(self.门槛, 白边, "门槛必须高过最坏情况，否则等于没守")
+
+    def test_没有点击坐标落在白边里(self):
+        import json
+        from pathlib import Path
+
+        regions = json.loads(Path("config/regions.json").read_text(encoding="utf-8"))
+        太靠上 = {
+            名: round(框[1] + 框[3] / 2, 4)
+            for 名, 框 in regions.items()
+            if isinstance(框, list) and len(框) == 4 and 框[1] + 框[3] / 2 < self.门槛
+        }
+
+        self.assertEqual({}, 太靠上, "这些点在 9:16 下会落进上方白边、点不出去")
+
+
+class 新页面在九比十六下照样认得出Tests(unittest.TestCase):
+    """9:16 的画面 = 小程序画面**去掉最上面那条微信标题栏**，其余排版一模一样。
+
+    所以这里把新加的那几页按同一条路走一遍：裁掉标题栏 → 上方补白回到标准比例 →
+    丢给分类器。这与 `window.capture_client` 在 9:16 模式下交给识别层的东西同构。
+
+    **它证明不了点击坐标对不对**（那要在那个软件里真点一下），只证明锚点扛得住
+    这一次裁 + 补——而那正是 2026-10-04 做 9:16 时逼出 6 个「框进可变内容」锚点的
+    那道工序。
+    """
+
+    #: 小程序那条白色标题栏在参考尺度上的高度（9:16 实测偏移 ≈50）。
+    标题栏 = 50
+
+    @classmethod
+    def setUpClass(cls):
+        from wechat_helper.page_signatures import (
+            AnchorPageClassifier, build_anchor_matcher, load_page_signatures,
+        )
+
+        sig = load_page_signatures()
+        cls.分类器 = AnchorPageClassifier(sig, build_anchor_matcher(sig))
+
+    def test_裁掉标题栏补白之后判定不变(self):
+        import glob
+
+        from PIL import Image
+
+        样本 = []
+        for 名 in ("好友喂养", "玩法大厅", "强化洗炼", "工会任务"):
+            样本 += sorted(glob.glob(f"用户游戏截图/{名}/*.png"))
+        self.assertGreater(len(样本), 30, "取材没找着，这条测试会变成空跑")
+
+        for f in 样本:
+            with self.subTest(图=f.rsplit("\\", 1)[-1][:30]):
+                im = Image.open(f).convert("RGB").resize((598, 1116))
+                游 = im.crop((0, self.标题栏, 598, 1116))
+                补 = Image.new("RGB", (598, 1116), (255, 255, 255))
+                补.paste(游, (0, 1116 - 游.height))
+
+                self.assertEqual(self.分类器.classify(im).state, self.分类器.classify(补).state)

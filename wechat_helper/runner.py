@@ -296,6 +296,19 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
                 limit=1,
                 label="每日自动洗炼",
             ),
+            # 工会那三样，各自每天一次。
+            guild_tasks_progress=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日公会任务.json"),
+                limit=1, label="每日公会任务",
+            ),
+            guild_donate_progress=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日公会捐献.json"),
+                limit=1, label="每日公会捐献",
+            ),
+            guild_bargain_progress=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日美人鱼砍价.json"),
+                limit=1, label="每日美人鱼砍价",
+            ),
         ),
         settings=config.daily_tasks,
         # **是「合作模式 → 启用」这一层，不是两个角色开关。** 拿角色开关代替它
@@ -382,6 +395,7 @@ class AutomationRunner:
         transform_detector=None,
         arena_detector=None,
         play_hall_detector=None,
+        guild_detector=None,
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
@@ -514,6 +528,8 @@ class AutomationRunner:
         #: 玩法大厅两条支线的读数（`play_hall_detector.PlayHallDetector`）。
         #: **只在对应那一页上算**——两处都是颜色／模板判据，换一页就会给出确信的错答。
         self._play_hall_detector = play_hall_detector
+        #: 公会那几页的读数（`guild_detector.GuildDetector`）。同样**只在对应页上算**。
+        self._guild_detector = guild_detector
         #: 英雄详情页上的「变身术」按钮。没接就不给引擎传 `hero_detail`。
         self._transform_detector = transform_detector
         #: 最近一帧逐格识别的结果（`_find_merge_pair` 那一步），给变身术挑格子用。
@@ -617,10 +633,12 @@ class AutomationRunner:
         from wechat_helper.transform_detector import TransformButtonDetector
         from wechat_helper.arena_detector import ArenaDetector
         from wechat_helper.play_hall_detector import PlayHallDetector
+        from wechat_helper.guild_detector import GuildDetector
         from wechat_helper import arena_workflow as _arena
         from wechat_helper import friend_feed_workflow as _feed
         from wechat_helper import play_hall_workflow as _hall
         from wechat_helper import gear_daily_workflow as _gear
+        from wechat_helper import guild_workflow as _guild
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -771,6 +789,20 @@ class AutomationRunner:
             # 国王视图强化按钮、洗炼页签、出特效弹框确认/取消）上面已经登记过。
             _gear.ACTION_ENHANCE,
             _gear.ACTION_REFORGE,
+            # 工会任务。**「我要购买」与「前往」刻意不登记**，物理上点不到。
+            _guild.ACTION_ENTER_GUILD,
+            _guild.ACTION_OPEN_TASKS,
+            _guild.ACTION_OPEN_DONATE,
+            _guild.ACTION_OPEN_BARGAIN,
+            *_guild.ACTION_CLAIM_ROWS,
+            *_guild.ACTION_CLAIM_CHESTS,
+            _guild.ACTION_CLOSE_TASKS,
+            _guild.ACTION_DONATE_FREE,
+            _guild.ACTION_DONATE_GEM,
+            _guild.ACTION_CLOSE_DONATE,
+            _guild.ACTION_BARGAIN,
+            _guild.ACTION_BARGAIN_BACK,
+            _guild.ACTION_REWARD_BLANK,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -872,6 +904,7 @@ class AutomationRunner:
             transform_detector=TransformButtonDetector.build(),
             arena_detector=ArenaDetector.build(),
             play_hall_detector=PlayHallDetector(),
+            guild_detector=GuildDetector(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
@@ -1226,6 +1259,16 @@ class AutomationRunner:
                 relic = self._play_hall_detector.relic(frame)
                 logger.debug("遗迹夺宝读数：%s", relic)
 
+        # 公会那两处读数，同样只在各自那一页上算。
+        guild_tasks = guild_bargain = None
+        if self._guild_detector is not None:
+            if state == "GUILD_TASKS":
+                guild_tasks = self._guild_detector.tasks(frame)
+                logger.debug("公会任务读数：%s", guild_tasks)
+            elif state == "GUILD_BARGAIN":
+                guild_bargain = self._guild_detector.bargain(frame)
+                logger.debug("砍价读数：%s", guild_bargain)
+
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
@@ -1238,6 +1281,11 @@ class AutomationRunner:
             **({"hero_detail": hero_detail} if self._transform_detector is not None else {}),
             **({"arena": arena} if self._arena_detector is not None else {}),
             **({"planet": planet, "relic": relic} if self._play_hall_detector is not None else {}),
+            **(
+                {"guild_tasks": guild_tasks, "guild_bargain": guild_bargain}
+                if self._guild_detector is not None
+                else {}
+            ),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，

@@ -147,6 +147,21 @@ class CommonSettings:
 
 
 @dataclass(frozen=True)
+class GuildSettings:
+    """工会任务（使用者 2026-10-05）。**整节可缺 = 都不做。**
+
+    三样各自每天一次：领公会任务奖励、每日捐献、美人鱼砍价。
+    """
+
+    #: 公会任务弹窗里逐条领奖 + 三个进度宝箱。
+    claim_tasks: bool = False
+    #: 每日捐献：免费一次 + 钻石两次（次数写死，见 `guild_workflow.GEM_DONATIONS`）。
+    donate: bool = False
+    #: 美人鱼砍价，每天一次。砍完**不点「我要购买」**。
+    bargain: bool = False
+
+
+@dataclass(frozen=True)
 class ClaimSettings:
     """顺手领的那两样：竞技场的竞技币、首页黄金猪的挂机奖励。
 
@@ -181,6 +196,8 @@ class DailyTaskSettings:
     claims: ClaimSettings = ClaimSettings()
     #: 每天做一次就够的那几样（星球矿场扫荡、遗迹夺宝扫荡）。**可整节缺**。
     common: CommonSettings = CommonSettings()
+    #: 工会任务（领奖、捐献、砍价）。**可整节缺**。
+    guild: GuildSettings = GuildSettings()
     #: 启动后**先把日常任务做一遍**，再去打副本。
     #:
     #: 不加这一项时，绕道要等「距上次检查够久」或「打够几局」，而两个计时器都从
@@ -877,8 +894,44 @@ def _parse_common(value: object) -> "CommonSettings":
     )
 
 
-def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
-    """解析并校验「日常任务」。报错一律用文件里那个中文名。"""
+_GUILD_SECTION = "工会任务"
+_GUILD_KEYS = ("领取任务奖励", "每日捐献", "美人鱼砍价")
+
+
+def _parse_guild(value: object) -> "GuildSettings":
+    """「工会任务」。**整节可缺 = 都不做**；写了就得写全（与别处同一条）。
+
+    **它与「日常任务」并列、不在它下面**：界面上也是左侧导航的同级菜单
+    （使用者 2026-10-05）。但跑的时候跟着日常那一趟走——公会就在领地页底栏上，
+    另开一套间隔只是多一处要调的东西。
+    """
+    if value is None:
+        return GuildSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_GUILD_SECTION}」必须是对象")
+    for name in _GUILD_KEYS:
+        if name not in value:
+            raise ConfigError(f"用户设置的「{_GUILD_SECTION}」缺少「{name}」")
+        if not isinstance(value[name], bool):
+            raise ConfigError(
+                f"用户设置的「{_GUILD_SECTION} → {name}」必须是 true 或 false"
+            )
+    return GuildSettings(
+        claim_tasks=value["领取任务奖励"],
+        donate=value["每日捐献"],
+        bargain=value["美人鱼砍价"],
+    )
+
+
+def _parse_daily_tasks(value: object, *, guild: object = None) -> "DailyTaskSettings":
+    """解析并校验「日常任务」。报错一律用文件里那个中文名。
+
+    **「工会任务」是顶层的一节**（与「日常任务」并列，界面上也是同级菜单），
+    所以由调用方取好了传进来。装在 `DailyTaskSettings` 里是因为跑的时候它跟着
+    日常那一趟走——**配置的层级与运行时的归属是两回事**，别为了对齐其中一个
+    去改另一个。放在 `data["日常任务"]` 里面找的话，顶层那一节会被静默忽略：
+    配了也不生效，而日志一切正常。
+    """
     if not isinstance(value, dict):
         raise ConfigError("用户设置中的「日常任务」必须是对象")
     if "启用" not in value or not isinstance(value["启用"], bool):
@@ -951,6 +1004,7 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
         startup_first=startup_first,
         claims=_parse_claims(value.get("竞技场与挂机奖励")),
         common=_parse_common(value.get("通用")),
+        guild=_parse_guild(guild),
         mine=MineSettings(
             auto_mine=mine["自动采矿"],
             check_interval_minutes=interval,
@@ -1529,7 +1583,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             raise ConfigError(f"用户设置的「合作模式」缺少「{name}」")
         if not isinstance(coop[name], bool):
             raise ConfigError(f"用户设置的「合作模式 → {name}」必须是 true 或 false")
-    daily_tasks = _parse_daily_tasks(data["日常任务"])
+    daily_tasks = _parse_daily_tasks(data["日常任务"], guild=data.get("工会任务"))
     misc_tasks = _parse_misc_tasks(data.get("杂项任务"))
 
     if not coop["启用"] and not daily_tasks.enabled and not misc_tasks.active:

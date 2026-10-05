@@ -431,3 +431,38 @@ class 竞技场与挂机奖励设置Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 工会任务设置Tests(unittest.TestCase):
+    """与「日常任务」并列的一节（使用者 2026-10-05）。**整节可缺 = 都不做**。"""
+
+    @staticmethod
+    def _三项(g):
+        return (g.claim_tasks, g.donate, g.bargain)
+
+    def test_整节可缺_等于都不做(self):
+        user = _valid_user_payload()
+        user.pop("工会任务", None)
+
+        self.assertEqual((False,) * 3, self._三项(_load_user(user).daily_tasks.guild))
+
+    def test_写全了照写的来(self):
+        user = _valid_user_payload()
+        user["工会任务"] = {"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": True}
+
+        self.assertEqual((True, False, True), self._三项(_load_user(user).daily_tasks.guild))
+
+    def test_写了就得写全(self):
+        user = _valid_user_payload()
+        user["工会任务"] = {"领取任务奖励": True}
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+        self.assertIn("每日捐献", str(caught.exception))
+
+    def test_写错类型当场报错(self):
+        user = _valid_user_payload()
+        user["工会任务"] = {"领取任务奖励": "开", "每日捐献": False, "美人鱼砍价": False}
+
+        with self.assertRaises(ConfigError):
+            _load_user(user)

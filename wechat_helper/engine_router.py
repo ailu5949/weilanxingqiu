@@ -249,6 +249,8 @@ class EngineRouter:
             or (claims is not None and (claims.arena_coin or claims.idle_reward))
             # 「通用」那几样（星球矿场扫荡、遗迹夺宝扫荡）同样互不隶属。
             or _any_common(getattr(self._settings, "common", None))
+            # 工会任务那三样也是。
+            or _any_guild(getattr(self._settings, "guild", None))
         )
 
     @property
@@ -363,6 +365,8 @@ class EngineRouter:
         arena=None,
         planet=None,
         relic=None,
+        guild_tasks=None,
+        guild_bargain=None,
     ) -> ActionIntent | None:
         # 英雄详情页的变身术按钮。**按帧记在这里、由 `_team_step` 取**，而不是再往
         # 三处调用上各加一个参数——`_team_step` 的注释说得清楚：每加一个就改三处，
@@ -372,6 +376,8 @@ class EngineRouter:
         # 不往下面四处调用各加两个参数——每加一个就改四处，漏一处就是间歇性失效。
         self._planet = planet
         self._relic = relic
+        self._guild_tasks = guild_tasks
+        self._guild_bargain = guild_bargain
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
         # 限时且当场就有队，而抢队可能空转很久、矿的计时器 1~5 小时。
@@ -644,7 +650,9 @@ class EngineRouter:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
         if state in _DAILY_STATES:
             intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
-                             planet=self._planet, relic=self._relic)
+                             planet=self._planet, relic=self._relic,
+                             guild_tasks=self._guild_tasks,
+                             guild_bargain=self._guild_bargain)
             if self._daily.finished:
                 self._end_detour()
             return intent
@@ -663,7 +671,9 @@ class EngineRouter:
             self._reset_budget()
             self._daily.reset_round()
         return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
-                             planet=self._planet, relic=self._relic)
+                             planet=self._planet, relic=self._relic,
+                             guild_tasks=self._guild_tasks,
+                             guild_bargain=self._guild_bargain)
 
     def _step_misc(self, state, confidence, *, mine, badge, shop, reforge, hit_dialog=None, arena=None):
         """杂项任务当常驻，日常任务照旧按间隔绕道打断。"""
@@ -674,7 +684,9 @@ class EngineRouter:
         if self._detouring:
             if state in _DAILY_STATES:
                 intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
-                             planet=self._planet, relic=self._relic)
+                             planet=self._planet, relic=self._relic,
+                             guild_tasks=self._guild_tasks,
+                             guild_bargain=self._guild_bargain)
                 if self._daily.finished:
                     self._end_detour()
                     self._misc.resume()
@@ -821,3 +833,10 @@ def _any_common(common) -> bool:
         or common.enhance_once
         or common.reforge_once
     )
+
+
+def _any_guild(guild) -> bool:
+    """工会任务那一节里有没有哪一样开着。整节可缺（老配置），缺了就是都不做。"""
+    if guild is None:
+        return False
+    return bool(guild.claim_tasks or guild.donate or guild.bargain)

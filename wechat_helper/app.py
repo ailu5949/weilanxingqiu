@@ -131,6 +131,17 @@ def describe_common(common: dict) -> str:
     return "、".join(on) + "（每天一次，做过当天不再做）"
 
 
+def describe_guild(guild: dict) -> str:
+    """`--check` 里那句工会任务说明。**都关着也要说出来**，与别处同一条。"""
+    on = [名 for 名 in ("领取任务奖励", "每日捐献", "美人鱼砍价") if guild.get(名)]
+    if not on:
+        return "都不做"
+    句 = "、".join(on) + "（每天一次，做过当天不再做）"
+    if guild.get("每日捐献"):
+        句 += "　← 每日捐献会用掉钻石（免费一次 + 钻石两次）"
+    return 句
+
+
 def describe_claims(claims: dict) -> str:
     """`--check` 里那句「竞技币／挂机奖励」说明。
 
@@ -478,6 +489,13 @@ def preflight_check() -> dict:
         "遗迹夺宝扫荡": _common.relic_hunt_sweep,
         "自动强化一次": _common.enhance_once,
         "自动洗炼一次": _common.reforge_once,
+    }
+    # 工会任务。**键恒存在**，理由同上。
+    _guild = config.daily_tasks.guild
+    report["工会任务"] = {
+        "领取任务奖励": _guild.claim_tasks,
+        "每日捐献": _guild.donate,
+        "美人鱼砍价": _guild.bargain,
     }
     # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
     # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。
@@ -1010,6 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         # 「通用」那几样跟着同一趟走，排在矿鼠之家后面。
         print(f"日常任务·通用：{describe_common(report['通用'])}")
+    print(f"工会任务：{describe_guild(report['工会任务'])}")
     for role, missing in report["难度层缺字模"].items():
         if missing:
             print(

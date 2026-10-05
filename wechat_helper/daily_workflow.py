@@ -43,6 +43,7 @@ from wechat_helper import arena_workflow as _arena
 from wechat_helper import friend_feed_workflow as _feed
 from wechat_helper import play_hall_workflow as _hall
 from wechat_helper import gear_daily_workflow as _gear
+from wechat_helper import guild_workflow as _guild
 from wechat_helper.arena_detector import ArenaSnapshot
 from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.config import ClaimSettings
@@ -225,6 +226,9 @@ MAX_HALL_ENTRY_ATTEMPTS = 3
 #: 首页上最多点几次「国王图标」就放弃这一轮。
 MAX_GEAR_ENTRY_ATTEMPTS = 3
 
+#: 领地页上最多点几次「公会入口」就放弃这一轮。
+MAX_GUILD_ENTRY_ATTEMPTS = 3
+
 #: 主城上最多点几次「矿鼠之家入口」就放弃这一轮。
 #:
 #: `MAX_MINE_ACTIONS` 只管矿区页里那几下，主城这一支此前**一个上限都没有**。
@@ -278,6 +282,8 @@ DAILY_STATES = frozenset(
         *_gear.GEAR_STATES,
         # 国王视图：进强化页的必经之路。同样是图腾洗炼停用后留下的孤儿。
         "KING_VIEW",
+        # 工会任务那一趟（`guild_workflow`）：公会页面、任务弹窗、捐献、砍价、领奖。
+        *_guild.GUILD_STATES,
     }
 )
 
@@ -305,6 +311,7 @@ ESCAPE_ACTIONS = {
     # 国王视图底部是导航栏，`左下返回箭头` 的坐标落在第 1 格「商城」上——
     # 想退出去，结果走进商城。所以走底栏「领地」，一步回领地页。
     "KING_VIEW": ACTION_NAV_TERRITORY,
+    **_guild.ESCAPE_ACTIONS,
 }
 
 
@@ -326,6 +333,9 @@ class DailyTaskEngine:
         relic_progress=None,
         enhance_progress=None,
         reforge_progress=None,
+        guild_tasks_progress=None,
+        guild_donate_progress=None,
+        guild_bargain_progress=None,
     ) -> None:
         self._controller = controller
         self._settings = settings
@@ -376,6 +386,16 @@ class DailyTaskEngine:
             enhance_progress=enhance_progress,
             reforge_progress=reforge_progress,
         )
+        #: 工会任务：领奖、捐献、砍价，各自每天一次（跨天清零）。
+        _g = getattr(self._settings, "guild", None)
+        self._guild_flow = _guild.GuildFlow(
+            claim_tasks=bool(_g and _g.claim_tasks),
+            donate=bool(_g and _g.donate),
+            bargain=bool(_g and _g.bargain),
+            tasks_progress=guild_tasks_progress,
+            donate_progress=guild_donate_progress,
+            bargain_progress=guild_bargain_progress,
+        )
         self._state = ""
         self._state_version = 0
         self.reset_round()
@@ -414,6 +434,9 @@ class DailyTaskEngine:
         self._gear_flow.start_round()
         self._gear_pending = daily_on and self._gear_flow.pending
         self._gear_actions = 0
+        self._guild_flow.start_round()
+        self._guild_pending = daily_on and self._guild_flow.pending
+        self._guild_actions = 0
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
@@ -491,6 +514,8 @@ class DailyTaskEngine:
         arena: ArenaSnapshot | None = None,
         planet=None,
         relic=None,
+        guild_tasks=None,
+        guild_bargain=None,
     ) -> ActionIntent | None:
         if state != self._state:
             self._state = state
@@ -516,6 +541,10 @@ class DailyTaskEngine:
             )
         if state in _gear.GEAR_STATES:
             return self._gear_flow.step(state, confidence, self._make_intent)
+        if state in _guild.GUILD_STATES:
+            return self._guild_flow.step(
+                state, confidence, self._make_intent, tasks=guild_tasks, bargain=guild_bargain
+            )
         if state == "MODE_SELECT_ARENA":
             return self._decide_arena_mode(state, confidence)
         if state == "MODE_SELECT_COOP":
@@ -602,6 +631,17 @@ class DailyTaskEngine:
             # 强化洗炼在**首页**（领地页底栏第 4 格写着「返回」，点它去首页），
             # 与挂机奖励同一条路，所以排在它后面、顺路。
             return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
+        if self._guild_pending:
+            # 工会在领地页底栏第 5 格，**排在最后**：它离开领地页最远，
+            # 而前面那几样都在领地页上或首页上。
+            if self._guild_actions >= MAX_GUILD_ENTRY_ATTEMPTS:
+                logger.warning(
+                    "公会入口点了 %s 次仍没进去，这一轮放弃工会任务", self._guild_actions
+                )
+                self._guild_pending = False
+                self._finish_if_nothing_left()
+            else:
+                return self._make_intent(_guild.ACTION_ENTER_GUILD, state, confidence)
 
         self._finished = True
         return None
@@ -1022,6 +1062,20 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action in _GUILD_ACTIONS or intent.state in _guild.GUILD_STATES or (
+            intent.action == _guild.ACTION_ENTER_GUILD
+        ):
+            if intent.action == _guild.ACTION_ENTER_GUILD and outcome in (
+                ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN
+            ):
+                self._guild_actions += 1
+                return
+            self._guild_flow.notify(intent, outcome)
+            if not self._guild_flow.pending:
+                self._guild_pending = False
+                if self._guild_flow.finished:
+                    self._finish_if_nothing_left()
+            return
         if intent.action in _GEAR_ACTIONS or intent.state in _gear.GEAR_STATES or (
             intent.action == _gear.ACTION_ENTER_KING
         ):
@@ -1261,6 +1315,25 @@ _GEAR_ACTIONS = frozenset(
         _gear.ACTION_REFORGE,
         _gear.ACTION_CONFIRM_HIT,
         _gear.ACTION_CANCEL_HIT,
+    }
+)
+
+#: 工会那一趟的动作名。**「领地按钮」不在里面**——那是公会页面与首页共用的一颗，
+#: 按动作名认会把挂机奖励那一趟记成做完；那一下按页面归类。
+_GUILD_ACTIONS = frozenset(
+    {
+        _guild.ACTION_OPEN_TASKS,
+        _guild.ACTION_OPEN_DONATE,
+        _guild.ACTION_OPEN_BARGAIN,
+        _guild.ACTION_CLOSE_TASKS,
+        _guild.ACTION_DONATE_FREE,
+        _guild.ACTION_DONATE_GEM,
+        _guild.ACTION_CLOSE_DONATE,
+        _guild.ACTION_BARGAIN,
+        _guild.ACTION_BARGAIN_BACK,
+        _guild.ACTION_REWARD_BLANK,
+        *_guild.ACTION_CLAIM_ROWS,
+        *_guild.ACTION_CLAIM_CHESTS,
     }
 )
 
