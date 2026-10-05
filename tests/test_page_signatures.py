@@ -418,15 +418,28 @@ class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
         self.assertEqual(result.state, "TEAM_LOBBY_EMPTY")
         self.assertTrue("邀请卡片" in result.anchor_hits or "挑战按钮" in result.anchor_hits)
 
-    def test_battle_hits_wave_sidebar_and_left_grid_anchors(self):
+    def test_battle_hits_the_self_contained_icons(self):
+        """**2026-10-06 换过一轮锚点**，见签名里那段说明：原先三个（波次标签／
+        左侧功能按钮栏／左侧格子）都把会变的东西框了进去，实机彩虹5层整页认不出，
+        而那意味着合成、召唤、强化全都不发生。现在四个全是自带底板的小图标。"""
         frame = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
 
         result = self.classifier.classify(frame)
 
         self.assertEqual(result.state, "BATTLE")
-        self.assertIn("波次标签", result.anchor_hits)
-        self.assertIn("左侧功能按钮栏", result.anchor_hits)
-        self.assertIn("左侧格子", result.anchor_hits)
+        for 名 in ("统计图标", "流畅图标", "飘字图标"):
+            self.assertIn(名, result.anchor_hits)
+
+    def test_battle_recognised_on_a_busy_real_frame(self):
+        """**这条是那个 bug 的回归**：实机彩虹5层、右侧棋盘坐满、满屏特效与伤害数字。
+        旧锚点在这一帧上是 0.858 / 0.841 / 0.271，一个都没中。"""
+        实机 = Path("cache/排查/死亡骑士不合成.png")
+        if not 实机.exists():
+            self.skipTest("缺实机留档")
+
+        frame = Image.open(实机).convert("RGB")
+
+        self.assertEqual("BATTLE", self.classifier.classify(frame).state)
 
     def test_unknown_synthetic_image_returns_unknown(self):
         frame = _noise_image(598, 1116, seed=100)
@@ -499,45 +512,29 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
             msg=f"扰动后「{state}」锚点「{anchor_name}」的分数仍未跌破阈值，扰动力度不足以验证鲁棒性",
         )
 
-    def test_battle_still_confirmed_when_wave_label_anchor_is_perturbed(self):
+    def test_battle_still_confirmed_when_one_icon_is_perturbed(self):
+        """四取三：坏掉一个还认得出。"""
         reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
-        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "波次标签")
+        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "统计图标")
         perturbed = _perturb_region(reference, anchor.region, seed=1)
 
-        self._assert_anchor_score_drops_below_threshold("BATTLE", "波次标签", perturbed)
+        self._assert_anchor_score_drops_below_threshold("BATTLE", "统计图标", perturbed)
 
         result = self.classifier.classify(perturbed)
         self.assertEqual(result.state, "BATTLE")
-        self.assertIn("左侧功能按钮栏", result.anchor_hits)
-        self.assertIn("左侧格子", result.anchor_hits)
+        self.assertIn("流畅图标", result.anchor_hits)
+        self.assertIn("飘字图标", result.anchor_hits)
 
-    def test_battle_still_confirmed_when_sidebar_anchor_is_perturbed(self):
+    def test_battle_falls_back_to_unknown_when_two_icons_are_perturbed(self):
+        """坏掉两个就只剩两个命中，不足 `min_anchor_hits`（3）——**安全退化成
+        UNKNOWN，而不是误判成别的状态**。认不出至少会走未知页面宽限、人收得到
+        提示；误判会去点别的页面上的按钮。"""
         reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
-        anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "左侧功能按钮栏")
-        perturbed = _perturb_region(reference, anchor.region, seed=2)
+        for 名, seed in (("统计图标", 3), ("流畅图标", 4)):
+            anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == 名)
+            reference = _perturb_region(reference, anchor.region, seed=seed)
 
-        self._assert_anchor_score_drops_below_threshold("BATTLE", "左侧功能按钮栏", perturbed)
-
-        result = self.classifier.classify(perturbed)
-        self.assertEqual(result.state, "BATTLE")
-        self.assertIn("波次标签", result.anchor_hits)
-        self.assertIn("左侧格子", result.anchor_hits)
-
-    def test_battle_falls_back_to_unknown_when_two_of_three_anchors_perturbed(self):
-        """波次标签 + 左侧功能按钮栏同时被破坏时，只剩“左侧格子”一个锚点命中，
-        不足 `min_anchor_hits`（2），应安全退化为 UNKNOWN，而不是误判为
-        其他状态。"""
-        reference = Image.open(SCREENSHOT_ROOT / "Windows图6_战斗页面.png").convert("RGB")
-        wave_anchor = next(a for a in self.signatures["BATTLE"].anchors if a.name == "波次标签")
-        sidebar_anchor = next(
-            a for a in self.signatures["BATTLE"].anchors if a.name == "左侧功能按钮栏"
-        )
-
-        perturbed = _perturb_region(reference, wave_anchor.region, seed=3)
-        perturbed = _perturb_region(perturbed, sidebar_anchor.region, seed=4)
-
-        result = self.classifier.classify(perturbed)
-        self.assertEqual(result.state, "UNKNOWN")
+        self.assertEqual("UNKNOWN", self.classifier.classify(reference).state)
 
     def test_upgrade_selection_still_confirmed_when_title_anchor_is_perturbed(self):
         reference = Image.open(SCREENSHOT_ROOT / "Windows图7_强化选择.png").convert("RGB")

@@ -117,6 +117,15 @@ _CROP_UP, _CROP_DOWN = 0.75, 0.25
 MIN_ANCHOR_SCORE = 0.90
 #: 估计整盘偏移所需的最少可信格数。低于此数说明画面根本不像棋盘，返回未知。
 MIN_ANCHOR_SLOTS = 3
+
+#: 高分那条路走不通时，要几个格子**互相印证**出同一个偏移才采信（见
+#: `_largest_consistent` 与 `estimate_offset` 的说明）。比 `MIN_ANCHOR_SLOTS` 更严：
+#: 单格证据更弱，就得多要几个。
+MIN_CONSISTENT_SLOTS = 4
+
+#: 两个格子的偏移差到多少以内算「同一个答案」。实测同一帧里对齐的格子 dx 完全相同、
+#: dy 相差 ≤2 像素，而被挡住的格子偏出 16~40 像素——中间空得很开。
+CONSISTENT_TOLERANCE = 2
 #: 手工单格精灵图的目录（每个英雄一个子目录），与 `HeroDetector` 共用同一批素材。
 DEFAULT_SPRITE_ROOT = Path(__file__).resolve().parent.parent / "英雄"
 #: 合成模板时，精灵中心在格子窗口中的相对位置，以及相对原尺寸的缩放。
@@ -317,21 +326,43 @@ class StarDetector:
         被小人挡住台座的格子会把锚点锁到别处（实测偏出 16~19 像素），而它们
         正是最需要对齐的格子。让它们直接沿用其它格子的结论即可。
 
-        可信格少于 `MIN_ANCHOR_SLOTS` 时返回 ``None``：画面根本不像棋盘。
+        可信格少于 `MIN_ANCHOR_SLOTS` 时**还有一条退路**：不看分数，改看有没有几个
+        格子**互相印证**出同一个偏移（`_largest_consistent`）。两条判据的分界线是
+        「证据从哪来」——前者信单格的匹配分，后者信多个独立来源的一致性。
+        两条都不成立才返回 ``None``：画面根本不像棋盘。
         """
-        hits = [
+        all_hits = [
             hit
             for hit in (
                 _anchor_hit(gray, index, self._anchor, self._padding, mirrored)
                 for index in range(len(CANDIDATE_SLOTS))
             )
-            if hit is not None and hit[2] >= self._min_anchor_score
+            if hit is not None
         ]
-        if len(hits) < MIN_ANCHOR_SLOTS:
+        hits = [hit for hit in all_hits if hit[2] >= self._min_anchor_score]
+        if len(hits) >= MIN_ANCHOR_SLOTS:
+            return (
+                int(np.median([hit[0] for hit in hits])),
+                int(np.median([hit[1] for hit in hits])),
+            )
+        # **退一步：分数够不着门槛，但几个格子互相印证出同一个偏移。**
+        #
+        # 实机 2026-10-06（彩虹5层、右侧棋盘坐满、满屏特效）：12 格里只有 1 格过
+        # 0.9，而格 3/4/5/6/7/8/11 七个各自给出 dy=-2~-5、dx=0~1，彼此对得很齐
+        # ——**答案本来就是对的，只是分数够不着**。全扔掉的后果是整盘星级失明，
+        # 而星级未知的格子不参与配对、僵局也在同一份候选里挑，于是一局彻底停住；
+        # 使用者看到的是「两个 2 星死亡骑士为什么不合」。
+        #
+        # **这不是把门槛调低。** 判据换成了「几个格子给出同一个答案」：被英雄与特效
+        # 挡住的格子会把锚点锁到别处（那一帧实测 dy=-21~-40），它们不会碰巧聚到
+        # 一起；真正对齐的格子天然聚在一起。交叉验证也对得上——同一帧另一侧走的是
+        # 高分那条路，两边算出的纵向偏移一致（有测试钉着）。
+        cluster = _largest_consistent(all_hits)
+        if len(cluster) < MIN_CONSISTENT_SLOTS:
             return None
         return (
-            int(np.median([hit[0] for hit in hits])),
-            int(np.median([hit[1] for hit in hits])),
+            int(np.median([hit[0] for hit in cluster])),
+            int(np.median([hit[1] for hit in cluster])),
         )
 
     def detect(
@@ -591,6 +622,27 @@ def _anchor_hit(
     )
     nominal_y = top + int(slot_height * _CROP_UP)
     return (x0 + location[0]) - left, (y0 + location[1]) - nominal_y, float(score)
+
+
+def _largest_consistent(hits: list[tuple[int, int, float]]) -> list[tuple[int, int, float]]:
+    """挑出最大的一簇「彼此偏移一致」的命中。
+
+    棋盘是刚性网格，同一帧里对齐的格子必然给出同一个偏移；被挡住的格子把锚点锁到
+    别处，彼此之间也对不齐。所以「最大的一致簇」就是正确答案所在的那一簇。
+
+    簇以每个命中为中心各算一次（候选只有 12 个，穷举最省心），取最大的那个。
+    """
+    best: list[tuple[int, int, float]] = []
+    for 中心 in hits:
+        簇 = [
+            hit
+            for hit in hits
+            if abs(hit[0] - 中心[0]) <= CONSISTENT_TOLERANCE
+            and abs(hit[1] - 中心[1]) <= CONSISTENT_TOLERANCE
+        ]
+        if len(簇) > len(best):
+            best = 簇
+    return best
 
 
 def _patch_at(
