@@ -344,6 +344,15 @@ class 邀请窗两个页签Tests(unittest.TestCase):
 
                 self.assertEqual(signature.min_anchor_hits, len(signature.anchors))
 
+    def test_竞技场弹框的锚点比底下那一页多(self):
+        """模板匹配对压暗免疫：底下那页的锚点隔着弹框照样全中。锚点数一样多时只能比均分，
+        实机 2026-10-05 13:38 快速战斗提示框均分输了 0.007，没点确定就去换一批了。"""
+        for 弹框, 底页 in (("ARENA_QUICK_PROMPT", "ARENA_PICK_OPPONENT"),
+                          ("ARENA_BUY_PROMPT", "ARENA_TICKET_PANEL"),
+                          ("ARENA_TICKET_PANEL", "ARENA")):
+            with self.subTest(弹框=弹框):
+                self.assertGreater(len(self.signatures[弹框].anchors), len(self.signatures[底页].anchors))
+
 
 class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
     """使用真实截图（用户游戏截图/ 目录）验证多锚点识别结果。"""
@@ -363,6 +372,12 @@ class AnchorPageClassifierRealScreenshotTests(unittest.TestCase):
                 self.assertEqual(result.state, state)
                 self.assertGreaterEqual(result.confidence, 0.88)
                 self.assertGreaterEqual(len(result.anchor_hits), 2)
+
+    def test_实机那张快速战斗提示框不被认成选对手页(self):
+        """留出：没参与取材，520x963，均分上选对手页原本高 0.007。"""
+        frame = Image.open(SCREENSHOT_ROOT / "竞技场对战/快速战斗提示_实机被认成选对手页.png").convert("RGB")
+
+        self.assertEqual("ARENA_QUICK_PROMPT", self.classifier.classify(frame).state)
 
     def test_main_city_hits_coop_entry_and_bottom_navigation_anchors(self):
         frame = Image.open(SCREENSHOT_ROOT / "Windows图1_主城合作模式入口.png").convert("RGB")
