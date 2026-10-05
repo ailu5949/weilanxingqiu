@@ -53,6 +53,7 @@ def pick_transform_slot(
     *,
     min_star: int = 3,
     max_star: int = 3,
+    priority: Sequence[str] = (),
 ) -> int | None:
     """返回该变身的格位下标；不该变时返回 ``None``。
 
@@ -62,7 +63,9 @@ def pick_transform_slot(
     - 没设主C：不变（不知道要变成谁，变了也说不出好坏）；
     - 比主C低或相等的不变：变身是同星级随机换，就算变成主C也没有提升；
     - 星级读不出的不算——次数只有一两次，白用一次的代价不小；
-    - 并列取下标最小的一格：谁先变都一样，而固定的挑法让日志好对。
+    - **星级相同时按合成优先级从后往前挑**（使用者 2026-10-05）：排得越靠前的越要保留
+      （如天使，辅助，除主C外最该留着），排得越靠后的越先拿去变；不在优先级里的最先变。
+      还并列就取下标最小的一格，固定的挑法让日志好对。
 
     默认 `min_star = max_star = 3` 时与原来「只变 3 星、主C没 3 星才变」逐字相同。
     """
@@ -72,7 +75,8 @@ def pick_transform_slot(
         (slot[1] or 0 for slot in slots if slot is not None and slot[0] == main_carry),
         default=0,
     )
-    best: tuple[int, int] | None = None  # (星级, 下标)
+    顺位 = {hero: i for i, hero in enumerate(priority)}
+    best: tuple[int, int, int] | None = None  # (星级, 越靠后越大的顺位, 下标)
     for index, slot in enumerate(slots):
         if slot is None:
             continue
@@ -81,6 +85,7 @@ def pick_transform_slot(
             continue
         if not min_star <= star <= max_star or star <= 主C最高:
             continue
-        if best is None or star > best[0]:
-            best = (star, index)
-    return None if best is None else best[1]
+        候选 = (star, 顺位.get(hero, len(priority)), index)
+        if best is None or 候选[:2] > best[:2]:
+            best = 候选
+    return None if best is None else best[2]

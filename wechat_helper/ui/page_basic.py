@@ -387,7 +387,8 @@ class BasicPage(QWidget):
         self._row(
             grid, 3, "从几星开始变", self._transform_min_star,
             "低于这个星级的不去变，免得开局场上全是 1 星时把次数一口气用掉。"
-            "只挑比主C现在最高星级还高的那一格",
+            "只挑比主C现在最高星级还高的那一格；星级相同时按合成优先级从后往前变"
+            "（排得靠前的、比如辅助天使，最后才动）",
         )
 
         self._transform_error = QLabel("")

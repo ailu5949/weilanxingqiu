@@ -335,7 +335,7 @@ def describe_transform(t) -> str:
         return "变身术：不用"
     return (
         f"变身术：开，每局 {t.per_battle} 次，{t.min_star}~{t.max_star} 星"
-        "（只挑比主C最高星级还高的那一格）"
+        "（只挑比主C最高星级还高的那一格；同星级按合成优先级从后往前变）"
     )
 
 

@@ -1423,6 +1423,8 @@ class AutomationRunner:
             pick_transform_slot(
                 self._last_slots, self._merge_rules.main_carry,
                 min_star=t.min_star, max_star=t.max_star,
+                # 同星级按合成优先级从后往前挑：与合成读的是同一份顺序。
+                priority=self._merge_rules.merge_priority,
             )
             if t.active
             else None

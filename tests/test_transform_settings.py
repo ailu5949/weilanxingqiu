@@ -263,7 +263,7 @@ class 自检报告Tests(unittest.TestCase):
         from wechat_helper.app import describe_transform
 
         self.assertEqual(
-            "变身术：开，每局 1 次，2~4 星（只挑比主C最高星级还高的那一格）",
+            "变身术：开，每局 1 次，2~4 星（只挑比主C最高星级还高的那一格；同星级按合成优先级从后往前变）",
             describe_transform(TransformSettings(True, 1, 4, 2)),
         )
 
@@ -277,3 +277,36 @@ class 自检报告Tests(unittest.TestCase):
         from wechat_helper.app import preflight_check
 
         self.assertIn("transform", preflight_check())
+
+
+class 按合成优先级挑Tests(unittest.TestCase):
+    """使用者 2026-10-05：同样能变的格子里，**合成优先级排得越靠后越先变**——排得靠前的
+    （如天使，辅助）除了主C之外最该保留。先比星级，星级相同再看优先级。"""
+
+    优先级 = ("河掌柜", "天使", "孙悟空", "暴风", "死亡骑士", "妲己", "强袭")
+
+    def _挑(self, slots, **kw):
+        return pick_transform_slot(slots, "强袭", min_star=3, max_star=4, priority=self.优先级, **kw)
+
+    def test_同星级先变排在后面的(self):
+        self.assertEqual(1, self._挑([("天使", 4), ("死亡骑士", 4)]))
+        self.assertEqual(0, self._挑([("死亡骑士", 4), ("天使", 4)]))
+
+    def test_不在优先级里的最先变(self):
+        self.assertEqual(1, self._挑([("妲己", 3), ("美人鱼", 3)]))
+
+    def test_星级更高的仍然先变(self):
+        self.assertEqual(0, self._挑([("天使", 4), ("死亡骑士", 3)]))
+
+    def test_没给优先级时与原来一样取最靠前的(self):
+        self.assertEqual(0, pick_transform_slot([("天使", 3), ("死亡骑士", 3)], "强袭"))
+
+    def test_装配层把合成优先级传进来了(self):
+        """接线：runner 挑格时用的是当前方案的合成优先级，不是空的。"""
+        from wechat_helper.runner import AutomationRunner
+        from wechat_helper.runtime import RuntimeController
+
+        runner = AutomationRunner.build(RuntimeController(), runtime_config=_载入(dict(_全, 最高可变星级=4, 从几星开始变=3)))
+        runner._merge_rules = type(runner._merge_rules)(main_carry="强袭", merge_priority=self.优先级)
+        runner._last_slots = [("天使", 4), ("死亡骑士", 4)]
+        self.assertEqual(1, runner._pick_transform_slot())
