@@ -99,7 +99,12 @@ def describe_mine_task(mine: dict) -> str:
     **关掉也要说出来。** 静默跳过是本项目一直在防的失效模式——日志安静、程序照跑、
     事情没做，而使用者以为它在做。
     """
+    # **喂养自己撑得起一趟**，所以「采矿关着」不等于整节不做事——照旧说关着的话，
+    # 开了喂养的人会以为它不生效（这正是本项目反复吃亏的那种误报）。
+    feed = "，顺带喂好友的矿鼠（萝卜用光才停）" if mine.get("好友喂养") else ""
     if not mine.get("自动采矿"):
+        if feed:
+            return "采矿关着，但会进矿区喂好友的矿鼠（萝卜用光才停）"
         return "关（不去收矿、也不雇佣）"
     parts = [f"每 {mine.get('检查间隔分钟')} 分钟去主城看一眼气泡"]
     every = mine.get("每打完几局检查一次") or 0
@@ -112,7 +117,7 @@ def describe_mine_task(mine: dict) -> str:
             f"顺带兑换黄金罗盘（每天最多 {mine.get('每天兑换个数')} 个，"
             f"钻石留够 {mine.get('钻石保留下限')} 才买）"
         )
-    return "开：" + "，".join(parts)
+    return "开：" + "，".join(parts) + feed
 
 
 def describe_claims(claims: dict) -> str:
@@ -452,6 +457,7 @@ def preflight_check() -> dict:
         "自动兑换黄金罗盘": _mine.auto_buy_compass,
         "每天兑换个数": _mine.daily_buy_quantity,
         "钻石保留下限": _mine.gem_floor,
+        "好友喂养": _mine.feed_friends,
     }
     # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
     # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。

@@ -89,6 +89,33 @@ class MineSettingsTests(unittest.TestCase):
         self.assertEqual(config.daily_tasks.mine.check_every_games, 0)
 
 
+class 好友喂养Tests(unittest.TestCase):
+    """矿鼠之家下面那一项（使用者 2026-10-05）。**可缺省、默认关**——设成必填会让
+    升级前写好的配置直接起不来，与「坐骑技能波次可以整节缺」同一条。"""
+
+    def test_没写就是关着(self):
+        user = _valid_user_payload()
+        _mine(user).pop("好友喂养", None)
+
+        self.assertFalse(_load_user(user).daily_tasks.mine.feed_friends)
+
+    def test_写了就照写的来(self):
+        user = _valid_user_payload()
+        _mine(user)["好友喂养"] = True
+
+        self.assertTrue(_load_user(user).daily_tasks.mine.feed_friends)
+
+    def test_写错类型当场报错_不静默当假(self):
+        """静默当假的话，人明明配了却不生效，而且没有任何提示。"""
+        user = _valid_user_payload()
+        _mine(user)["好友喂养"] = "是"
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+
+        self.assertIn("好友喂养", str(caught.exception))
+
+
 class MineSettingsValidationTests(unittest.TestCase):
     """写错了要当场报错，且报错用文件里那个中文名。"""
 

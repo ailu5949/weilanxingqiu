@@ -238,6 +238,9 @@ class EngineRouter:
         claims = getattr(self._settings, "claims", None)
         return bool(
             self._settings.mine.auto_mine
+            # 好友喂养**自己撑得起一趟**：它去的是别人的矿，与「自己的矿收没收」
+            # 无关，所以关掉自动采矿、只开喂养是个合法配置。
+            or getattr(self._settings.mine, "feed_friends", False)
             or (claims is not None and (claims.arena_coin or claims.idle_reward))
         )
 

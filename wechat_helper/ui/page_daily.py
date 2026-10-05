@@ -232,6 +232,17 @@ class DailyPage(QWidget):
             "与上面那项是「或」的关系，任一到点就去看一眼；填 0 表示只看时间。"
             "只会在刚回到组队大厅、本局还没发邀请时绕道——中途离开会赔掉一张已扣的挑战票",
         )
+
+        self._feed_friends = Switch()
+        self._feed_friends.toggled.connect(
+            lambda on: self._set_mine("好友喂养", on)
+        )
+        self._row(
+            grid, 3, "好友喂养", self._feed_friends,
+            "矿上的事做完之后，拿友情萝卜去喂好友的矿鼠（底部「好友」→ 从上往下挨个喂）。"
+            "萝卜用光才停；有人被喂满了就换下一个。**它自己撑得起一趟**——"
+            "关掉「自动采矿」也照样会进矿区去喂",
+        )
         return grid
 
     def _build_compass_group(self) -> QWidget:
@@ -315,6 +326,8 @@ class DailyPage(QWidget):
             self._auto_mine.setChecked(bool(mine.get("自动采矿", True)))
             self._interval.setValue(int(mine.get("检查间隔分钟", 30)))
             self._every_games.setValue(int(mine.get("每打完几局检查一次", 0)))
+            # 可缺省、默认关：升级前写好的配置里没有这一项。
+            self._feed_friends.setChecked(bool(mine.get("好友喂养", False)))
             self._auto_buy.setChecked(bool(mine.get("自动兑换黄金罗盘", False)))
             self._buy_quantity.setValue(int(mine.get("每天兑换个数", 0)))
             self._gem_floor.setValue(int(mine.get("钻石保留下限", 0)))

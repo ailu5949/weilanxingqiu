@@ -60,6 +60,11 @@ _EXPECTED_STATE_FILES = (
     ("ARENA_VICTORY", "竞技场对战/战斗胜利画面3.png"),
     ("ARENA_DEFEAT_SPLASH", "竞技场对战/战斗失败页面.png"),
     ("ARENA_DEFEAT", "竞技场对战/战斗失败页面3.png"),
+    # 好友喂养（2026-10-05）。列表与好友矿场用的是**没参与取材**的那一张；
+    # 友情萝卜那个框只有一张截图，**没有留出集**——日后再碰到一张就该补上。
+    ("FRIEND_LIST", "好友喂养/好友列表2_喂过一个之后.png"),
+    ("FRIEND_MINE", "好友喂养/好友矿场2_喂养上限横幅.png"),
+    ("FRIEND_CARROT_EMPTY", "好友喂养/友情萝卜用光.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），

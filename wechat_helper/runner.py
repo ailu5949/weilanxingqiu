@@ -266,6 +266,14 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
                 limit=config.arena.buy_tickets_per_day,
                 label="每日竞技券",
             ),
+            # 好友喂养：记「今天的友情萝卜已经用光过了」。**萝卜一天一回，所以这件事
+            # 必须跨天清零**——记在引擎实例上的话（像 `_no_compass` 那样）程序跑过
+            # 午夜就再也不喂了，而那条的理由恰恰是「罗盘不会自己长出来」。
+            feed_progress=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日好友喂养.json"),
+                limit=1,
+                label="每日好友喂养",
+            ),
         ),
         settings=config.daily_tasks,
         # **是「合作模式 → 启用」这一层，不是两个角色开关。** 拿角色开关代替它
@@ -583,6 +591,7 @@ class AutomationRunner:
         from wechat_helper.transform_detector import TransformButtonDetector
         from wechat_helper.arena_detector import ArenaDetector
         from wechat_helper import arena_workflow as _arena
+        from wechat_helper import friend_feed_workflow as _feed
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -705,6 +714,14 @@ class AutomationRunner:
             _arena.ACTION_UPGRADE,
             _arena.ACTION_VICTORY_RETURN_FALLBACK,
             _arena.ACTION_DEFEAT_BLANK,
+            # 好友喂养。全是固定坐标：好友列表的行距是死的，而「认出第几行是谁」
+            # 要好友名字模板（因人而异，做不成公共库）。
+            _feed.ACTION_OPEN_FRIEND_LIST,
+            *_feed.ACTION_FEED_ROWS,
+            _feed.ACTION_FEED_ALL,
+            _feed.ACTION_REWARD_BLANK,
+            _feed.ACTION_LEAVE_LIST,
+            _feed.ACTION_GO_HOME,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 

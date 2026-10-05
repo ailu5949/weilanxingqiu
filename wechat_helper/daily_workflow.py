@@ -40,6 +40,7 @@ from dataclasses import replace
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper import arena_workflow as _arena
+from wechat_helper import friend_feed_workflow as _feed
 from wechat_helper.arena_detector import ArenaSnapshot
 from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.config import ClaimSettings
@@ -258,6 +259,9 @@ DAILY_STATES = frozenset(
         # 快速战斗提示、战斗、结算。「请选择」技能卡不在这里——它是 `UPGRADE_SELECTION`，
         # 绕道途中认不出的页面交回合作模式引擎，它照常按技能优先级选。
         *_arena.ARENA_BATTLE_STATES,
+        # 好友喂养那一趟（`friend_feed_workflow`）：好友列表、好友的矿场、
+        # 友情萝卜用光时那个「获取途径」框。
+        *_feed.FEED_STATES,
     }
 )
 
@@ -279,6 +283,7 @@ ESCAPE_ACTIONS = {
     "IDLE_REWARD": ACTION_CLOSE_IDLE_REWARD,
     "HOME": ACTION_NAV_TERRITORY,
     **_arena.ESCAPE_ACTIONS,
+    **_feed.ESCAPE_ACTIONS,
 }
 
 
@@ -295,6 +300,7 @@ class DailyTaskEngine:
         clock=time.monotonic,
         arena: ArenaSettings | None = None,
         arena_purchases=None,
+        feed_progress=None,
     ) -> None:
         self._controller = controller
         self._settings = settings
@@ -324,6 +330,12 @@ class DailyTaskEngine:
         self._arena_flow = _arena.ArenaBattleFlow(
             settings=self._arena_settings, purchases=arena_purchases or _NoCounter()
         )
+        #: 好友喂养（矿鼠之家的一条支线）。**当日萝卜用光的记录要跨天清零**，
+        #: 所以它吃一个 `DailyProgress`，而不是像 `_no_compass` 那样记在实例上。
+        self._feed_flow = _feed.FriendFeedFlow(
+            enabled=bool(getattr(self._settings.mine, "feed_friends", False)),
+            progress=feed_progress,
+        )
         self._state = ""
         self._state_version = 0
         self.reset_round()
@@ -352,6 +364,10 @@ class DailyTaskEngine:
         #: **日常任务总开关关着时一样都不做**——只开竞技场时这台引擎也会跑。
         daily_on = bool(self._settings.enabled)
         self._mine_pending = daily_on and self._settings.mine.auto_mine
+        # **好友喂养自己撑起一趟矿区行程**：它不看气泡（气泡说的是自己的矿收没收），
+        # 所以只开喂养、不开采矿时照样要进矿区。
+        self._feed_flow.start_round()
+        self._feed_pending = daily_on and self._feed_flow.pending
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
@@ -444,6 +460,8 @@ class DailyTaskEngine:
             return self._decide_arena(state, confidence, arena)
         if state in _arena.ARENA_BATTLE_STATES:
             return self._decide_arena_battle_page(state, confidence, arena)
+        if state in _feed.FEED_STATES:
+            return self._feed_flow.step(state, confidence, self._make_intent)
         if state == "MODE_SELECT_ARENA":
             return self._decide_arena_mode(state, confidence)
         if state == "MODE_SELECT_COOP":
@@ -472,6 +490,8 @@ class DailyTaskEngine:
         return self._decide_mine_home(state, confidence, mine)
 
     def _reward_close_action(self) -> str:
+        if self._reward_origin == "好友喂养":
+            return _feed.ACTION_REWARD_BLANK
         if self._reward_origin == "竞技场":
             return ACTION_CLOSE_ARENA_REWARD
         if self._reward_origin == "挂机奖励":
@@ -501,9 +521,9 @@ class DailyTaskEngine:
             intent = self._decide_arena_entry(state, confidence)
             if intent is not None or self._arena_pending or self._battle_pending:
                 return intent
-        if self._mine_pending:
+        if self._mine_pending or self._feed_pending:
             intent = self._decide_mine_entry(state, confidence, badge)
-            if intent is not None or self._mine_pending:
+            if intent is not None or self._mine_pending or self._feed_pending:
                 return intent
         if self._idle_pending:
             intent = self._decide_idle_entry(state, confidence)
@@ -649,6 +669,19 @@ class DailyTaskEngine:
     def _decide_mine_entry(
         self, state: str, confidence: float, badge: MineBadge
     ) -> ActionIntent | None:
+        if self._feed_pending:
+            # **喂养不看气泡**：气泡说的是「自己的矿收没收」，而喂养去的是别人的矿。
+            # 走这条时连 `MISSING_BADGE_FRAMES` 那三帧都不等——没有什么可等的。
+            if self._enter_attempts >= MAX_ENTER_ATTEMPTS:
+                logger.warning(
+                    "矿鼠之家入口点了 %s 次仍没进去，这一轮放弃（好友喂养也一起放弃）",
+                    self._enter_attempts,
+                )
+                self._mine_pending = False
+                self._feed_pending = False
+                return None
+            return self._make_intent(ACTION_ENTER_MINE, state, confidence)
+
         if not should_visit_mine(badge=badge, auto_mine=True):
             # **别拿一帧下结论。** 刚落到主城的那一帧页面还在过渡，气泡常常还没画
             # 出来；就此收工的话整轮日常白跳过，而下一次要等满一个检查间隔。
@@ -704,6 +737,18 @@ class DailyTaskEngine:
             )
         return self._leave(state, confidence, "没有罗盘，雇不了")
 
+    def _leave_mine(self, state: str, confidence: float, reason: str) -> ActionIntent:
+        """矿上的事做完了——**先去喂好友，喂完再走**。
+
+        喂养是这一趟的最后一段：它要用底部那颗「好友」按钮，而那颗按钮在自己的矿区
+        与好友的矿场上是同一颗。排在收矿雇佣后面是因为那两样有气泡当依据、做得更快，
+        而喂养最多要点二十来下。
+        """
+        if self._feed_pending and self._feed_flow.pending:
+            return self._make_intent(_feed.ACTION_OPEN_FRIEND_LIST, state, confidence)
+        self._feed_pending = False
+        return self._leave(state, confidence, reason)
+
     def _decide_mine_home(
         self, state: str, confidence: float, mine: MineSnapshot | None
     ) -> ActionIntent | None:
@@ -713,24 +758,24 @@ class DailyTaskEngine:
             return self._make_intent(ACTION_OPEN_MINE_SHOP, state, confidence)
         if self._hired:
             # 雇完就走。动画期间按钮还停在「一键雇佣」，回头看一眼就会再点一次。
-            return self._leave(state, confidence, "雇佣已完成")
+            return self._leave_mine(state, confidence, "雇佣已完成")
         if self._actions_taken >= MAX_MINE_ACTIONS:
             logger.warning(
                 "矿区连点 %s 下仍没走完这一轮，强制收工——多半是罗盘用光了，"
                 "「一键雇佣」点了不会有任何反应",
                 MAX_MINE_ACTIONS,
             )
-            return self._leave(state, confidence, "点击次数到上限")
+            return self._leave_mine(state, confidence, "点击次数到上限")
         if mine is None:
-            return self._leave(state, confidence, "这一帧读不出矿区内容")
+            return self._leave_mine(state, confidence, "这一帧读不出矿区内容")
 
         action = next_mine_action(mine)
         if action is MineAction.LEAVE:
-            return self._leave(state, confidence, "底部没有可点的按钮，没事可做")
+            return self._leave_mine(state, confidence, "底部没有可点的按钮，没事可做")
         if action is MineAction.HIRE and self._no_compass:
             # **只挡雇佣这一下，矿该收还是要收**——按钮是同一颗、轮流显示两张脸，
             # 挡整页的话连带把收矿也停了。
-            return self._leave(state, confidence, "没有罗盘，这一轮不雇佣")
+            return self._leave_mine(state, confidence, "没有罗盘，这一轮不雇佣")
 
         name = ACTION_COLLECT_ORE if action is MineAction.COLLECT else ACTION_OPEN_HIRE
         return replace(
@@ -877,6 +922,21 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action in _FEED_ACTIONS or intent.state in _feed.FEED_STATES or (
+            intent.state == "MINE_PURCHASE_REWARD" and self._reward_origin == "好友喂养"
+        ):
+            # 好友喂养那几下：交给喂养流程记账，**不碰矿区那份预算与标记**——
+            # 底部那颗「好友」按钮在自己的矿区与好友的矿场上是同一颗，按旧逻辑
+            # 会把矿区那一趟记成做完（与竞技场那条一字不差）。
+            self._feed_flow.notify(intent, outcome)
+            if outcome in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+                if intent.action == _feed.ACTION_FEED_ALL:
+                    self._reward_origin = "好友喂养"
+                elif intent.action in (_feed.ACTION_REWARD_BLANK, _feed.ACTION_GO_HOME):
+                    self._reward_origin = ""
+            if not self._feed_flow.pending:
+                self._feed_pending = False
+            return
         if intent.action in _ARENA_FLOW_ACTIONS or intent.state in _arena.ARENA_BATTLE_STATES or (
             intent.state == "MINE_PURCHASE_REWARD" and self._reward_origin == "竞技场对战"
         ):
@@ -1026,6 +1086,19 @@ class _NoCounter:
 
 
 #: 竞技场对战流程产生的动作（按动作名转交）。返回箭头不在里面——它按**页面**转交。
+#: 好友喂养那一趟的动作名。**「矿区好友按钮」也在里面**：它在自己的矿区上按下去
+#: 是进场，而那一帧的页面是 `MINE_HOME`——光看页面分不出来，所以按动作名认。
+_FEED_ACTIONS = frozenset(
+    {
+        _feed.ACTION_OPEN_FRIEND_LIST,
+        _feed.ACTION_FEED_ALL,
+        _feed.ACTION_REWARD_BLANK,
+        _feed.ACTION_LEAVE_LIST,
+        _feed.ACTION_GO_HOME,
+        *_feed.ACTION_FEED_ROWS,
+    }
+)
+
 _ARENA_FLOW_ACTIONS = frozenset({
     _arena.ACTION_OPEN_TICKETS, *_arena.ACTION_CLAIM_TICKET, _arena.ACTION_BUY_TICKET,
     _arena.ACTION_CLOSE_TICKETS, _arena.ACTION_BUY_CONFIRM, _arena.ACTION_BUY_CANCEL,

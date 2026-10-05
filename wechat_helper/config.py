@@ -122,6 +122,10 @@ class MineSettings:
     daily_buy_quantity: int
     #: 钻石低于这个数就不买。钻石是硬通货，无上限自动花钱得留个刹车。
     gem_floor: int
+    #: 好友喂养：拿友情萝卜去喂好友的矿鼠（`friend_feed_workflow`）。
+    #: **可缺省，默认关**——这一项是后加的，设成必填会让升级前写好的配置起不来，
+    #: 与「坐骑技能波次可以整节缺」同一条。
+    feed_friends: bool = False
 
 
 @dataclass(frozen=True)
@@ -875,6 +879,14 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
             f"买到第 {MAX_DAILY_COMPASS_BUYS + 1} 个就不划算了"
         )
 
+    # 可缺省，默认关；写了就必须是布尔。缺省是为了让老配置照样起得来，
+    # **但写错类型不能静默当假**——人明明配了却不生效，且没有任何提示。
+    feed = mine.get("好友喂养", False)
+    if not isinstance(feed, bool):
+        raise ConfigError(
+            "用户设置的「日常任务 → 矿鼠之家 → 好友喂养」必须是 true 或 false"
+        )
+
     floor = mine["钻石保留下限"]
     if not isinstance(floor, int) or isinstance(floor, bool) or floor < 0:
         raise ConfigError(
@@ -900,6 +912,7 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
             auto_buy_compass=mine["自动兑换黄金罗盘"],
             daily_buy_quantity=buys,
             gem_floor=floor,
+            feed_friends=feed,
         ),
     )
 
