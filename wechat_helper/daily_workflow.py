@@ -41,6 +41,7 @@ from dataclasses import replace
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper import arena_workflow as _arena
 from wechat_helper import friend_feed_workflow as _feed
+from wechat_helper import play_hall_workflow as _hall
 from wechat_helper.arena_detector import ArenaSnapshot
 from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.config import ClaimSettings
@@ -217,6 +218,9 @@ _IDLE_ACTIONS = frozenset(
 #: 代价不对称，所以宁可多等：多等两帧不过两秒，少等一帧就白跳过一整轮。
 MISSING_BADGE_FRAMES = 3
 
+#: 主城上最多点几次「玩法大厅入口」就放弃这一轮。理由同 `MAX_ENTER_ATTEMPTS`。
+MAX_HALL_ENTRY_ATTEMPTS = 3
+
 #: 主城上最多点几次「矿鼠之家入口」就放弃这一轮。
 #:
 #: `MAX_MINE_ACTIONS` 只管矿区页里那几下，主城这一支此前**一个上限都没有**。
@@ -262,6 +266,8 @@ DAILY_STATES = frozenset(
         # 好友喂养那一趟（`friend_feed_workflow`）：好友列表、好友的矿场、
         # 友情萝卜用光时那个「获取途径」框。
         *_feed.FEED_STATES,
+        # 玩法大厅那一趟（`play_hall_workflow`）：大厅弹窗、星球矿场、遗迹夺宝。
+        *_hall.HALL_STATES,
     }
 )
 
@@ -284,6 +290,7 @@ ESCAPE_ACTIONS = {
     "HOME": ACTION_NAV_TERRITORY,
     **_arena.ESCAPE_ACTIONS,
     **_feed.ESCAPE_ACTIONS,
+    **_hall.ESCAPE_ACTIONS,
 }
 
 
@@ -301,6 +308,8 @@ class DailyTaskEngine:
         arena: ArenaSettings | None = None,
         arena_purchases=None,
         feed_progress=None,
+        planet_progress=None,
+        relic_progress=None,
     ) -> None:
         self._controller = controller
         self._settings = settings
@@ -336,6 +345,14 @@ class DailyTaskEngine:
             enabled=bool(getattr(self._settings.mine, "feed_friends", False)),
             progress=feed_progress,
         )
+        #: 玩法大厅：星球矿场扫荡与遗迹夺宝扫荡，各自每天一次（跨天清零）。
+        _common = getattr(self._settings, "common", None)
+        self._hall_flow = _hall.PlayHallFlow(
+            planet_mine=bool(_common and _common.planet_mine_sweep),
+            relic_hunt=bool(_common and _common.relic_hunt_sweep),
+            planet_progress=planet_progress,
+            relic_progress=relic_progress,
+        )
         self._state = ""
         self._state_version = 0
         self.reset_round()
@@ -368,6 +385,9 @@ class DailyTaskEngine:
         # 所以只开喂养、不开采矿时照样要进矿区。
         self._feed_flow.start_round()
         self._feed_pending = daily_on and self._feed_flow.pending
+        self._hall_flow.start_round()
+        self._hall_pending = daily_on and self._hall_flow.pending
+        self._hall_actions = 0
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
@@ -443,6 +463,8 @@ class DailyTaskEngine:
         badge: MineBadge = MineBadge.NONE,
         shop: ShopSnapshot | None = None,
         arena: ArenaSnapshot | None = None,
+        planet=None,
+        relic=None,
     ) -> ActionIntent | None:
         if state != self._state:
             self._state = state
@@ -462,6 +484,10 @@ class DailyTaskEngine:
             return self._decide_arena_battle_page(state, confidence, arena)
         if state in _feed.FEED_STATES:
             return self._feed_flow.step(state, confidence, self._make_intent)
+        if state in _hall.HALL_STATES:
+            return self._hall_flow.step(
+                state, confidence, self._make_intent, planet=planet, relic=relic
+            )
         if state == "MODE_SELECT_ARENA":
             return self._decide_arena_mode(state, confidence)
         if state == "MODE_SELECT_COOP":
@@ -490,6 +516,8 @@ class DailyTaskEngine:
         return self._decide_mine_home(state, confidence, mine)
 
     def _reward_close_action(self) -> str:
+        if self._reward_origin == "星球矿场":
+            return _hall.ACTION_REWARD_BLANK
         if self._reward_origin == "好友喂养":
             return _feed.ACTION_REWARD_BLANK
         if self._reward_origin == "竞技场":
@@ -525,6 +553,12 @@ class DailyTaskEngine:
             intent = self._decide_mine_entry(state, confidence, badge)
             if intent is not None or self._mine_pending or self._feed_pending:
                 return intent
+        if self._hall_pending:
+            # 玩法大厅与矿鼠之家同在领地页上，排在它后面、挂机奖励前面——
+            # 挂机奖励要离开领地页，排中间的话回来还得再走一次来回。
+            intent = self._decide_hall_entry(state, confidence)
+            if intent is not None or self._hall_pending:
+                return intent
         if self._idle_pending:
             intent = self._decide_idle_entry(state, confidence)
             if intent is not None or self._idle_pending:
@@ -543,6 +577,22 @@ class DailyTaskEngine:
             self._give_up_arena()
             return None
         return self._make_intent(ACTION_ENTER_ARENA, state, confidence)
+
+    def _decide_hall_entry(self, state: str, confidence: float) -> ActionIntent | None:
+        """站在领地页，去点那座「玩法大厅」。
+
+        点击预算与别处同一条理由：混进 `MAX_MINE_ACTIONS` 的话，入口点不中时会
+        把收矿雇佣的额度一起吃光。
+        """
+        if self._hall_actions >= MAX_HALL_ENTRY_ATTEMPTS:
+            logger.warning(
+                "玩法大厅入口点了 %s 次仍没进去，这一轮放弃——多半是那个坐标点不中",
+                self._hall_actions,
+            )
+            self._hall_pending = False
+            self._finish_if_nothing_left()
+            return None
+        return self._make_intent(_hall.ACTION_OPEN_HALL, state, confidence)
 
     def _decide_idle_entry(self, state: str, confidence: float) -> ActionIntent | None:
         if self._idle_actions >= MAX_IDLE_ACTIONS:
@@ -922,6 +972,20 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action in _HALL_ACTIONS or intent.state in _hall.HALL_STATES or (
+            intent.state == "MINE_PURCHASE_REWARD" and self._reward_origin == "星球矿场"
+        ):
+            self._hall_flow.notify(intent, outcome)
+            if outcome in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+                if intent.action == _hall.ACTION_PLANET_SWEEP_CONFIRM:
+                    self._reward_origin = "星球矿场"
+                elif intent.action in (_hall.ACTION_REWARD_BLANK, _hall.ACTION_CLOSE_HALL):
+                    self._reward_origin = ""
+            if not self._hall_flow.pending:
+                self._hall_pending = False
+                if self._hall_flow.finished:
+                    self._finish_if_nothing_left()
+            return
         if intent.action in _FEED_ACTIONS or intent.state in _feed.FEED_STATES or (
             intent.state == "MINE_PURCHASE_REWARD" and self._reward_origin == "好友喂养"
         ):
@@ -990,6 +1054,9 @@ class DailyTaskEngine:
             return
         if budget == "idle":
             self._settle_idle(intent)
+            return
+        if intent.action == _hall.ACTION_OPEN_HALL:
+            self._hall_actions += 1
             return
         if intent.action == ACTION_ENTER_MINE:
             self._enter_attempts += 1
@@ -1096,6 +1163,26 @@ _FEED_ACTIONS = frozenset(
         _feed.ACTION_LEAVE_LIST,
         _feed.ACTION_GO_HOME,
         *_feed.ACTION_FEED_ROWS,
+    }
+)
+
+#: 玩法大厅那一趟的动作名。「玩法大厅入口」也在里面：它按下去那一帧的页面是
+#: `MAIN_CITY`，光看页面分不出来。
+_HALL_ACTIONS = frozenset(
+    {
+        _hall.ACTION_OPEN_HALL,
+        _hall.ACTION_CLOSE_HALL,
+        _hall.ACTION_OPEN_PLANET_MINE,
+        _hall.ACTION_OPEN_RELIC,
+        _hall.ACTION_PLANET_SWEEP,
+        _hall.ACTION_PLANET_SWEEP_CONFIRM,
+        _hall.ACTION_PLANET_SWEEP_CANCEL,
+        _hall.ACTION_PLANET_BACK,
+        _hall.ACTION_REWARD_BLANK,
+        _hall.ACTION_RELIC_SWEEP,
+        _hall.ACTION_RELIC_CONFIRM,
+        _hall.ACTION_RELIC_REWARD_BLANK,
+        _hall.ACTION_RELIC_BACK,
     }
 )
 

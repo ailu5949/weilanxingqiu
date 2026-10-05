@@ -242,6 +242,8 @@ class EngineRouter:
             # 无关，所以关掉自动采矿、只开喂养是个合法配置。
             or getattr(self._settings.mine, "feed_friends", False)
             or (claims is not None and (claims.arena_coin or claims.idle_reward))
+            # 「通用」那几样（星球矿场扫荡、遗迹夺宝扫荡）同样互不隶属。
+            or _any_common(getattr(self._settings, "common", None))
         )
 
     @property
@@ -354,11 +356,17 @@ class EngineRouter:
         hit_dialog=None,
         hero_detail=None,
         arena=None,
+        planet=None,
+        relic=None,
     ) -> ActionIntent | None:
         # 英雄详情页的变身术按钮。**按帧记在这里、由 `_team_step` 取**，而不是再往
         # 三处调用上各加一个参数——`_team_step` 的注释说得清楚：每加一个就改三处，
         # 漏一处就是间歇性失效。每帧开头覆盖，不会带到下一帧。
         self._hero_detail = hero_detail
+        # 玩法大厅两条支线的读数，与 `_hero_detail` 同一路数：**按帧记在这里**，
+        # 不往下面四处调用各加两个参数——每加一个就改四处，漏一处就是间歇性失效。
+        self._planet = planet
+        self._relic = relic
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
         # 限时且当场就有队，而抢队可能空转很久、矿的计时器 1~5 小时。
@@ -611,7 +619,8 @@ class EngineRouter:
     ) -> ActionIntent | None:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
         if state in _DAILY_STATES:
-            intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
+            intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
+                             planet=self._planet, relic=self._relic)
             if self._daily.finished:
                 self._end_detour()
             return intent
@@ -629,7 +638,8 @@ class EngineRouter:
         if self._daily.finished and self._detour_due():
             self._reset_budget()
             self._daily.reset_round()
-        return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
+        return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
+                             planet=self._planet, relic=self._relic)
 
     def _step_misc(self, state, confidence, *, mine, badge, shop, reforge, hit_dialog=None, arena=None):
         """杂项任务当常驻，日常任务照旧按间隔绕道打断。"""
@@ -639,7 +649,8 @@ class EngineRouter:
 
         if self._detouring:
             if state in _DAILY_STATES:
-                intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
+                intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
+                             planet=self._planet, relic=self._relic)
                 if self._daily.finished:
                     self._end_detour()
                     self._misc.resume()
@@ -774,3 +785,10 @@ class EngineRouter:
             return
         if not self._detouring_now:
             self._team.notify_result(intent, outcome)
+
+
+def _any_common(common) -> bool:
+    """「通用」一节里有没有哪一样开着。整节可缺（老配置），缺了就是都不做。"""
+    if common is None:
+        return False
+    return bool(common.planet_mine_sweep or common.relic_hunt_sweep)

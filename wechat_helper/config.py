@@ -129,6 +129,20 @@ class MineSettings:
 
 
 @dataclass(frozen=True)
+class CommonSettings:
+    """「通用」一节：每天做一次就够的那几样（使用者 2026-10-05）。
+
+    **整节可缺 = 都不做**，与「竞技场与挂机奖励」同一条——这一节是后加的，设成必填
+    会让升级前写好的用户设置直接起不来。
+    """
+
+    #: 星球矿场：扫到「剩余次数」为 0（绝不花钻石买次数）。
+    planet_mine_sweep: bool = False
+    #: 遗迹夺宝：每天扫一次（按钮变成「挑战」就说明扫过了）。
+    relic_hunt_sweep: bool = False
+
+
+@dataclass(frozen=True)
 class ClaimSettings:
     """顺手领的那两样：竞技场的竞技币、首页黄金猪的挂机奖励。
 
@@ -161,6 +175,8 @@ class DailyTaskSettings:
     mine: MineSettings
     #: 竞技币与挂机奖励。**可整节缺**（= 两样都不领），见 `ClaimSettings`。
     claims: ClaimSettings = ClaimSettings()
+    #: 每天做一次就够的那几样（星球矿场扫荡、遗迹夺宝扫荡）。**可整节缺**。
+    common: CommonSettings = CommonSettings()
     #: 启动后**先把日常任务做一遍**，再去打副本。
     #:
     #: 不加这一项时，绕道要等「距上次检查够久」或「打够几局」，而两个计时器都从
@@ -832,6 +848,28 @@ def _parse_claims(value: object) -> "ClaimSettings":
     )
 
 
+_COMMON_SECTION = "日常任务 → 通用"
+_COMMON_KEYS = ("星球矿场扫荡", "遗迹夺宝扫荡")
+
+
+def _parse_common(value: object) -> "CommonSettings":
+    """「通用」。**整节可缺 = 都不做**；写了就得写全（与别处同一条）。"""
+    if value is None:
+        return CommonSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_COMMON_SECTION}」必须是对象")
+    for name in _COMMON_KEYS:
+        if name not in value:
+            raise ConfigError(f"用户设置的「{_COMMON_SECTION}」缺少「{name}」")
+        if not isinstance(value[name], bool):
+            raise ConfigError(
+                f"用户设置的「{_COMMON_SECTION} → {name}」必须是 true 或 false"
+            )
+    return CommonSettings(
+        planet_mine_sweep=value["星球矿场扫荡"], relic_hunt_sweep=value["遗迹夺宝扫荡"]
+    )
+
+
 def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
     """解析并校验「日常任务」。报错一律用文件里那个中文名。"""
     if not isinstance(value, dict):
@@ -905,6 +943,7 @@ def _parse_daily_tasks(value: object) -> "DailyTaskSettings":
         enabled=value["启用"],
         startup_first=startup_first,
         claims=_parse_claims(value.get("竞技场与挂机奖励")),
+        common=_parse_common(value.get("通用")),
         mine=MineSettings(
             auto_mine=mine["自动采矿"],
             check_interval_minutes=interval,

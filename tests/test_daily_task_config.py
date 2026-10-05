@@ -116,6 +116,40 @@ class 好友喂养Tests(unittest.TestCase):
         self.assertIn("好友喂养", str(caught.exception))
 
 
+class 通用设置Tests(unittest.TestCase):
+    """「日常任务 → 通用」：每天做一次就够的那几样（使用者 2026-10-05）。
+    **整节可缺 = 都不做**；写了就得写全。"""
+
+    def test_整节可缺_等于都不做(self):
+        user = _valid_user_payload()
+        user["日常任务"].pop("通用", None)
+
+        common = _load_user(user).daily_tasks.common
+        self.assertEqual((False, False), (common.planet_mine_sweep, common.relic_hunt_sweep))
+
+    def test_写全了照写的来(self):
+        user = _valid_user_payload()
+        user["日常任务"]["通用"] = {"星球矿场扫荡": True, "遗迹夺宝扫荡": False}
+
+        common = _load_user(user).daily_tasks.common
+        self.assertEqual((True, False), (common.planet_mine_sweep, common.relic_hunt_sweep))
+
+    def test_写了就得写全(self):
+        user = _valid_user_payload()
+        user["日常任务"]["通用"] = {"星球矿场扫荡": True}
+
+        with self.assertRaises(ConfigError) as caught:
+            _load_user(user)
+        self.assertIn("遗迹夺宝扫荡", str(caught.exception))
+
+    def test_写错类型当场报错(self):
+        user = _valid_user_payload()
+        user["日常任务"]["通用"] = {"星球矿场扫荡": "开", "遗迹夺宝扫荡": False}
+
+        with self.assertRaises(ConfigError):
+            _load_user(user)
+
+
 class MineSettingsValidationTests(unittest.TestCase):
     """写错了要当场报错，且报错用文件里那个中文名。"""
 

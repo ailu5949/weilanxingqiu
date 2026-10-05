@@ -1,0 +1,85 @@
+# -*- coding: utf-8 -*-
+"""配置界面「通用」页（用户设置「日常任务 → 通用」一节）。"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests._live_config import live_user_payload
+
+try:  # pragma: no cover
+    from PySide6.QtWidgets import QApplication
+except ImportError:  # pragma: no cover
+    QApplication = None
+
+
+def _文档(节=None):
+    from wechat_helper.config_io import load_document
+
+    payload = live_user_payload()
+    payload.setdefault("日常任务", {}).pop("通用", None)
+    if 节 is not None:
+        payload["日常任务"]["通用"] = 节
+    path = Path(tempfile.mkdtemp()) / "用户设置.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return load_document(path)
+
+
+@unittest.skipIf(QApplication is None, "没装 PySide6")
+class 通用页Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _页(self, 节=None):
+        from wechat_helper.ui.page_common import CommonPage
+
+        self.doc = _文档(节)
+        页 = CommonPage(self.doc)
+        self.addCleanup(页.deleteLater)
+        return 页
+
+    def test_没有这一节时显示默认值_且不往配置里写(self):
+        页 = self._页()
+        self.assertEqual((False, False), 页.values())
+        self.assertNotIn("通用", self.doc.data.get("日常任务", {}))
+
+    def test_读出配置里的值(self):
+        节 = {"星球矿场扫荡": True, "遗迹夺宝扫荡": False}
+        self.assertEqual((True, False), self._页(节).values())
+
+    def test_拨一项就把整节写全_并算未保存(self):
+        页 = self._页()
+        收到 = []
+        页.changed.connect(lambda: 收到.append(1))
+        页.set_planet_mine(True)
+
+        self.assertEqual(
+            {"星球矿场扫荡": True, "遗迹夺宝扫荡": False},
+            self.doc.data["日常任务"]["通用"],
+        )
+        self.assertEqual(1, len(收到))
+
+    def test_两项都写得回去(self):
+        页 = self._页()
+        页.set_relic_hunt(True)
+        self.assertTrue(self.doc.data["日常任务"]["通用"]["遗迹夺宝扫荡"])
+
+    def test_改完能用真解析器存下去(self):
+        from wechat_helper.config_io import save_document
+
+        页 = self._页()
+        页.set_planet_mine(True)
+        save_document(self.doc)
+
+    def test_导航里通用排在日常任务后面(self):
+        from wechat_helper.ui import main_window
+
+        键 = [k for k, _ in main_window._NAV_ITEMS]
+        self.assertEqual(键.index("daily") + 1, 键.index("common"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -120,6 +120,14 @@ def describe_mine_task(mine: dict) -> str:
     return "开：" + "，".join(parts) + feed
 
 
+def describe_common(common: dict) -> str:
+    """`--check` 里那句「通用」说明。**都关着也要说出来**，与别处同一条。"""
+    on = [名 for 名 in ("星球矿场扫荡", "遗迹夺宝扫荡") if common.get(名)]
+    if not on:
+        return "两样都不做"
+    return "、".join(on) + "（每天一次，做过当天不再做）"
+
+
 def describe_claims(claims: dict) -> str:
     """`--check` 里那句「竞技币／挂机奖励」说明。
 
@@ -458,6 +466,13 @@ def preflight_check() -> dict:
         "每天兑换个数": _mine.daily_buy_quantity,
         "钻石保留下限": _mine.gem_floor,
         "好友喂养": _mine.feed_friends,
+    }
+    # 「通用」那几样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
+    # 「配了但关着」在报告里必须长得一样。
+    _common = config.daily_tasks.common
+    report["通用"] = {
+        "星球矿场扫荡": _common.planet_mine_sweep,
+        "遗迹夺宝扫荡": _common.relic_hunt_sweep,
     }
     # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
     # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。
@@ -988,6 +1003,8 @@ def main(argv: list[str] | None = None) -> int:
             f"{describe_claims(report['竞技场与挂机奖励'])}"
             "　← 上一次领的时刻只记在内存里，重启会多领一次（最多白点两下）"
         )
+        # 「通用」那几样跟着同一趟走，排在矿鼠之家后面。
+        print(f"日常任务·通用：{describe_common(report['通用'])}")
     for role, missing in report["难度层缺字模"].items():
         if missing:
             print(

@@ -82,11 +82,14 @@ class 竞技场页Tests(unittest.TestCase):
         页.set_enabled(True)
         save_document(self.doc)
 
-    def test_导航里竞技场排在日常任务后面(self):
+    def test_导航里竞技场排在日常任务那一组后面(self):
+        """日常任务 → 通用 → 竞技场：前两个是同一趟绕道的两部分（「通用」那几样
+        跟着日常任务走、配置也住在它那一节里），竞技场是另一条流水线。"""
         from wechat_helper.ui import main_window
 
         键 = [k for k, _ in main_window._NAV_ITEMS]
-        self.assertEqual(键.index("daily") + 1, 键.index("arena"))
+        self.assertLess(键.index("daily"), 键.index("arena"))
+        self.assertLess(键.index("common"), 键.index("arena"))
 
 
 if __name__ == "__main__":

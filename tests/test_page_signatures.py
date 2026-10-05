@@ -65,6 +65,14 @@ _EXPECTED_STATE_FILES = (
     ("FRIEND_LIST", "好友喂养/好友列表2_喂过一个之后.png"),
     ("FRIEND_MINE", "好友喂养/好友矿场2_喂养上限横幅.png"),
     ("FRIEND_CARROT_EMPTY", "好友喂养/友情萝卜用光.png"),
+    # 玩法大厅两条支线（2026-10-05）。星球矿场那两张与遗迹夺宝「已扫荡」**都没参与取材**
+    # （前两张还是另一个窗口尺寸 520x963，地图也滚动过），算留出验证。
+    ("PLAY_HALL", "玩法大厅/玩法大厅.png"),
+    ("PLANET_MINE", "玩法大厅/星球矿场_剩2次.png"),
+    ("PLANET_MINE_SWEEP_PROMPT", "玩法大厅/星球矿场_扫荡弹框.png"),
+    ("RELIC_HUNT", "玩法大厅/遗迹夺宝_已扫荡.png"),
+    ("RELIC_SWEEP_PROMPT", "玩法大厅/遗迹夺宝_扫荡确认框.png"),
+    ("RELIC_REWARD", "玩法大厅/遗迹夺宝_扫荡成功.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），
