@@ -90,6 +90,8 @@ _NAV_ITEMS = (
     # 与合作模式并列，不在它下面：日常任务不分角色、也不消耗挑战票，
     # 两者可以只开一个（只跑采矿是合理用法）。
     ("daily", "日常任务"),
+    # 竞技场对战：与日常任务一样是绕道流水线，放在它下面（使用者 2026-10-05）。
+    ("arena", "竞技场"),
     # 与日常任务并列：杂项任务不分角色，且它开着时合作模式整块不跑——
     # 放在合作模式下面会让人以为它是合作模式的一部分。
     ("misc", "杂项任务"),
@@ -470,6 +472,8 @@ class MainWindow(QMainWindow):
                 page = self._build_daily_page()
             elif key == "misc":
                 page = self._build_misc_page()
+            elif key == "arena":
+                page = self._build_arena_page()
             elif key == "log":
                 page = self._build_log_page()
             elif key == "diag":
@@ -616,6 +620,29 @@ class MainWindow(QMainWindow):
         self._misc_page = MiscPage(self._doc)
         self._misc_page.changed.connect(self._refresh_dirty)
         layout.addWidget(self._misc_page, stretch=1)
+        return page
+
+    def _build_arena_page(self) -> QWidget:
+        """竞技场页 = 顶部保存行 + `ArenaPage`。与杂项任务页同构。"""
+        from wechat_helper.ui.page_arena import ArenaPage
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_save_bar(secondary=True))
+        if self._doc is None:
+            hint = QLabel("用户设置读不出来，先修好配置再回来")
+            hint.setProperty("role", "error")
+            box = QVBoxLayout()
+            box.setContentsMargins(14, 14, 14, 14)
+            box.addWidget(hint)
+            box.addStretch(1)
+            layout.addLayout(box)
+            return page
+        self._arena_page = ArenaPage(self._doc)
+        self._arena_page.changed.connect(self._refresh_dirty)
+        layout.addWidget(self._arena_page, stretch=1)
         return page
 
     def nav_keys(self) -> list[str]:
@@ -1077,7 +1104,7 @@ class MainWindow(QMainWindow):
     def _reload_pages(self) -> None:
         # 漏掉一页的表现是：撤销修改之后 `doc.data` 已经回到旧值，而那一页的控件
         # 还显示着新值——界面与配置从此对不上，而且不会有任何提示。
-        for attr in ("_basic_page", "_coop_page", "_daily_page", "_misc_page"):
+        for attr in ("_basic_page", "_coop_page", "_daily_page", "_misc_page", "_arena_page"):
             page = getattr(self, attr, None)
             if page is not None:
                 page.reload_from_document()

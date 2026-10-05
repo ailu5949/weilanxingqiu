@@ -136,7 +136,12 @@ class 模式选择页面签名Tests(unittest.TestCase):
 
     def test_别的截图都不会被认成这两个框(self):
         """负例扫一遍全部已知截图——认错的后果是在别的页面上点「左侧那张卡」。"""
-        mode_shots = {(_SHOTS / _ARENA_SHOT).resolve(), (_SHOTS / _COOP_SHOT).resolve()}
+        mode_shots = {
+            (_SHOTS / _ARENA_SHOT).resolve(),
+            (_SHOTS / _COOP_SHOT).resolve(),
+            # 竞技场对战那批截图里的第一张（2026-10-05）——它就是竞技场的模式选择框。
+            (_SHOTS / "竞技场对战" / "竞技场入口（左侧）.png").resolve(),
+        }
         checked = 0
         for path in sorted(_SHOTS.rglob("*.png")):
             if path.resolve() in mode_shots:

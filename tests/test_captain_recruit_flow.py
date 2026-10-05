@@ -226,6 +226,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
         "wechat_helper.daily_workflow",
         "wechat_helper.invite_workflow",
         "wechat_helper.misc_workflow",
+        "wechat_helper.arena_workflow",
     )
 
     #: 坐标由意图自带、不查表的动作，不参与本条校验。
@@ -254,6 +255,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "替换按钮",  # 同上，`reforge.replace_point`
             "点英雄准备变身",  # 那一格的坐标由 `slot_point` 按格位现算，与合成拖动同源
             "变身术",  # 英雄详情页上的按钮，落点由 TransformButtonDetector 现场量
+            "竞技场胜利返回",  # 竞技场胜利页「返回」随上面内容多少上下挪，由 ArenaDetector 现找
         }
     )
 

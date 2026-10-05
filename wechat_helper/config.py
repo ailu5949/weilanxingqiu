@@ -35,6 +35,7 @@ from wechat_helper.policy.battle_policy import (
 )
 from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorities
 from wechat_helper.policy.transform_policy import MAX_TRANSFORMS_PER_BATTLE, TransformSettings
+from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.paths import runtime_root, writable_path
 from wechat_helper.vision import Region
 
@@ -521,6 +522,8 @@ class RuntimeConfig:
     transform: TransformSettings = TransformSettings()
     #: 画面规格：「小程序窗口」（默认）或「9:16应用窗口」（`frame_profile`）。
     frame_profile: str = "小程序窗口"
+    #: 竞技场对战（用户设置「竞技场」一节）。整节可缺 = 关。
+    arena: ArenaSettings = ArenaSettings()
     #: 日志要不要带明细（页面状态、动作意图、每一帧的合成决策）。
     #:
     #: **可缺省，默认关**：这一项是后加的，设成必填会让升级前写好的用户设置直接
@@ -1297,6 +1300,45 @@ def _parse_join_pace(coop: dict) -> "JoinPace":
     return JoinPace(attempts=attempts, rest_seconds=float(rest), click_speed=speed)
 
 
+_ARENA_SECTION = "竞技场"
+_ARENA_KEYS = ("启用", "检查间隔分钟", "快速战斗", "每天买票次数", "竞技扫荡")
+
+
+def _parse_arena(value: object) -> ArenaSettings:
+    """「竞技场」。**整节可缺 = 关**（加这一节之前的行为）。写了就得写全。
+
+    与日常任务并列的一条绕道流水线（使用者 2026-10-05），流程见
+    `docs/superpowers/specs/2026-10-05-竞技场-design.md`。「竞技扫荡」待实现，开了也不生效。
+    """
+    if value is None:
+        return ArenaSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_ARENA_SECTION}」必须是对象")
+    if set(value) != set(_ARENA_KEYS):
+        raise ConfigError(
+            f"用户设置的「{_ARENA_SECTION}」必须同时含"
+            + "、".join(f"「{k}」" for k in _ARENA_KEYS) + "五项"
+        )
+    for 键 in ("启用", "快速战斗", "竞技扫荡"):
+        if not isinstance(value[键], bool):
+            raise ConfigError(f"用户设置的「{_ARENA_SECTION} → {键}」必须是 true 或 false")
+
+    def _整数(键: str, 低: int, 高: int) -> int:
+        v = value[键]
+        if isinstance(v, bool) or not isinstance(v, int) or not 低 <= v <= 高:
+            raise ConfigError(f"用户设置的「{_ARENA_SECTION} → {键}」必须是 {低}~{高} 之间的整数")
+        return v
+
+    return ArenaSettings(
+        enabled=value["启用"],
+        interval_minutes=_整数("检查间隔分钟", 1, 1440),
+        quick_battle=value["快速战斗"],
+        # 游戏里买票框写着「今日剩余 (k/5)」，一天最多 5 次。
+        buy_tickets_per_day=_整数("每天买票次数", 0, 5),
+        sweep=value["竞技扫荡"],
+    )
+
+
 def _parse_frame_profile(value: object) -> str:
     """「画面规格」。**可缺省 = 小程序窗口**（加这一项之前的行为）。
 
@@ -1512,6 +1554,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "misc_tasks": misc_tasks,
         "transform": _parse_transform(data.get(_TRANSFORM_SECTION)),
         "frame_profile": _parse_frame_profile(data.get("画面规格")),
+        "arena": _parse_arena(data.get(_ARENA_SECTION)),
     }
 
 
@@ -1658,6 +1701,7 @@ def load_runtime_config(
         misc_tasks=user["misc_tasks"],
         transform=user["transform"],
         frame_profile=user["frame_profile"],
+        arena=user["arena"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,

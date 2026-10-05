@@ -230,6 +230,9 @@ class EngineRouter:
         ——整台引擎压根不启动，而日志上一切正常。这与「拿角色开关代替
         `合作模式 → 启用`」是同一类错误，那次的表现也一模一样。
         """
+        # 竞技场对战有自己的开关，**与日常任务总开关互不隶属**：只开它时这台引擎也得跑。
+        if getattr(self._daily, "arena_enabled", False):
+            return True
         if not self._settings.enabled:
             return False
         claims = getattr(self._settings, "claims", None)
@@ -347,6 +350,7 @@ class EngineRouter:
         reforge=None,
         hit_dialog=None,
         hero_detail=None,
+        arena=None,
     ) -> ActionIntent | None:
         # 英雄详情页的变身术按钮。**按帧记在这里、由 `_team_step` 取**，而不是再往
         # 三处调用上各加一个参数——`_team_step` 的注释说得清楚：每加一个就改三处，
@@ -377,7 +381,7 @@ class EngineRouter:
             # 杂项任务是**替换**常驻引擎，不是并列的第四条：合作模式整块跳过，
             # 三条进副本的路一条都不走。日常任务照旧按自己的间隔绕道打断。
             return self._step_misc(state, confidence, mine=mine, badge=badge, shop=shop,
-                                    reforge=reforge, hit_dialog=hit_dialog)
+                                    reforge=reforge, hit_dialog=hit_dialog, arena=arena)
 
         if not self._daily_enabled:
             # 日常任务没开时必须**完全等于**原来的合作模式引擎，不多做一件事。
@@ -389,13 +393,13 @@ class EngineRouter:
         self._sync_games()
 
         if self._daily_only:
-            return self._step_daily(state, confidence, mine=mine, badge=badge, shop=shop)
+            return self._step_daily(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
 
         if self._detouring:
             return self._step_detour(state, confidence, lobby, cards, battle, recruit,
                                      mine=mine, badge=badge, shop=shop,
                                      member_waiting=member_waiting, result=result,
-                                     invite_dialog=invite_dialog)
+                                     invite_dialog=invite_dialog, arena=arena)
 
         if state in DETOUR_SEAM_STATES and self._detour_due():
             if self._startup_round_pending:
@@ -600,11 +604,11 @@ class EngineRouter:
 
     def _step_detour(
         self, state, confidence, lobby, cards, battle, recruit, *, mine, badge,
-        shop=None, member_waiting=None, result=None, invite_dialog=None,
+        shop=None, member_waiting=None, result=None, invite_dialog=None, arena=None,
     ) -> ActionIntent | None:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
         if state in _DAILY_STATES:
-            intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
+            intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
             if self._daily.finished:
                 self._end_detour()
             return intent
@@ -617,14 +621,14 @@ class EngineRouter:
             invite_dialog,
         )
 
-    def _step_daily(self, state, confidence, *, mine, badge, shop=None) -> ActionIntent | None:
+    def _step_daily(self, state, confidence, *, mine, badge, shop=None, arena=None) -> ActionIntent | None:
         """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""
         if self._daily.finished and self._detour_due():
             self._reset_budget()
             self._daily.reset_round()
-        return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
+        return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
 
-    def _step_misc(self, state, confidence, *, mine, badge, shop, reforge, hit_dialog=None):
+    def _step_misc(self, state, confidence, *, mine, badge, shop, reforge, hit_dialog=None, arena=None):
         """杂项任务当常驻，日常任务照旧按间隔绕道打断。"""
         if not self._daily_enabled:
             return self._misc_step(state, confidence, reforge, hit_dialog)
@@ -632,7 +636,7 @@ class EngineRouter:
 
         if self._detouring:
             if state in _DAILY_STATES:
-                intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop)
+                intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena)
                 if self._daily.finished:
                     self._end_detour()
                     self._misc.resume()
@@ -668,6 +672,11 @@ class EngineRouter:
             # 判定的话刚开机反而一定不去看矿，非要先打满一个间隔——正好和使用者要的
             # 「先把日常做完再开始打」相反。
             return True
+        # 竞技场对战按它自己的间隔；日常任务总开关关着时只看它，免得白绕一趟什么都不做。
+        if getattr(self._daily, "battle_due", lambda: False)():
+            return True
+        if not self._settings.enabled:
+            return False
         return detour_due(
             elapsed_seconds=self._clock() - self._last_check_at,
             games_since=self._games_since_check,

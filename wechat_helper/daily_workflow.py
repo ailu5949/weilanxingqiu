@@ -39,6 +39,9 @@ import time
 from dataclasses import replace
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper import arena_workflow as _arena
+from wechat_helper.arena_detector import ArenaSnapshot
+from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.config import ClaimSettings
 from wechat_helper.policy.mine_policy import (
     MineAction,
@@ -251,6 +254,10 @@ DAILY_STATES = frozenset(
         # 与合作模式引擎在首页上做的事一样。
         "HOME",
         "IDLE_REWARD",
+        # 竞技场对战那一趟（`arena_workflow`）：领票面板、买票框、选对手、确认挑战、
+        # 快速战斗提示、战斗、结算。「请选择」技能卡不在这里——它是 `UPGRADE_SELECTION`，
+        # 绕道途中认不出的页面交回合作模式引擎，它照常按技能优先级选。
+        *_arena.ARENA_BATTLE_STATES,
     }
 )
 
@@ -271,6 +278,7 @@ ESCAPE_ACTIONS = {
     "MODE_SELECT_ARENA": ACTION_CLOSE_MODE_SELECT,
     "IDLE_REWARD": ACTION_CLOSE_IDLE_REWARD,
     "HOME": ACTION_NAV_TERRITORY,
+    **_arena.ESCAPE_ACTIONS,
 }
 
 
@@ -285,6 +293,8 @@ class DailyTaskEngine:
         min_confidence: float = 0.88,
         compass_progress=None,
         clock=time.monotonic,
+        arena: ArenaSettings | None = None,
+        arena_purchases=None,
     ) -> None:
         self._controller = controller
         self._settings = settings
@@ -307,6 +317,13 @@ class DailyTaskEngine:
         #: （见 `notify_result`）：不解除就会出现「照买不误、就是不雇」，
         #: 钻石花了、矿鼠没雇上。
         self._no_compass = False
+        #: 竞技场对战（用户设置「竞技场」一节）。有自己的开关与检查间隔，与日常任务
+        #: 的总开关互不隶属——只开它也能跑。上一次打完的时刻同样只记在内存里。
+        self._arena_settings = arena or ArenaSettings()
+        self._battle_last_at: float | None = None
+        self._arena_flow = _arena.ArenaBattleFlow(
+            settings=self._arena_settings, purchases=arena_purchases or _NoCounter()
+        )
         self._state = ""
         self._state_version = 0
         self.reset_round()
@@ -332,13 +349,18 @@ class DailyTaskEngine:
         self._shop_visited = False
         self._shop_actions = 0
         #: 这一轮还要不要去矿区。`自动采矿` 关着就是不去，与另外两样互不隶属。
-        self._mine_pending = self._settings.mine.auto_mine
+        #: **日常任务总开关关着时一样都不做**——只开竞技场时这台引擎也会跑。
+        daily_on = bool(self._settings.enabled)
+        self._mine_pending = daily_on and self._settings.mine.auto_mine
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
         claims = self._claims
-        self._arena_pending = claims.arena_coin and self._claim_due(self._arena_last_at)
-        self._idle_pending = claims.idle_reward and self._claim_due(self._idle_last_at)
+        self._arena_pending = daily_on and claims.arena_coin and self._claim_due(self._arena_last_at)
+        self._idle_pending = daily_on and claims.idle_reward and self._claim_due(self._idle_last_at)
+        #: 这一轮要不要打竞技场（同样在开轮这一刻定死）。
+        self._battle_pending = self.battle_due()
+        self._arena_flow.start_round()
         self._arena_collected = False
         self._arena_actions = 0
         self._idle_claimed = False
@@ -347,6 +369,28 @@ class DailyTaskEngine:
         #: 三条支线共用同一个页面状态，而**点空白处的落点各不相同**：底下压着的
         #: 页面不一样，同一个坐标在别的页面上可能正好压着一颗按钮。
         self._reward_origin = ""
+
+    def battle_due(self) -> bool:
+        """竞技场对战到点没有：开着、且离上一轮打完够久（没打过 = 该打）。"""
+        a = self._arena_settings
+        if not a.enabled:
+            return False
+        if self._battle_last_at is None:
+            return True
+        return self._clock() - self._battle_last_at >= a.interval_minutes * 60
+
+    @property
+    def arena_enabled(self) -> bool:
+        """竞技场对战开没开（router 据此决定这台引擎要不要跑）。"""
+        return bool(self._arena_settings.enabled)
+
+    @property
+    def battle_pending(self) -> bool:
+        return self._battle_pending
+
+    @property
+    def mine_pending(self) -> bool:
+        return self._mine_pending
 
     @property
     def _claims(self):
@@ -382,6 +426,7 @@ class DailyTaskEngine:
         mine: MineSnapshot | None = None,
         badge: MineBadge = MineBadge.NONE,
         shop: ShopSnapshot | None = None,
+        arena: ArenaSnapshot | None = None,
     ) -> ActionIntent | None:
         if state != self._state:
             self._state = state
@@ -396,7 +441,9 @@ class DailyTaskEngine:
         if state == "MAIN_CITY":
             return self._decide_main_city(state, confidence, badge)
         if state == "ARENA":
-            return self._decide_arena(state, confidence)
+            return self._decide_arena(state, confidence, arena)
+        if state in _arena.ARENA_BATTLE_STATES:
+            return self._decide_arena_battle_page(state, confidence, arena)
         if state == "MODE_SELECT_ARENA":
             return self._decide_arena_mode(state, confidence)
         if state == "MODE_SELECT_COOP":
@@ -414,6 +461,8 @@ class DailyTaskEngine:
             return self._decide_exchange_shop(state, confidence, shop)
         if state == "MINE_ITEM_PURCHASE":
             return self._decide_item_purchase(state, confidence, shop)
+        if state == "MINE_PURCHASE_REWARD" and self._reward_origin == "竞技场对战":
+            return self._arena_flow.step(state, confidence, arena, self._flow_intent)
         if state == "MINE_PURCHASE_REWARD":
             # 弹框自己写着「点击空白处关闭」。**不等它自己消失**：它停留约 2.5~3
             # 秒，与未知页面的宽限同一量级，靠运气躲超时的东西迟早会输。
@@ -448,9 +497,9 @@ class DailyTaskEngine:
             # 没这道闸就会当场再进去一轮，无限循环。
             return None
 
-        if self._arena_pending:
+        if self._arena_pending or self._battle_pending:
             intent = self._decide_arena_entry(state, confidence)
-            if intent is not None or self._arena_pending:
+            if intent is not None or self._arena_pending or self._battle_pending:
                 return intent
         if self._mine_pending:
             intent = self._decide_mine_entry(state, confidence, badge)
@@ -488,8 +537,11 @@ class DailyTaskEngine:
     def _give_up_arena(self) -> None:
         """这一轮不再碰竞技场。**时刻照记**——不记的话下一轮立刻重来一遍，
         而失败的原因（坐标点不中）下一轮同样存在，等于每轮都白烧一份预算。"""
-        self._arena_pending = False
-        self._arena_last_at = self._clock()
+        if self._arena_pending:
+            self._arena_pending = False
+            self._arena_last_at = self._clock()
+        if self._battle_pending:
+            self._finish_battle()
 
     def _give_up_idle(self) -> None:
         self._idle_pending = False
@@ -503,27 +555,61 @@ class DailyTaskEngine:
         **不看 `_finished`**：领完点返回键可能退回这个框，那时整轮可能已经做完了
         ——照样得把它关掉，否则绕道已经交回去、合作模式引擎却站在一个框上。
         """
-        if self._arena_pending and self._arena_actions < MAX_ARENA_ACTIONS:
+        if (self._arena_pending or self._battle_pending) and self._arena_actions < MAX_ARENA_ACTIONS:
             return self._make_intent(ACTION_PICK_ARENA_MODE, state, confidence)
         return self._make_intent(ACTION_CLOSE_MODE_SELECT, state, confidence)
 
-    def _decide_arena(self, state: str, confidence: float) -> ActionIntent | None:
+    def _decide_arena(
+        self, state: str, confidence: float, arena: ArenaSnapshot | None = None
+    ) -> ActionIntent | None:
         """竞技场页：领一下就走。
 
         **点过之后不回头看画面。** 这一小时还没攒出币时点下去什么都不会发生，
         而画面上那个数字每分钟都在变——拿它当「领没领过」的判据只会来回点。
         与「雇完就走、不回头看按钮」同一条。
         """
+        if self._arena_pending and not self._arena_collected:
+            if self._arena_actions < MAX_ARENA_ACTIONS:
+                return self._make_intent(ACTION_CLAIM_ARENA_COIN, state, confidence)
+            logger.warning("竞技场：领竞技币点击次数到上限，不再领")
+            self._arena_collected = True
+        if self._battle_pending:
+            # 竞技币领完（或这一轮不领）再打。对战那几下有自己的账，不吃上面那份预算。
+            intent = self._arena_flow.step(state, confidence, arena, self._flow_intent)
+            if not self._arena_flow.finished:
+                return intent
+            self._finish_battle()
         if not self._arena_pending:
-            # 这一轮不领（关着，或间隔没到），却站在这一页上——多半是人手动点进
-            # 来的，或者刚领完还没走。**不能顺手点一下**：那一下是有后果的动作，
-            # 而这一轮的判定早就定死了。
-            return self._leave(state, confidence, "这一轮不领竞技币")
-        if self._arena_actions >= MAX_ARENA_ACTIONS:
-            return self._leave(state, confidence, "竞技场点击次数到上限")
-        if not self._arena_collected:
-            return self._make_intent(ACTION_CLAIM_ARENA_COIN, state, confidence)
-        return self._leave(state, confidence, "竞技币已领，离开竞技场")
+            # 这一轮不领也不打（关着，或间隔没到），却站在这一页上——多半是人手动点
+            # 进来的，或者刚打完。**不能顺手点一下**：那一下是有后果的动作。
+            return self._leave(state, confidence, "这一轮不领竞技币、也不打竞技场")
+        return self._leave(state, confidence, "竞技场这一趟做完了，离开竞技场")
+
+    def _decide_arena_battle_page(
+        self, state: str, confidence: float, arena: ArenaSnapshot | None
+    ) -> ActionIntent | None:
+        """竞技场对战那几页。这一轮在打就交给对战流程；不在打（人手动点进来的、或这一轮
+        已经打完）就按退法退出来。战斗与结算页一律交给流程——中途走人白输一局。"""
+        if self._battle_pending or state in ("ARENA_BATTLE", "ARENA_VICTORY", "ARENA_DEFEAT_SPLASH", "ARENA_DEFEAT"):
+            return self._arena_flow.step(state, confidence, arena, self._flow_intent)
+        action = _arena.ESCAPE_ACTIONS.get(state)
+        return None if action is None else self._make_intent(action, state, confidence)
+
+    def _flow_intent(self, action: str, state: str, confidence: float, point=None) -> ActionIntent:
+        if point is None:
+            return self._make_intent(action, state, confidence)
+        return ActionIntent(
+            action=action, kind=ActionKind.CLICK_AT, state=state,
+            state_version=self._state_version, confidence=confidence, point=point,
+        )
+
+    def _finish_battle(self) -> None:
+        self._battle_pending = False
+        self._battle_last_at = self._clock()
+        logger.info(
+            "竞技场这一轮打完了（%s 局），下一次要等 %s 分钟后",
+            self._arena_flow.battles, self._arena_settings.interval_minutes,
+        )
 
     # ------------------------------------------------------------ 挂机奖励
 
@@ -791,6 +877,22 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action in _ARENA_FLOW_ACTIONS or intent.state in _arena.ARENA_BATTLE_STATES or (
+            intent.state == "MINE_PURCHASE_REWARD" and self._reward_origin == "竞技场对战"
+        ):
+            # 竞技场对战那几下：交给对战流程记账，**不碰日常任务的任何预算与标记**——
+            # 选对手页那颗返回箭头与矿区那颗同名，按旧逻辑会把矿区那一趟记成做完。
+            if outcome in _PERMANENT_REJECTIONS:
+                logger.warning("竞技场动作「%s」没有登记坐标，这一轮不打了", intent.action)
+                self._arena_flow.finished = True
+                return
+            self._arena_flow.notify(intent, outcome)
+            if outcome in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+                if intent.action in (*_arena.ACTION_CLAIM_TICKET, _arena.ACTION_BUY_CONFIRM):
+                    self._reward_origin = "竞技场对战"
+                elif intent.action == _arena.ACTION_REWARD_BLANK:
+                    self._reward_origin = ""
+            return
         if outcome in _PERMANENT_REJECTIONS:
             logger.warning(
                 "动作「%s」没有登记坐标，这一下永远发不出去——计进预算，"
@@ -846,7 +948,7 @@ class DailyTaskEngine:
         绕道结束得越早，回去打副本就越早。而「一帧」在这里不是小事——那一帧要
         等页面认成 MAIN_CITY，万一返回箭头落到了别的页面，就要多绕一圈自愈。
         """
-        if not (self._arena_pending or self._mine_pending or self._idle_pending):
+        if not (self._arena_pending or self._battle_pending or self._mine_pending or self._idle_pending):
             self._finished = True
 
     def _settle_arena(self, intent: ActionIntent) -> None:
@@ -912,3 +1014,24 @@ class DailyTaskEngine:
             self._idle_actions += 1
         else:
             self._actions_taken += 1
+
+
+class _NoCounter:
+    """没接买票计数时的占位：一张都没买过，记了也不落盘。"""
+
+    completed = 0
+
+    def record_completed(self) -> None:
+        self.completed += 1
+
+
+#: 竞技场对战流程产生的动作（按动作名转交）。返回箭头不在里面——它按**页面**转交。
+_ARENA_FLOW_ACTIONS = frozenset({
+    _arena.ACTION_OPEN_TICKETS, *_arena.ACTION_CLAIM_TICKET, _arena.ACTION_BUY_TICKET,
+    _arena.ACTION_CLOSE_TICKETS, _arena.ACTION_BUY_CONFIRM, _arena.ACTION_BUY_CANCEL,
+    _arena.ACTION_REWARD_BLANK, _arena.ACTION_START_MATCH, _arena.ACTION_REFRESH,
+    *_arena.ACTION_QUICK, *_arena.ACTION_OPPONENT.values(), _arena.ACTION_QUICK_CONFIRM,
+    _arena.ACTION_CONFIRM_FIGHT, _arena.ACTION_CONFIRM_CANCEL, _arena.ACTION_SUMMON,
+    _arena.ACTION_UPGRADE, _arena.ACTION_VICTORY_RETURN, _arena.ACTION_VICTORY_RETURN_FALLBACK,
+    _arena.ACTION_DEFEAT_BLANK,
+})

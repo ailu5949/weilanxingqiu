@@ -329,6 +329,24 @@ def frame_profile_lines(profile: str, *, shell, game_size) -> list[str]:
     return lines
 
 
+def describe_arena(a, *, missing_digits) -> list[str]:
+    """`--check` 里竞技场那几行。缺战力字模的数字要点名：含它们的战力读不出，按「比我高」
+    处理（多换一批、不去打），平时看不出来——与缺卡片模板的技能同一类静默失效。"""
+    if not a.enabled:
+        return ["竞技场：不打"]
+    lines = [
+        f"竞技场：每 {a.interval_minutes} 分钟去一次，有票就打、打完就回"
+        f"｜快速战斗：{'开' if a.quick_battle else '关'}"
+        f"｜每天钻石买票：{a.buy_tickets_per_day} 次"
+    ]
+    if missing_digits:
+        lines.append(
+            f"  ⚠ 战力数字缺字模：{'、'.join(missing_digits)}——含这些数字的战力读不出，"
+            "按「比我高」处理（多换一批）。补一张含这些数字的「确认挑战」截图即可"
+        )
+    return lines
+
+
 def describe_transform(t) -> str:
     """`--check` 里变身术那一行（用户设置「变身术」，账号能力）。"""
     if not t.active:
@@ -384,6 +402,14 @@ def preflight_check() -> dict:
     report["merge_rules"] = config.merge_rules
     report["transform"] = config.transform
     report["frame_profile"] = config.frame_profile
+    report["arena"] = config.arena
+    try:
+        from wechat_helper.arena_detector import ArenaDetector
+
+        report["arena_missing_digits"] = ArenaDetector.build().missing_power_digits()
+    except Exception as exc:  # noqa: BLE001 - 素材有问题要报出来，不让整份检查崩
+        report["arena_missing_digits"] = ()
+        report["arena_error"] = str(exc)
     # 队长这一轮用哪几种方式招人。**键恒存在**（没配也在），理由与「难度层缺
     # 字模」同：只在有内容时才建键的话，「这一项没问题」与「这一项根本没查」
     # 在报告里长得一样。
@@ -1097,6 +1123,10 @@ def main(argv: list[str] | None = None) -> int:
             "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条"
         )
     print(describe_transform(report["transform"]))
+    for line in describe_arena(report["arena"], missing_digits=report.get("arena_missing_digits", ())):
+        print(line)
+    if report.get("arena_error"):
+        print(f"  ⚠ 竞技场识别素材有问题：{report['arena_error']}")
     print(
         f"画面规格：{report['frame_profile']}"
         "　← 在带工具栏的 9:16 应用里玩选「9:16应用窗口」（基本页可改）"

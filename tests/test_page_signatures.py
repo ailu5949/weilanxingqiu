@@ -50,6 +50,16 @@ _EXPECTED_STATE_FILES = (
     ("SINGLE_CARD_POPUP", "孙悟空/ScreenShot_2026-09-09_142946_782.png"),
     # 点了棋盘上的英雄弹出的详情面板（变身术）。见 `test_transform`。
     ("HERO_DETAIL", "三个新英雄/变身术_点了三星死亡骑士.png"),
+    # 竞技场对战（2026-10-05）。用的都是**没参与取材**的那一张，能留出就留出。
+    ("ARENA_TICKET_PANEL", "竞技场对战/门票全部领取完毕界面.png"),
+    ("ARENA_BUY_PROMPT", "竞技场对战/点击购买第二次60钻门票.png"),
+    ("ARENA_QUICK_PROMPT", "竞技场对战/点击蓝色的【快速战斗】图标说明我战力远高于对手，弹出快速战斗提示.png"),
+    ("ARENA_PICK_OPPONENT", "竞技场对战/匹配不满意，点击右下角换一批3次后画面.png"),
+    ("ARENA_CONFIRM", "竞技场对战/对手战力比自己高.png"),
+    ("ARENA_BATTLE", "竞技场对战/战斗画面5.png"),
+    ("ARENA_VICTORY", "竞技场对战/战斗胜利画面3.png"),
+    ("ARENA_DEFEAT_SPLASH", "竞技场对战/战斗失败页面.png"),
+    ("ARENA_DEFEAT", "竞技场对战/战斗失败页面3.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），

@@ -53,6 +53,7 @@ from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
 from wechat_helper.invite_dialog_detector import InviteDialogDetector
 from wechat_helper.reforge_detector import detect_hit_dialog
+from wechat_helper.arena_workflow import ARENA_BATTLE_STATES
 from wechat_helper.result_detector import ResultDetector
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
@@ -257,6 +258,14 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
                 limit=config.daily_tasks.mine.daily_buy_quantity,
                 label="每日罗盘",
             ),
+            # 竞技场对战：自己的开关、间隔，与当日钻石买票次数（跨天清零、跨重启记着——
+            # 花的是钻石，与罗盘那份同一个理由）。
+            arena=config.arena,
+            arena_purchases=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日竞技券.json"),
+                limit=config.arena.buy_tickets_per_day,
+                label="每日竞技券",
+            ),
         ),
         settings=config.daily_tasks,
         # **是「合作模式 → 启用」这一层，不是两个角色开关。** 拿角色开关代替它
@@ -341,6 +350,7 @@ class AutomationRunner:
         ticket_detector=None,
         reforge_detector=None,
         transform_detector=None,
+        arena_detector=None,
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
@@ -468,6 +478,8 @@ class AutomationRunner:
         #: 直接构造 runner 的测试大多与杂项任务无关。**只能在洗炼页调用**：
         #: 这是纯颜色判据，非洗炼页会给出确信的错答（见该模块 docstring）。
         self._reforge_detector = reforge_detector
+        #: 竞技场对战那几页上的读数（`arena_detector.ArenaDetector`）。缺省为 None。
+        self._arena_detector = arena_detector
         #: 英雄详情页上的「变身术」按钮。没接就不给引擎传 `hero_detail`。
         self._transform_detector = transform_detector
         #: 最近一帧逐格识别的结果（`_find_merge_pair` 那一步），给变身术挑格子用。
@@ -569,6 +581,8 @@ class AutomationRunner:
         )
         from wechat_helper.reforge_detector import ReforgeDetector
         from wechat_helper.transform_detector import TransformButtonDetector
+        from wechat_helper.arena_detector import ArenaDetector
+        from wechat_helper import arena_workflow as _arena
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -669,6 +683,28 @@ class AutomationRunner:
             ACTION_OPEN_REFORGE_TAB,
             ACTION_CANCEL_HIT,
             ACTION_CONFIRM_HIT,
+            # 竞技场对战。全是固定坐标，只有胜利页「返回」由视觉层现找（CLICK_AT），
+            # 找不到时点「…登记位置」那一个。「投降」与买票框里的「本次登录不再提醒」
+            # **刻意不在任何地方登记**，物理上点不到。选对手页的返回箭头就是
+            # `ACTION_BACK_ARROW`，上面已经登记过。
+            _arena.ACTION_OPEN_TICKETS,
+            *_arena.ACTION_CLAIM_TICKET,
+            _arena.ACTION_BUY_TICKET,
+            _arena.ACTION_CLOSE_TICKETS,
+            _arena.ACTION_BUY_CONFIRM,
+            _arena.ACTION_BUY_CANCEL,
+            _arena.ACTION_REWARD_BLANK,
+            _arena.ACTION_START_MATCH,
+            _arena.ACTION_REFRESH,
+            *_arena.ACTION_QUICK,
+            *_arena.ACTION_OPPONENT.values(),
+            _arena.ACTION_QUICK_CONFIRM,
+            _arena.ACTION_CONFIRM_FIGHT,
+            _arena.ACTION_CONFIRM_CANCEL,
+            _arena.ACTION_SUMMON,
+            _arena.ACTION_UPGRADE,
+            _arena.ACTION_VICTORY_RETURN_FALLBACK,
+            _arena.ACTION_DEFEAT_BLANK,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -768,6 +804,7 @@ class AutomationRunner:
             # 不是由「装没装」决定。
             reforge_detector=ReforgeDetector(),
             transform_detector=TransformButtonDetector.build(),
+            arena_detector=ArenaDetector.build(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
@@ -1105,6 +1142,13 @@ class AutomationRunner:
             )
             logger.debug("英雄详情页：%s", hero_detail)
 
+        # 竞技场对战那几页的读数。**只在那几页上算**——全是颜色／位置判据，换一页就会
+        # 给出确信的错答；坐标字段按名字统一换算回实际客户区（`_scale_points`）。
+        arena = None
+        if self._arena_detector is not None and state in ARENA_BATTLE_STATES:
+            arena = self._scale_points(self._arena_detector.detect(frame, state))
+            logger.debug("竞技场读数：%s", arena)
+
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
@@ -1115,6 +1159,7 @@ class AutomationRunner:
             **self._daily_kwargs(mine, badge, shop),
             **self._misc_kwargs(reforge, hit_dialog),
             **({"hero_detail": hero_detail} if self._transform_detector is not None else {}),
+            **({"arena": arena} if self._arena_detector is not None else {}),
         )
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
