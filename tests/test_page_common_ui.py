@@ -43,12 +43,13 @@ class 通用页Tests(unittest.TestCase):
 
     def test_没有这一节时显示默认值_且不往配置里写(self):
         页 = self._页()
-        self.assertEqual((False, False), 页.values())
+        self.assertEqual((False,) * 4, 页.values())
         self.assertNotIn("通用", self.doc.data.get("日常任务", {}))
 
     def test_读出配置里的值(self):
-        节 = {"星球矿场扫荡": True, "遗迹夺宝扫荡": False}
-        self.assertEqual((True, False), self._页(节).values())
+        节 = {"星球矿场扫荡": True, "遗迹夺宝扫荡": False,
+              "自动强化一次": False, "自动洗炼一次": True}
+        self.assertEqual((True, False, False, True), self._页(节).values())
 
     def test_拨一项就把整节写全_并算未保存(self):
         页 = self._页()
@@ -57,15 +58,22 @@ class 通用页Tests(unittest.TestCase):
         页.set_planet_mine(True)
 
         self.assertEqual(
-            {"星球矿场扫荡": True, "遗迹夺宝扫荡": False},
+            {"星球矿场扫荡": True, "遗迹夺宝扫荡": False,
+             "自动强化一次": False, "自动洗炼一次": False},
             self.doc.data["日常任务"]["通用"],
         )
         self.assertEqual(1, len(收到))
 
-    def test_两项都写得回去(self):
+    def test_每一项都写得回去(self):
         页 = self._页()
         页.set_relic_hunt(True)
-        self.assertTrue(self.doc.data["日常任务"]["通用"]["遗迹夺宝扫荡"])
+        页.set_enhance_once(True)
+        页.set_reforge_once(True)
+        节 = self.doc.data["日常任务"]["通用"]
+        self.assertEqual(
+            (True, True, True),
+            (节["遗迹夺宝扫荡"], 节["自动强化一次"], 节["自动洗炼一次"]),
+        )
 
     def test_改完能用真解析器存下去(self):
         from wechat_helper.config_io import save_document

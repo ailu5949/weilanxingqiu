@@ -122,9 +122,12 @@ def describe_mine_task(mine: dict) -> str:
 
 def describe_common(common: dict) -> str:
     """`--check` 里那句「通用」说明。**都关着也要说出来**，与别处同一条。"""
-    on = [名 for 名 in ("星球矿场扫荡", "遗迹夺宝扫荡") if common.get(名)]
+    on = [
+        名 for 名 in ("星球矿场扫荡", "遗迹夺宝扫荡", "自动强化一次", "自动洗炼一次")
+        if common.get(名)
+    ]
     if not on:
-        return "两样都不做"
+        return "都不做"
     return "、".join(on) + "（每天一次，做过当天不再做）"
 
 
@@ -473,6 +476,8 @@ def preflight_check() -> dict:
     report["通用"] = {
         "星球矿场扫荡": _common.planet_mine_sweep,
         "遗迹夺宝扫荡": _common.relic_hunt_sweep,
+        "自动强化一次": _common.enhance_once,
+        "自动洗炼一次": _common.reforge_once,
     }
     # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
     # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。

@@ -17,7 +17,8 @@ from wechat_helper.ui.switch import Switch
 
 _SECTION = "日常任务"
 _COMMON = "通用"
-_DEFAULTS = {"星球矿场扫荡": False, "遗迹夺宝扫荡": False}
+_DEFAULTS = {"星球矿场扫荡": False, "遗迹夺宝扫荡": False,
+             "自动强化一次": False, "自动洗炼一次": False}
 
 _HINT = (
     "每天做一次就够的那几样。做过就当天不再做（跨天自动清零）；跟着日常任务那一趟走，"
@@ -65,6 +66,22 @@ class CommonPage(QWidget):
             "——**不会去真打一局**",
         )
 
+        self._enhance = Switch()
+        self._enhance.toggled.connect(lambda on: self._set("自动强化一次", on))
+        self._row(
+            grid, 2, "自动强化一次", self._enhance,
+            "首页 →「国王」→「强化」，点一次就走。**只为完成每日任务**"
+            "——不会一直强化到金币不够",
+        )
+
+        self._reforge = Switch()
+        self._reforge.toggled.connect(lambda on: self._set("自动洗炼一次", on))
+        self._row(
+            grid, 3, "自动洗炼一次", self._reforge,
+            "同上，切到「洗炼」页签点一次。**绝不会点「替换」**"
+            "——那会把装备上已有的特效不可逆地换掉",
+        )
+
         outer.addLayout(grid)
         outer.addStretch(1)
 
@@ -85,6 +102,8 @@ class CommonPage(QWidget):
         try:
             self._planet.setChecked(bool(v["星球矿场扫荡"]))
             self._relic.setChecked(bool(v["遗迹夺宝扫荡"]))
+            self._enhance.setChecked(bool(v["自动强化一次"]))
+            self._reforge.setChecked(bool(v["自动洗炼一次"]))
         finally:
             self._loading = False
 
@@ -97,15 +116,24 @@ class CommonPage(QWidget):
         common = self._doc.data.setdefault(_SECTION, {}).setdefault(_COMMON, {})
         common["星球矿场扫荡"] = self._planet.isChecked()
         common["遗迹夺宝扫荡"] = self._relic.isChecked()
+        common["自动强化一次"] = self._enhance.isChecked()
+        common["自动洗炼一次"] = self._reforge.isChecked()
         common[key] = value
         self.changed.emit()
 
     # 供测试
     def values(self) -> tuple:
-        return (self._planet.isChecked(), self._relic.isChecked())
+        return (self._planet.isChecked(), self._relic.isChecked(),
+                self._enhance.isChecked(), self._reforge.isChecked())
 
     def set_planet_mine(self, on: bool) -> None:
         self._planet.setChecked(on)
 
     def set_relic_hunt(self, on: bool) -> None:
         self._relic.setChecked(on)
+
+    def set_enhance_once(self, on: bool) -> None:
+        self._enhance.setChecked(on)
+
+    def set_reforge_once(self, on: bool) -> None:
+        self._reforge.setChecked(on)

@@ -72,18 +72,23 @@ class 每个签名页面都必须有主人Tests(unittest.TestCase):
             "要么接一台引擎，要么把签名删掉",
         )
 
-    def test_四个洗炼页面确实只有杂项任务认得(self):
-        """这不是多余的复述——它钉住的是「为什么运行时那条防线必须存在」。
+    def test_洗炼那四页现在归日常任务引擎管(self):
+        """**2026-10-05 翻转过一次，翻转的理由要留着。**
 
-        这四页有主人（结构那条过得去），但主人**是一台可以整个不跑的引擎**。
-        结构测试看不见这件事，只有运行时那条看得见。
+        图腾洗炼 2026-10-03 整块停用之后，这四页成了「有主人、而主人永远不跑」的
+        孤儿——落上去只能靠 router 那条运行时自愈走出来。自动强化／自动洗炼这条
+        支线（`gear_daily_workflow`）走的正是同样这几页，于是它们改由日常任务引擎
+        认领：**有人真的要用它们了，自愈就不该再是唯一出路**。
+
+        杂项引擎那份 `MISC_STATES` 一个字没动（代码与测试都留着），所以这四页现在
+        是两台引擎都认——而杂项那台永远不跑，实际干活的只有日常这台。
         """
         只有杂项 = MISC_STATES - TEAM_STATES - DAILY_STATES - INVITE_STATES
 
-        self.assertEqual(
-            {"KING_VIEW", "EQUIP_ENHANCE", "EQUIP_REFORGE", "REFORGE_HIT_DIALOG"},
-            只有杂项,
-        )
+        self.assertEqual(set(), 只有杂项, "停用的杂项任务不该再独占任何页面")
+        for 页 in ("KING_VIEW", "EQUIP_ENHANCE", "EQUIP_REFORGE", "REFORGE_HIT_DIALOG"):
+            with self.subTest(页=页):
+                self.assertIn(页, DAILY_STATES)
 
 
 class 队伍引擎那份名单不许手抄Tests(unittest.TestCase):
@@ -181,12 +186,40 @@ def _路由(*, misc_active=False, coop_enabled=True, daily_enabled=True, control
     return router, team, daily, misc, controller
 
 
-class 落到国王页要自己走出来Tests(unittest.TestCase):
-    """杂项任务没开时落到那四页——这正是实机卡死的那一小时。
+def _孤儿页(*, 有退路: bool) -> str:
+    """挑一个孤儿页面来验那条机制本身。**现算，不写死名字。**
 
-    **不暂停而是自愈**：杂项引擎本来就知道这四页各自怎么退（`leave()` 那条路），
-    走回领地页之后合作模式的循环自己就接上了。挂机的前提是人不在电脑前，能自己
-    走出来就别停。
+    页面归谁管会随功能搬家（国王页 2026-10-05 就从「只有杂项认得」变成了日常
+    引擎的领地），写死一个名字的话，这几条会在某次搬家之后**悄悄验不到东西**——
+    测试照样绿，而它要守的那条防线已经没人碰了。
+
+    孤儿要靠**配置**造出来：这几条都用 `misc_active=True`（杂项任务当常驻、
+    合作模式整块不跑），于是只有合作模式引擎认得的那些页当场变成孤儿——那正是
+    实机 2026-08-16 01:23:40 的场面（开着图腾洗炼、游戏停在招募频道）。
+    """
+    from wechat_helper.engine_router import _ESCAPE_ACTIONS
+
+    无主 = TEAM_STATES - MISC_STATES - DAILY_STATES - INVITE_STATES
+    有 = 无主 & set(_ESCAPE_ACTIONS)
+    没有 = 无主 - set(_ESCAPE_ACTIONS)
+    候选 = sorted(有 if 有退路 else 没有)
+    assert 候选, f"造不出{'有' if 有退路 else '没'}退路的孤儿了——这几条要换别的方式验"
+    return 候选[0]
+
+
+class 落到国王页要自己走出来Tests(unittest.TestCase):
+    """落到那四页——这正是实机卡死的那一小时（2026-08-12 21:07~22:35）。
+
+    **2026-10-05 换了接手的人，要求没变：有动作、不暂停。** 自动强化／自动洗炼
+    那条支线（`gear_daily_workflow`）走的正是这几页，于是它们从「只有杂项任务
+    认得的孤儿」变成了日常任务引擎的领地：不做那条支线时它对每一页产生的也是
+    「退出去」，与原先杂项引擎 `leave()` 那条路等效。
+
+    **换人之后差点又漏出同一个洞**：光把页面登记进 `DAILY_STATES`，它就不再算
+    孤儿了（结构上有主人），而日常引擎只在绕道途中才被调用——不绕道时这一帧交给
+    合作模式引擎，它不认得这些页、返回 None，于是又成了那个「认得出却没人管」的
+    黑洞。所以 router 另有一条：**不绕道时落在 `_DAILY_ONLY_STATES` 里的页面上，
+    照样交给日常引擎**。下面这几条钉的就是它。
     """
 
     def test_国王页会产生一个走出去的动作(self):
@@ -195,7 +228,6 @@ class 落到国王页要自己走出来Tests(unittest.TestCase):
         intent = router.step("KING_VIEW", 0.95)
 
         self.assertIsNotNone(intent, "没有动作 = 永久卡死，这正是实机那一小时")
-        self.assertTrue(misc.left, "要按 `leave()` 那条路退出去，不是另写一套点法")
 
     def test_洗炼页与出特效弹框同样走得出来(self):
         for state in ("EQUIP_ENHANCE", "EQUIP_REFORGE", "REFORGE_HIT_DIALOG"):
@@ -216,23 +248,28 @@ class 落到国王页要自己走出来Tests(unittest.TestCase):
         self.assertIsNotNone(router.step("KING_VIEW", 0.95))
 
     def test_自愈那一下要说清楚为什么(self):
-        """一声不响地自愈 = 下次还会进去，而人永远不知道发生过。"""
-        router, *_ = _路由(misc_active=False)
+        """一声不响地自愈 = 下次还会进去，而人永远不知道发生过。
+
+        **只对真正的孤儿要求这一句。** 国王页现在有正经主人了（日常引擎按
+        `ESCAPE_ACTIONS` 退出去），那是常规流程、不该每次都打警告——会把真正的
+        孤儿淹掉。所以这里改用一个仍然没有主人的页面。
+        """
+        router, *_ = _路由(misc_active=True)
+        页 = _孤儿页(有退路=True)
 
         with self.assertLogs("wechat_helper.engine_router", level="WARNING") as logs:
-            router.step("KING_VIEW", 0.95)
+            router.step(页, 0.95)
 
-        文本 = "\n".join(logs.output)
-        self.assertIn("KING_VIEW", 文本)
-        self.assertIn("杂项任务", 文本)
+        self.assertIn(页, "\n".join(logs.output))
 
     def test_同一段只说一次(self):
         """每帧刷一行的话，真正的线索会被冲掉——与截图失败那条闩同一个理由。"""
-        router, *_ = _路由(misc_active=False)
-        router.step("KING_VIEW", 0.95)
+        router, *_ = _路由(misc_active=True)
+        页 = _孤儿页(有退路=True)
+        router.step(页, 0.95)
 
         with self.assertNoLogs("wechat_helper.engine_router", level="WARNING"):
-            router.step("KING_VIEW", 0.95)
+            router.step(页, 0.95)
 
     def test_意图与本帧报的状态对得上(self):
         """换引擎交接那条老规矩：对不上就是 `rejected_stale_intent`，而且每帧
@@ -254,19 +291,19 @@ class 走不出去就暂停Tests(unittest.TestCase):
     """
 
     def test_点满预算就暂停(self):
-        router, _team, _daily, _misc, controller = _路由(misc_active=False)
+        router, _team, _daily, _misc, controller = _路由(misc_active=True)
 
         for _ in range(20):
-            router.step("KING_VIEW", 0.95)
+            router.step(_孤儿页(有退路=False), 0.95)
 
         self.assertIs(RuntimeState.PAUSED, controller.state)
         self.assertEqual("pause_orphan_state", controller.last_action)
 
     def test_回到认得的页面之后预算清零(self):
         """走出去过一次就不能再记着旧账，否则第二次落进去时预算已经是空的。"""
-        router, *_ = _路由(misc_active=False)
+        router, *_ = _路由(misc_active=True)
         for _ in range(3):
-            router.step("KING_VIEW", 0.95)
+            router.step(_孤儿页(有退路=False), 0.95)
 
         router.step("MAIN_CITY", 0.95)
 

@@ -112,6 +112,11 @@ MAX_ORPHAN_ESCAPES = 8
 #: 就是停在弹框上一动不动。名单只该有一处，而权威显然是「引擎认不认得」。
 _DAILY_STATES = DAILY_STATES
 
+#: **只有日常引擎认得的那些页**（合作模式引擎一个都不认）。不绕道时落在这里面
+#: 的页面上，照样要交给日常引擎——见下面那段注释。`MAIN_CITY`／`HOME` 这类两边
+#: 都认得的不在其中，它们交给谁都走得动。
+_DAILY_ONLY_STATES = frozenset(DAILY_STATES) - frozenset(TEAM_STATES)
+
 
 class EngineRouter:
     """在合作模式引擎与日常任务引擎之间分派。"""
@@ -428,6 +433,25 @@ class EngineRouter:
             self._detouring = True
             self._daily.reset_round()
             return self._back_arrow(state, confidence)
+
+        if state in _DAILY_ONLY_STATES:
+            # **不绕道时落在只有日常引擎认得的页面上，也要交给它。**
+            #
+            # 光把页面登记进 `DAILY_STATES` 是不够的：那样它**不再算孤儿**（结构上
+            # 有主人了），而主人这一帧根本不会被调用——自愈随之失效，人就永久卡死在
+            # 那一页上。实机 2026-10-05 当场复现：自动强化那条支线把 `KING_VIEW`
+            # 接进来之后，没绕道时站在国王页上一动不动，与 2026-08-12 那次一字不差。
+            #
+            # 交给它是安全的：这一轮不做那条支线时，它对每一页产生的都是「退出去」
+            # （各条支线的 `ESCAPE_ACTIONS` 就是它自己登记的那份）。
+            intent = self._step_daily(state, confidence, mine=mine, badge=badge, shop=shop,
+                                      arena=arena)
+            if intent is not None:
+                # **交接要记 `_handoff`**，否则 `current_state` 会落到合作模式引擎上
+                # ——它这一帧根本没看过这一页，意图与状态对不上、被判
+                # `rejected_stale_intent` 扔掉，而且每帧重来一次。
+                self._handoff = (intent.state, intent.state_version)
+            return intent
 
         return self._team_step(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
@@ -791,4 +815,9 @@ def _any_common(common) -> bool:
     """「通用」一节里有没有哪一样开着。整节可缺（老配置），缺了就是都不做。"""
     if common is None:
         return False
-    return bool(common.planet_mine_sweep or common.relic_hunt_sweep)
+    return bool(
+        common.planet_mine_sweep
+        or common.relic_hunt_sweep
+        or common.enhance_once
+        or common.reforge_once
+    )

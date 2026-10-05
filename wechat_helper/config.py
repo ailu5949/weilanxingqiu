@@ -140,6 +140,10 @@ class CommonSettings:
     planet_mine_sweep: bool = False
     #: 遗迹夺宝：每天扫一次（按钮变成「挑战」就说明扫过了）。
     relic_hunt_sweep: bool = False
+    #: 自动强化一次（**只为完成每日任务**，不是强化到金币不够）。
+    enhance_once: bool = False
+    #: 自动洗炼一次（同上）。
+    reforge_once: bool = False
 
 
 @dataclass(frozen=True)
@@ -849,7 +853,7 @@ def _parse_claims(value: object) -> "ClaimSettings":
 
 
 _COMMON_SECTION = "日常任务 → 通用"
-_COMMON_KEYS = ("星球矿场扫荡", "遗迹夺宝扫荡")
+_COMMON_KEYS = ("星球矿场扫荡", "遗迹夺宝扫荡", "自动强化一次", "自动洗炼一次")
 
 
 def _parse_common(value: object) -> "CommonSettings":
@@ -866,7 +870,10 @@ def _parse_common(value: object) -> "CommonSettings":
                 f"用户设置的「{_COMMON_SECTION} → {name}」必须是 true 或 false"
             )
     return CommonSettings(
-        planet_mine_sweep=value["星球矿场扫荡"], relic_hunt_sweep=value["遗迹夺宝扫荡"]
+        planet_mine_sweep=value["星球矿场扫荡"],
+        relic_hunt_sweep=value["遗迹夺宝扫荡"],
+        enhance_once=value["自动强化一次"],
+        reforge_once=value["自动洗炼一次"],
     )
 
 

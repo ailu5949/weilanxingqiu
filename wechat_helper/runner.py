@@ -285,6 +285,17 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
                 limit=1,
                 label="每日遗迹夺宝",
             ),
+            # 自动强化／自动洗炼各一次，同样按天记。
+            enhance_progress=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日自动强化.json"),
+                limit=1,
+                label="每日自动强化",
+            ),
+            reforge_progress=DailyProgress(
+                Path(config.daily_compass_file).with_name("每日自动洗炼.json"),
+                limit=1,
+                label="每日自动洗炼",
+            ),
         ),
         settings=config.daily_tasks,
         # **是「合作模式 → 启用」这一层，不是两个角色开关。** 拿角色开关代替它
@@ -609,6 +620,7 @@ class AutomationRunner:
         from wechat_helper import arena_workflow as _arena
         from wechat_helper import friend_feed_workflow as _feed
         from wechat_helper import play_hall_workflow as _hall
+        from wechat_helper import gear_daily_workflow as _gear
         from wechat_helper.member_detector import MemberWaitingDetector
         from wechat_helper.invite_detector import InviteDetector
         from wechat_helper.invite_layer_reader import InviteLayerReader
@@ -754,6 +766,11 @@ class AutomationRunner:
             _hall.ACTION_RELIC_CONFIRM,
             _hall.ACTION_RELIC_REWARD_BLANK,
             _hall.ACTION_RELIC_BACK,
+            # 自动强化／自动洗炼各一次。**「替换按钮」与「本次登录不再提醒」
+            # 刻意不在任何地方登记**，物理上点不到。其余几个（国王图标、
+            # 国王视图强化按钮、洗炼页签、出特效弹框确认/取消）上面已经登记过。
+            _gear.ACTION_ENHANCE,
+            _gear.ACTION_REFORGE,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 

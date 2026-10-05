@@ -229,6 +229,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
         "wechat_helper.arena_workflow",
         "wechat_helper.friend_feed_workflow",
         "wechat_helper.play_hall_workflow",
+        "wechat_helper.gear_daily_workflow",
     )
 
     #: 坐标由意图自带、不查表的动作，不参与本条校验。
@@ -374,6 +375,18 @@ class ActionStringCollisionTests(unittest.TestCase):
             # 在同一位置，`team_workflow` 直接 `from daily_workflow import
             # ACTION_CLOSE_MODE_SELECT` 复用，同一个对象、同一处坐标。
             "模式选择空白处",
+            # 自动强化／自动洗炼那条支线（`gear_daily_workflow`，2026-10-05）走的
+            # 就是图腾洗炼那几页，下面五个全是**同一颗物理按钮**：首页底栏第 3 格
+            # 「国王」、国王视图右侧那颗「强化」、强化页底部那个「洗炼」页签，以及
+            # 「出特效」闸门框上那一对确认／取消。
+            #
+            # 两边各写一份而不是 import 过去，是因为图腾洗炼 2026-10-03 整块停用了，
+            # **那个模块迟早要删**；到那天只要删掉它，这条支线一个字都不用动。
+            "国王图标",
+            "国王视图强化按钮",
+            "洗炼页签",
+            "出特效弹框确认",
+            "出特效弹框取消",
         }
     )
 

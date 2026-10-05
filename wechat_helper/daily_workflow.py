@@ -42,6 +42,7 @@ from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper import arena_workflow as _arena
 from wechat_helper import friend_feed_workflow as _feed
 from wechat_helper import play_hall_workflow as _hall
+from wechat_helper import gear_daily_workflow as _gear
 from wechat_helper.arena_detector import ArenaSnapshot
 from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.config import ClaimSettings
@@ -221,6 +222,9 @@ MISSING_BADGE_FRAMES = 3
 #: 主城上最多点几次「玩法大厅入口」就放弃这一轮。理由同 `MAX_ENTER_ATTEMPTS`。
 MAX_HALL_ENTRY_ATTEMPTS = 3
 
+#: 首页上最多点几次「国王图标」就放弃这一轮。
+MAX_GEAR_ENTRY_ATTEMPTS = 3
+
 #: 主城上最多点几次「矿鼠之家入口」就放弃这一轮。
 #:
 #: `MAX_MINE_ACTIONS` 只管矿区页里那几下，主城这一支此前**一个上限都没有**。
@@ -268,6 +272,12 @@ DAILY_STATES = frozenset(
         *_feed.FEED_STATES,
         # 玩法大厅那一趟（`play_hall_workflow`）：大厅弹窗、星球矿场、遗迹夺宝。
         *_hall.HALL_STATES,
+        # 自动强化／自动洗炼各一次（`gear_daily_workflow`）。**这三页原先归杂项任务
+        # （图腾洗炼）管，而那个功能 2026-10-03 整块停用了**——停用之后它们成了
+        # 「认得出却没人管」的孤儿，现在由这条支线接手。
+        *_gear.GEAR_STATES,
+        # 国王视图：进强化页的必经之路。同样是图腾洗炼停用后留下的孤儿。
+        "KING_VIEW",
     }
 )
 
@@ -291,6 +301,10 @@ ESCAPE_ACTIONS = {
     **_arena.ESCAPE_ACTIONS,
     **_feed.ESCAPE_ACTIONS,
     **_hall.ESCAPE_ACTIONS,
+    **_gear.ESCAPE_ACTIONS,
+    # 国王视图底部是导航栏，`左下返回箭头` 的坐标落在第 1 格「商城」上——
+    # 想退出去，结果走进商城。所以走底栏「领地」，一步回领地页。
+    "KING_VIEW": ACTION_NAV_TERRITORY,
 }
 
 
@@ -310,6 +324,8 @@ class DailyTaskEngine:
         feed_progress=None,
         planet_progress=None,
         relic_progress=None,
+        enhance_progress=None,
+        reforge_progress=None,
     ) -> None:
         self._controller = controller
         self._settings = settings
@@ -353,6 +369,13 @@ class DailyTaskEngine:
             planet_progress=planet_progress,
             relic_progress=relic_progress,
         )
+        #: 自动强化／自动洗炼各一次，同样各自每天一次（跨天清零）。
+        self._gear_flow = _gear.GearDailyFlow(
+            enhance=bool(_common and _common.enhance_once),
+            reforge=bool(_common and _common.reforge_once),
+            enhance_progress=enhance_progress,
+            reforge_progress=reforge_progress,
+        )
         self._state = ""
         self._state_version = 0
         self.reset_round()
@@ -388,6 +411,9 @@ class DailyTaskEngine:
         self._hall_flow.start_round()
         self._hall_pending = daily_on and self._hall_flow.pending
         self._hall_actions = 0
+        self._gear_flow.start_round()
+        self._gear_pending = daily_on and self._gear_flow.pending
+        self._gear_actions = 0
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
@@ -488,6 +514,8 @@ class DailyTaskEngine:
             return self._hall_flow.step(
                 state, confidence, self._make_intent, planet=planet, relic=relic
             )
+        if state in _gear.GEAR_STATES:
+            return self._gear_flow.step(state, confidence, self._make_intent)
         if state == "MODE_SELECT_ARENA":
             return self._decide_arena_mode(state, confidence)
         if state == "MODE_SELECT_COOP":
@@ -495,6 +523,13 @@ class DailyTaskEngine:
             return self._make_intent(ACTION_CLOSE_MODE_SELECT, state, confidence)
         if state == "HOME":
             return self._decide_home(state, confidence)
+        if state == "KING_VIEW":
+            # **国王视图归这条支线管**（图腾洗炼停用之后它本来就是个孤儿）。
+            # 不做强化洗炼时只有一件事：按底栏「领地」退回去——那一页左下角是
+            # 导航栏第 1 格「商城」，照返回箭头的坐标点下去会走进商城。
+            if self._gear_pending:
+                return self._make_intent(_gear.ACTION_OPEN_ENHANCE, state, confidence)
+            return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
         if state == "IDLE_REWARD":
             return self._decide_idle_reward(state, confidence)
         if state == "MINE_HIRE_DIALOG":
@@ -563,6 +598,10 @@ class DailyTaskEngine:
             intent = self._decide_idle_entry(state, confidence)
             if intent is not None or self._idle_pending:
                 return intent
+        if self._gear_pending:
+            # 强化洗炼在**首页**（领地页底栏第 4 格写着「返回」，点它去首页），
+            # 与挂机奖励同一条路，所以排在它后面、顺路。
+            return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
 
         self._finished = True
         return None
@@ -699,6 +738,17 @@ class DailyTaskEngine:
                 self._give_up_idle()
             else:
                 return self._make_intent(ACTION_ENTER_IDLE_REWARD, state, confidence)
+        if self._gear_pending:
+            # 强化洗炼也在首页进去（底栏第 3 格「国王」）。排在挂机奖励后面：
+            # 那一样点两下就完，而这一样要走到国王视图里面去。
+            if self._gear_actions >= MAX_GEAR_ENTRY_ATTEMPTS:
+                logger.warning(
+                    "国王图标点了 %s 次仍没进去，这一轮放弃强化洗炼", self._gear_actions
+                )
+                self._gear_pending = False
+                self._finish_if_nothing_left()
+            else:
+                return self._make_intent(_gear.ACTION_ENTER_KING, state, confidence)
         # 底栏第 4 格，这时它写着「领地」。
         return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
 
@@ -972,6 +1022,20 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action in _GEAR_ACTIONS or intent.state in _gear.GEAR_STATES or (
+            intent.action == _gear.ACTION_ENTER_KING
+        ):
+            if intent.action == _gear.ACTION_ENTER_KING and outcome in (
+                ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN
+            ):
+                self._gear_actions += 1
+                return
+            self._gear_flow.notify(intent, outcome)
+            if not self._gear_flow.pending:
+                self._gear_pending = False
+                if self._gear_flow.finished:
+                    self._finish_if_nothing_left()
+            return
         if intent.action in _HALL_ACTIONS or intent.state in _hall.HALL_STATES or (
             intent.state == "MINE_PURCHASE_REWARD" and self._reward_origin == "星球矿场"
         ):
@@ -1183,6 +1247,20 @@ _HALL_ACTIONS = frozenset(
         _hall.ACTION_RELIC_CONFIRM,
         _hall.ACTION_RELIC_REWARD_BLANK,
         _hall.ACTION_RELIC_BACK,
+    }
+)
+
+#: 强化洗炼那一趟的动作名。**「左下返回箭头」不在里面**——它在矿区、竞技场、
+#: 强化页上各有一颗，按动作名认会把矿区那一趟记成做完；那一下按页面归类
+#: （`intent.state in _gear.GEAR_STATES`）。
+_GEAR_ACTIONS = frozenset(
+    {
+        _gear.ACTION_OPEN_ENHANCE,
+        _gear.ACTION_ENHANCE,
+        _gear.ACTION_OPEN_REFORGE,
+        _gear.ACTION_REFORGE,
+        _gear.ACTION_CONFIRM_HIT,
+        _gear.ACTION_CANCEL_HIT,
     }
 )
 
