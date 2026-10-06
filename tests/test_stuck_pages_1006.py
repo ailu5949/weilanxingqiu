@@ -241,3 +241,94 @@ class 挂机奖励新版Tests(_认页):
             "MINE_PURCHASE_REWARD",
             self.认("挂机奖励/03点击领取弹出的领取成功提示，点击底部空白处关闭.png"),
         )
+
+
+class 队友已进来Tests(_认页):
+    """实机 2026-10-06 22:56（9:16 画面）：队友已经进来、页面停在「挑战」按钮前，程序一个
+    动作都没产生，17 秒后被人按了暂停。
+
+    `TEAM_READY` 三个锚点里的「方案图标」框的是**右下角那颗「方案」按钮**，而有的账号
+    （第 1 层版面）那里根本没有这颗按钮 → 0.092 → 整页 UNKNOWN。它当初是为了和队员等待页
+    区分开才加的，但真正管区分的是「请离」与「挑战」那两个。
+    """
+
+    _帧 = "合作补充/队友已进来_停在挑战按钮前_已归一化598x1116.png"
+
+    def test_没有方案按钮的版面也认得出(self):
+        self.assertEqual("TEAM_READY", self.认(self._帧))
+
+    def test_原先两张取材照样认得出(self):
+        self.assertEqual("TEAM_READY", self.认("Windows图5_匹配成功.png"))
+        self.assertEqual("TEAM_READY", self.认("匹配到队友.png"))
+
+    def test_方案图标不许再当锚点(self):
+        """账号不同、版面不同，右下角那颗按钮有没有都不一定。"""
+        名字 = [a.name for a in self.签名["TEAM_READY"].anchors]
+        self.assertNotIn("方案图标", 名字)
+        self.assertEqual({"请离按钮", "挑战按钮"}, {"请离按钮", "挑战按钮"} & set(名字))
+
+    def test_队员等待页仍然不会被认成它(self):
+        """队员页同样有「队长」牌子（0.948），所以区分仍靠「请离」与「挑战」按钮——
+        队员页那里是「退队」与「等待队长进入挑战」。点了挑战的位置只会点到别处。"""
+        for 名 in ("加入队伍后_合作券文字移到按钮下方", "加入队伍后_合作券文字移到按钮下方_留出"):
+            self.assertEqual("MEMBER_WAITING", self.认(f"组队当队员/{名}.png"), 名)
+
+    def test_空大厅仍然认成空大厅(self):
+        self.assertEqual("TEAM_LOBBY_EMPTY", self.认("Windows图3_组队大厅.png"))
+
+
+class 点开对手的落点Tests(_认页):
+    """实机 2026-10-06 23:15：换满 5 批之后按「中→左→右」点开看战力，程序点的是**卡片
+    上半部分的人物立绘**（y≈0.34／0.40），弹出的是对手的**详情卡**（有「放弃」「挑战他！」，
+    不显示战力对比），而不是使用者截图里那个能比战力的「确认挑战」页 → 认不出 → 暂停。
+    正确的落点是卡片**下面那颗两把剑的绿色按钮**（有快速战斗的卡上它是蓝色的）。
+
+    **登记的坐标是「按截图量」的，这类错误没有任何自动手段能发现**——点击照常 executed，
+    游戏那边打开了另一个页面。所以这里拿一张真实帧去验：落点中心的像素必须是那颗按钮的颜色。
+    """
+
+    _帧 = "竞技场对战/选择对手_换满5次变成放弃_9比16.png"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        import json
+
+        with open("config/regions.json", encoding="utf-8") as f:
+            cls.区域 = json.load(f)
+        cls.像素 = Image.open(f"用户游戏截图/{cls._帧}").convert("RGB").resize((598, 1116))
+
+    def _绿色重心偏差(self, 名: str) -> float:
+        """以落点中心为中心取一个比按钮略大的窗口，算窗口里绿色像素的重心与落点中心差几个像素。
+
+        **不看中心那一个像素**：按钮正中是一把白色的剑，不是绿底。按钮是个圆，绿色部分的
+        重心就是圆心；落点要是压在人物立绘上，窗口里几乎没有绿色，或者重心偏得很远。
+        """
+        import numpy as np
+
+        x, y, w, h = self.区域[名]
+        cx, cy = (x + w / 2) * 598, (y + h / 2) * 1116
+        x0, x1 = int(cx - 60), int(cx + 60)
+        y0, y1 = int(cy - 60), int(cy + 60)
+        a = np.asarray(self.像素).astype(int)[y0:y1, x0:x1]
+        r, g, b = a[..., 0], a[..., 1], a[..., 2]
+        绿 = (g > r + 25) & (g > b + 20) & (g > 170)
+        self.assertGreater(int(绿.sum()), 1500, f"{名} 附近几乎没有绿色——落点不在剑按钮上")
+        ys, xs = np.nonzero(绿)
+        return float(np.hypot(xs.mean() + x0 - cx, ys.mean() + y0 - cy))
+
+    def test_三个落点都压在绿色的剑按钮上(self):
+        for 名 in ("竞技场对手左", "竞技场对手中", "竞技场对手右"):
+            self.assertLess(self._绿色重心偏差(名), 8.0, 名)
+
+    def test_不再点卡片上半部分的立绘(self):
+        for 名 in ("竞技场对手左", "竞技场对手中", "竞技场对手右"):
+            self.assertGreater(self.区域[名][1], 0.65, 名)
+
+    def test_中间那张卡的按钮比两边高(self):
+        """中间的卡整体抬高了一截，三个落点不能共用一个 y。"""
+        self.assertLess(self.区域["竞技场对手中"][1], self.区域["竞技场对手左"][1])
+
+    def test_落点不会掉进9比16的白边(self):
+        for 名 in ("竞技场对手左", "竞技场对手中", "竞技场对手右"):
+            self.assertGreater(self.区域[名][1], 0.055, 名)
