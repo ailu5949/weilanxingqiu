@@ -171,6 +171,16 @@ ACTION_CLOSE_COOP_TICKET_REWARD = "合作券领取成功空白处"
 #: 点了红点还在、说明那一下没起作用，最多连点这么多次就不再点。**看见没有红点才清零**
 #: （正面证据），不拿「离开过这一页」当清零——页面来回切是常态，那样会把预算清成摆设。
 MAX_COOP_TICKET_CLICKS = 3
+
+#: 点了「挑战」之后页面还停在组队页超过这么多秒，就认为那一下没开成，放开「本局已点过
+#: 挑战」的标记再点一次。**使用者 2026-10-06 要的兜底**：队友在开打前退出、又换了人进来，
+#: 那个一次性标记一直挂着，程序从此一动不动（实机 23:22）。
+#:
+#: 取 10 秒：点下去到进战斗页通常 3~6 秒（含载入），页面仍是组队页 10 秒以上，战斗肯定
+#: 没开。**重复点的代价有上限**——真在载入时页面已经不是组队页，这条兜底碰不到。
+CHALLENGE_RETRY_SECONDS = 10.0
+#: 一支队伍里最多这么重试几次，之后不再点（点不动就是别的原因，别永远点下去）。
+MAX_CHALLENGE_RETRIES = 2
 #: 空组队大厅点击"邀请"卡片以打开邀请列表弹窗。
 ACTION_OPEN_INVITE_LIST = "组队邀请入口"
 #: 邀请列表弹窗中点击"发布招募"按钮。
@@ -615,6 +625,9 @@ class TeamSessionVariables:
     friends_invited: bool = False
     named_friend_invited: bool = False
     challenge_started: bool = False
+    #: 「挑战」点出去的时刻（`clock()`）与已经重试了几次，见 `CHALLENGE_RETRY_SECONDS`。
+    challenge_clicked_at: float | None = None
+    challenge_retries: int = 0
     double_reward_claimed: bool = False
     #: 彩虹层结算页的宝箱，左右两侧各自的幂等标记。等 `notify_result` 回填
     #: 执行成功才置位，门控拒绝时下一帧还能重试。**每局各只置位一次**——
@@ -673,6 +686,8 @@ class TeamSessionVariables:
         self.friends_invited = False
         self.named_friend_invited = False
         self.challenge_started = False
+        self.challenge_clicked_at = None
+        self.challenge_retries = 0
         self.double_reward_claimed = False
         self.chest_opened_left = False
         self.chest_opened_right = False
@@ -1019,6 +1034,15 @@ class TeamWorkflowEngine:
             if state == "FAILURE_RESULT":
                 # 在**进入**时打，因为失败页会停留好几帧，写在决策里会刷屏。
                 logger.info("战斗失败，点「返回」回大厅继续下一局（挑战票在开局时已扣）")
+            if state == "TEAM_LOBBY_EMPTY" and self.session.challenge_started:
+                # **兜底 A**：点过「挑战」之后页面又回到了空大厅，说明刚才那次没开成
+                # （队友在开打前退了）。不清的话「本局已点过挑战」那个一次性标记一直
+                # 挂着，新队友进来之后程序永远不再点（实机 2026-10-06 23:22）。
+                # **只清这一个标记**：已发布招募、已一键邀请仍按原来的「等不到人就
+                # 重来一轮」走。
+                logger.info("点过「挑战」之后回到了空大厅，上一次没开成，新队友进来后会再点")
+                self.session.challenge_started = False
+                self.session.challenge_clicked_at = None
             if state == "MEMBER_WAITING":
                 # 真的进队了 = 这一轮抢成了，「加入」的点击预算重新开始。
                 # **只认这一个信号**：招募频道 → UNKNOWN → 招募频道 是页面切换
@@ -1708,6 +1732,8 @@ class TeamWorkflowEngine:
             self.reset_session()
         elif intent.action == ACTION_START_BATTLE:
             self.session.challenge_started = True
+            # 重试的计时从**真正点出去**那一刻起算（门控拒绝的那一下不算）。
+            self.session.challenge_clicked_at = self._clock()
         elif intent.action == ACTION_CLAIM_DOUBLE_REWARD:
             self.session.double_reward_claimed = True
             # 领双倍额外再扣 20 点，同样当场记账——理由与开局那一笔一样：
@@ -1938,8 +1964,12 @@ class TeamWorkflowEngine:
     def _decide_team_ready(
         self, state: str, confidence: float, lobby: TeamLobbySnapshot | None
     ) -> ActionIntent | None:
-        """队友已加入的组队大厅：确认票券后点击"挑战"，一局只成功执行一次。"""
-        if self.session.challenge_started:
+        """队友已加入的组队大厅：确认票券后点击"挑战"，一局只成功执行一次。
+
+        「一次」有两道兜底，见 `CHALLENGE_RETRY_SECONDS`：回到空大厅就清标记（在 `step` 的状态
+        切换处），以及点了之后页面一直停在这里超时就放开重点（下面）。
+        """
+        if self.session.challenge_started and not self._challenge_retry_due():
             return None
 
         # 每日局数上限排在票券检查之前：打满了就该停手，**票还有也不打**。
@@ -1981,6 +2011,27 @@ class TeamWorkflowEngine:
         else:
             self._log_waiting_reason(lobby)
         return None
+
+    def _challenge_retry_due(self) -> bool:
+        """**兜底 B**：点了「挑战」之后页面一直停在组队页，超时就放开重点一次。
+
+        放开之后仍要走完下面的每日局数、票数、体力三道闸——重试不是绕过它们。
+        """
+        s = self.session
+        if s.challenge_clicked_at is None or s.challenge_retries >= MAX_CHALLENGE_RETRIES:
+            return False
+        waited = self._clock() - s.challenge_clicked_at
+        if waited < CHALLENGE_RETRY_SECONDS:
+            return False
+        s.challenge_retries += 1
+        s.challenge_started = False
+        s.challenge_clicked_at = None
+        logger.warning(
+            "点了「挑战」%.0f 秒后页面还停在组队页（队友多半在开打前退了又换了人），"
+            "再点一次（第 %s/%s 次）",
+            waited, s.challenge_retries, MAX_CHALLENGE_RETRIES,
+        )
+        return True
 
     def _reset_return_budget(self) -> None:
         self._return_attempts = 0
