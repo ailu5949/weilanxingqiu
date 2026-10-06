@@ -827,6 +827,9 @@ class BattleSnapshot:
     #: 该用变身术的那一格（`transform_policy.pick_transform_slot`）；不该变为 ``None``。
     #: 每局还剩几次由引擎记，这里只回答「按棋盘看该不该变、变哪一格」。
     transform_slot: int | None = None
+    #: 顶上那颗「准备完成」还在不在（跳关机制，游戏 2026-10 更新）。
+    #: 在的话这一帧**什么都先别干**，先把它点掉——使用者 2026-10-06 的要求。
+    ready_prompt: bool = False
 
     @property
     def merge_available(self) -> bool:

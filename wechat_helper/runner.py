@@ -396,6 +396,7 @@ class AutomationRunner:
         arena_detector=None,
         play_hall_detector=None,
         guild_detector=None,
+        battle_ready_detector=None,
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
@@ -530,6 +531,8 @@ class AutomationRunner:
         self._play_hall_detector = play_hall_detector
         #: 公会那几页的读数（`guild_detector.GuildDetector`）。同样**只在对应页上算**。
         self._guild_detector = guild_detector
+        #: 战斗页顶部那颗「准备完成」（`battle_ready_detector`）。只在战斗页上算。
+        self._battle_ready_detector = battle_ready_detector
         #: 英雄详情页上的「变身术」按钮。没接就不给引擎传 `hero_detail`。
         self._transform_detector = transform_detector
         #: 最近一帧逐格识别的结果（`_find_merge_pair` 那一步），给变身术挑格子用。
@@ -567,6 +570,7 @@ class AutomationRunner:
         from wechat_helper.workflow import WorkflowStateTracker
         from wechat_helper.actions import resolve_forbidden_actions
         from wechat_helper.team_workflow import (
+            ACTION_BATTLE_READY,
             ACTION_BULK_INVITE,
             ACTION_CLOSE_INVITE_DIALOG,
             # 队长的另外三种招募方式。**只有这三个是固定坐标**——「邀请指定
@@ -634,6 +638,7 @@ class AutomationRunner:
         from wechat_helper.arena_detector import ArenaDetector
         from wechat_helper.play_hall_detector import PlayHallDetector
         from wechat_helper.guild_detector import GuildDetector
+        from wechat_helper.battle_ready_detector import BattleReadyDetector
         from wechat_helper import arena_workflow as _arena
         from wechat_helper import friend_feed_workflow as _feed
         from wechat_helper import play_hall_workflow as _hall
@@ -803,6 +808,8 @@ class AutomationRunner:
             _guild.ACTION_BARGAIN,
             _guild.ACTION_BARGAIN_BACK,
             _guild.ACTION_REWARD_BLANK,
+            # 战斗页顶部那颗「准备完成」（跳关机制）。
+            ACTION_BATTLE_READY,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -905,6 +912,7 @@ class AutomationRunner:
             arena_detector=ArenaDetector.build(),
             play_hall_detector=PlayHallDetector(),
             guild_detector=GuildDetector(),
+            battle_ready_detector=BattleReadyDetector(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
@@ -1584,6 +1592,12 @@ class AutomationRunner:
             # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
             transform_slot=self._pick_transform_slot(),
+            # 顶上那颗「准备完成」（跳关机制）。**只在战斗页上算**——这个函数
+            # 本来就只在战斗页被调用。
+            ready_prompt=(
+                self._battle_ready_detector is not None
+                and self._battle_ready_detector.visible(frame)
+            ),
             **self._mount_fields(frame),
         )
 

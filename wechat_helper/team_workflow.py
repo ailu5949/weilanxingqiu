@@ -312,6 +312,8 @@ ACTION_SUMMON = "召唤按钮"
 #: 注意它只是**打开面板**，选哪张卡由 :meth:`TeamWorkflowEngine._decide_upgrade`
 #: 在下一个页面状态里决定。
 ACTION_OPEN_UPGRADE = "强化按钮"
+#: 战斗页顶部那颗「准备完成」（跳关机制，游戏 2026-10 更新）。
+ACTION_BATTLE_READY = "战斗准备完成"
 
 #: 合作模式待机页点击右侧聊天图标，打开聊天窗——**队员路线**的入口。
 #: 队长在同一页点的是「开始挑战」，两条路线从这里分岔。
@@ -2039,6 +2041,16 @@ class TeamWorkflowEngine:
         if battle is None:
             self._controller.pause("pause_battle_snapshot_missing")
             return None
+
+        if battle.ready_prompt:
+            # **准备阶段：先把「准备完成」点掉，再谈合成与技能**（使用者
+            # 2026-10-06）。和部分队友打时，选完技能会先进这一段，顶上一条倒计时
+            # 加一颗按钮，两边名字下面写着「准备中…」；点了（或倒计时走完）才开打。
+            #
+            # 排在**最前面**：这一段里合成、召唤、强化都还没开始计费，先把开打这件
+            # 事推进去，剩下的时间照常打。点过之后按钮就没了，识别自然不再产生这个
+            # 意图，所以不需要幂等标记——与「雇完就走、不回头看按钮」同一条。
+            return self._make_intent(ACTION_BATTLE_READY, state, confidence)
 
         # 场上英雄数一变，先前那些「白召唤」就不算数了：位置是真的。
         if battle.occupied_slots != self._last_occupied_slots:
