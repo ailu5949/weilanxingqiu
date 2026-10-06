@@ -30,7 +30,7 @@
 from __future__ import annotations
 
 #: 当前版本。改这里，别的地方都跟着走。
-__version__ = "2.6.1"
+__version__ = "2.6.2"
 
 #: 程序名。打包出来的 exe、界面标题、Windows 文件属性共用。
 APP_NAME = "蔚蓝助手"

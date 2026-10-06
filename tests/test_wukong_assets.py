@@ -244,7 +244,10 @@ class 英雄模板Tests(unittest.TestCase):
 
     def test_有一二三星没有四星(self) -> None:
         """4 星缺得明明白白——拿到含 4 星孙悟空的整帧时，这条会红。"""
-        星级 = sorted(t.star for t in self.detector._templates if t.hero == _英雄)
+        # **按 `mirrored` 过滤**：镜像补出来的不是取材。
+        星级 = sorted(
+            t.star for t in self.detector._templates if t.hero == _英雄 and not t.mirrored
+        )
         self.assertEqual([1, 2, 3], 星级)
 
     def test_每一格孙悟空都认得出(self) -> None:

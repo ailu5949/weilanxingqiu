@@ -132,7 +132,10 @@ class 英雄模板Tests(unittest.TestCase):
         cls.detector = HeroDetector.build()
 
     def test_模板放在皮肤子目录里也加载得到(self) -> None:
-        星级 = sorted(t.star for t in self.detector._templates if t.hero == "海王")
+        # **按 `mirrored` 过滤**：镜像补出来的不是取材。
+        星级 = sorted(
+            t.star for t in self.detector._templates if t.hero == "海王" and not t.mirrored
+        )
         self.assertEqual([1, 2, 3, 4], 星级)
 
     def test_留出格都认得出是海王(self) -> None:

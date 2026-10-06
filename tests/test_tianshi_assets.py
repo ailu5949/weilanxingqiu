@@ -269,7 +269,11 @@ class 英雄模板Tests(unittest.TestCase):
 
     def test_有一二三星没有四星(self) -> None:
         """4 星缺得明明白白——拿到含 4 星天使的整帧时，这条会红。"""
-        星级 = sorted(t.star for t in self.detector._templates if t.hero == "天使")
+        # **按 `mirrored` 过滤**：镜像补出来的不是取材，数进去会让这条断言失真
+        # （2026-10-06 加补缺机制时当场红过一次）。
+        星级 = sorted(
+            t.star for t in self.detector._templates if t.hero == "天使" and not t.mirrored
+        )
         self.assertEqual([1, 2, 3], 星级)
 
     def test_每一格天使都认得出(self) -> None:

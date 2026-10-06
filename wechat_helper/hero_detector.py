@@ -53,6 +53,19 @@ SEARCH_PADDING = 0.35
 #: 识别阈值：低于此分视为认不出，返回 ``None`` 而不是勉强给一个英雄。
 DEFAULT_MATCH_THRESHOLD = 0.45
 
+#: **个别英雄单独定门槛**：精灵图偏「泛」、在别人身上也拿得到分的，按两簇之间的
+#: 空隙单独抬高。与「只给会整体偏移的那一个锚点放宽搜索余量」是同一条——
+#: 全局抬门槛会误伤本来就低分的英雄（暴风实测只有 0.478~0.511）。
+#:
+#: 死亡骑士（2026-10-06）：它是深蓝低对比的铠甲，灰度上与别家的「两个白发蓝水晶」
+#: 很像。重新取材之后真格子上 **0.71~0.89**，而全部老截图上的假阳最高 **0.503**，
+#: 中间空着 0.2——取 0.60，两边各留约 0.1。
+#:
+#: **不要把它当成「这张模板不够好」的补丁**：上一版模板假阳确实低，可它在真的
+#: 2 星死亡骑士上只有 0.16~0.24（认不出自己人），使用者 2026-10-06 报的
+#: 「两个 2 星死亡骑士不合成」正是它。门槛按空隙取才是这件事的正解。
+HERO_MATCH_THRESHOLDS = {"死亡骑士": 0.60}
+
 #: 冠军必须比**别的英雄**里的最高分领先这么多，否则报「认不出」。
 #:
 #: **认错比认不出危险得多**，而这里一度是本仓库唯一没有这道闸的匹配器——星级
@@ -84,7 +97,45 @@ DEFAULT_MATCH_THRESHOLD = 0.45
 #: 判成「认不出」——正好把事情反过来。
 DEFAULT_MIN_MARGIN = 0.04
 
-_TEMPLATE_NAME = re.compile(r"^(?P<hero>.+)_(?P<star>[1-4])星_(?:朝左|朝右)\.png$")
+_TEMPLATE_NAME = re.compile(
+    r"^(?P<hero>.+)_(?P<star>[1-4])星_(?P<facing>朝左|朝右)\.png$"
+)
+
+
+#: 两个朝向的名字。棋盘上两侧的英雄面对面，所以**左侧棋盘朝右、右侧棋盘朝左**
+#: （`死亡骑士1星2星.png` 的左侧两格用现有的朝右模板认了出来，印证了这条）。
+_FACINGS = ("朝左", "朝右")
+
+
+def _mirror_missing_facings(
+    facings: dict[tuple[str, int, "Path"], set[str]],
+    loaded: dict[tuple[str, int, "Path", str], np.ndarray],
+) -> list["_Template"]:
+    """只有一个朝向的那几组，拿它水平镜像补上另一个朝向（使用者 2026-10-06 拍板）。
+
+    由来：死亡骑士只有 1 星有「朝左」，而右侧棋盘的英雄恰恰朝左——2 星在那一侧
+    **永远认不出来，也就永远不会被合成，而且不报错**。使用者报的是「两个 2 星
+    死亡骑士为什么不自动合成」。天使、剑仙同样各缺一个朝向。
+
+    **镜像是实测过才敢用的。** 一开始拿两张现成模板直接互比只有 0.17~0.36，看着
+    像不成立；**那个比法不公平**——两张模板各自独立裁，框和尺寸都不同。放回真实
+    画面里重测：干净帧左侧格8 裁的「2 星朝右」镜像之后比出问题那一帧右侧格9
+    （已知 2 星死亡骑士）得 **0.577**（门槛 0.45），不镜像只有 0.426，而同一帧
+    的反例（强袭）只有 0.213。
+
+    **只补缺口，不无脑翻倍。** 真有那个朝向的取材就用真的——镜像终究是凑的，
+    而模板翻倍会同时抬高误配概率；`英雄/` 里大多数英雄两个朝向本来就齐。
+    补出来的模板**与真取材混在同一个池子里竞争**（识别本来就是取该英雄全部模板
+    的最高分），所以真模板更像时自然胜出。
+    """
+    补: list[_Template] = []
+    for (hero, star, parent), 有 in facings.items():
+        缺 = [f for f in _FACINGS if f not in 有]
+        if len(缺) != 1:
+            continue
+        源 = loaded[(hero, star, parent, 有.copy().pop())]
+        补.append(_Template(hero=hero, star=star, image=cv2.flip(源, 1), mirrored=True))
+    return 补
 
 
 @dataclass(frozen=True)
@@ -103,6 +154,10 @@ class _Template:
     hero: str
     star: int
     image: np.ndarray
+    #: 这张是不是**镜像补出来的**（那个朝向没有真取材，见
+    #: `_mirror_missing_facings`）。只进元数据，不参与识别——但「素材里到底有
+    #: 哪几张」这类断言必须按它过滤，否则补出来的会被当成取材数进去。
+    mirrored: bool = False
 
 
 #: 普通天使与幻天使的名字。幻天使是**同星级的万能牌**（能和任意同星级英雄合成），
@@ -167,6 +222,10 @@ class HeroDetector:
         """
         root = Path(hero_root)
         templates: list[_Template] = []
+        #: (英雄, 星级, 目录) → 这一组实际有哪几个朝向；用来补缺口，见
+        #: `_mirror_missing_facings`。
+        facings: dict[tuple[str, int, Path], set[str]] = {}
+        loaded: dict[tuple[str, int, Path, str], np.ndarray] = {}
         for hero_dir in sorted(p for p in root.iterdir() if p.is_dir()):
             if hero_dir.name in _NON_HERO_DIRS:
                 continue
@@ -179,9 +238,14 @@ class HeroDetector:
                 gray = cv2.imdecode(
                     np.fromfile(str(path), np.uint8), cv2.IMREAD_GRAYSCALE
                 )
-                templates.append(
-                    _Template(hero=match.group("hero"), star=int(match.group("star")), image=gray)
+                hero, star = match.group("hero"), int(match.group("star"))
+                templates.append(_Template(hero=hero, star=star, image=gray))
+                # 同一个英雄同一星级、在同一个目录下（皮肤各占一层）有几个朝向
+                facings.setdefault((hero, star, path.parent), set()).add(
+                    match.group("facing")
                 )
+                loaded[(hero, star, path.parent, match.group("facing"))] = gray
+        templates.extend(_mirror_missing_facings(facings, loaded))
         return cls(templates=tuple(templates), **options)
 
     def identify(self, frame: Image.Image, slot: Region) -> HeroIdentity | None:
@@ -211,11 +275,37 @@ class HeroDetector:
     def _identify_gray(
         self, gray: np.ndarray, slot: Region, rgb: np.ndarray | None = None
     ) -> HeroIdentity | None:
+        """**先只用真取材判一轮，答不出来才带上镜像补的那些。**
+
+        镜像是用来补缺口的（见 `_mirror_missing_facings`），不该去挤真取材之间的
+        领先幅度。实测 2026-10-06：妲己那一格本来 0.529 稳稳第一，加进镜像之后
+        「剑仙(镜)」拿到 0.496，把领先量压到 0.033、低于 `DEFAULT_MIN_MARGIN`
+        （0.04），整格当场判成「认不出」——**一张为了补别人缺口而生成的模板，
+        把一个本来认得好好的格子弄坏了**。
+
+        分两轮之后：真取材判得出来的场合**与加镜像之前逐字相同**，而真取材里
+        压根没有那个朝向的场合（死亡骑士 2/3 星在右侧棋盘）才轮到镜像兜底。
+        """
+        if not any(t.mirrored for t in self._templates):
+            return self._match_against(gray, slot, self._templates, rgb)
+        真 = tuple(t for t in self._templates if not t.mirrored)
+        命中 = self._match_against(gray, slot, 真, rgb)
+        if 命中 is not None:
+            return 命中
+        return self._match_against(gray, slot, self._templates, rgb)
+
+    def _match_against(
+        self,
+        gray: np.ndarray,
+        slot: Region,
+        templates: tuple["_Template", ...],
+        rgb: np.ndarray | None = None,
+    ) -> HeroIdentity | None:
         window = self._search_window(gray, slot)
         best: HeroIdentity | None = None
         最高分: dict[str, float] = {}
         命中框: tuple[int, int, int, int] | None = None
-        for template in self._templates:
+        for template in templates:
             if (
                 template.image.shape[0] > window.shape[0]
                 or template.image.shape[1] > window.shape[1]
@@ -227,16 +317,34 @@ class HeroDetector:
             if best is None or score > best.score:
                 best = HeroIdentity(hero=template.hero, score=float(score))
                 命中框 = (位[0], 位[1], template.image.shape[1], template.image.shape[0])
-        if best is None or best.score < self._threshold:
+        if best is None or best.score < self._hero_threshold(best.hero):
             return None
         # 领先幅度：次高分只在**别的英雄**里取，见 `DEFAULT_MIN_MARGIN`。
-        次高 = max((v for h, v in 最高分.items() if h != best.hero), default=0.0)
+        #
+        # **连自己那条门槛都够不着的候选不参与**（`HERO_MATCH_THRESHOLDS`）：
+        # 它本来就不可能被选中，没有理由让它挡住别人。实测 2026-10-06：死亡骑士
+        # 单独定了 0.60 的门槛，而它在一个暴风格上拿到 0.464——暴风 0.489 本来
+        # 稳稳第一，领先量却被压到 0.025（门槛 0.04），那一格当场判成「认不出」。
+        # 「认不出」对程序等于这一格不存在，`hero_count` 少一个、合成也少一个候选；
+        # 而那条暴风测试的说明里早就写着这一带「换个动画帧就翻」。
+        次高 = max(
+            (
+                v
+                for h, v in 最高分.items()
+                if h != best.hero and v >= HERO_MATCH_THRESHOLDS.get(h, 0.0)
+            ),
+            default=0.0,
+        )
         if best.score - 次高 < self._min_margin:
             return None
         if best.hero == ANGEL and rgb is not None and 命中框 is not None:
             if self._looks_like_wildcard(rgb, slot, 命中框):
                 return HeroIdentity(hero=WILDCARD_ANGEL, score=best.score)
         return best
+
+    def _hero_threshold(self, hero: str) -> float:
+        """这个英雄要多少分才算认出来。见 `HERO_MATCH_THRESHOLDS`。"""
+        return max(self._threshold, HERO_MATCH_THRESHOLDS.get(hero, 0.0))
 
     def _looks_like_wildcard(
         self, rgb: np.ndarray, slot: Region, 命中框: tuple[int, int, int, int]
