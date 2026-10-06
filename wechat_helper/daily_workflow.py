@@ -237,7 +237,7 @@ MAX_GUILD_ENTRY_ATTEMPTS = 3
 #: **量过的**空白坐标点一下，多半能把弹框关掉自己走出来。
 #:
 #: **它不是「认不出也乱点」**，三条闸锁着：
-#: 1. 只在**绕道途中**、而且**知道自己在哪条支线**时才点（玩法大厅／工会）；
+#: 1. 只在**绕道途中**、而且**知道自己在哪条支线**时才点（好友喂养／玩法大厅／工会）；
 #: 2. 点的是那条支线自己登记过的空白处（已经按截图量过、避开所有按钮）；
 #: 3. 每一轮**只点 `MAX_UNKNOWN_BLANKS` 次**，点完还认不出就按原样交回去
 #:    ——该暂停还是暂停，人至少收得到提示。
@@ -458,6 +458,8 @@ class DailyTaskEngine:
         #: 连着几帧认不出页面了，以及这一轮用掉几次保底点击。见 `UNKNOWN_BLANK_FRAMES`。
         self._unknown_frames = 0
         self._unknown_blanks = 0
+        #: 上一个**认得出**的页面。保底落点按它选，见 `_branch_blank_point`。
+        self._last_known_state = ""
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
@@ -545,6 +547,9 @@ class DailyTaskEngine:
         if state not in DAILY_STATES:
             return self._unknown_fallback(state, confidence)
         self._unknown_frames = 0
+        # **「上一个认得出的页面」比「这一轮还要做哪几样」准**：一轮里三条支线可能
+        # 都排着队，而人只可能站在其中一条上。保底落点按它选，见 `_branch_blank_point`。
+        self._last_known_state = state
         if confidence < self._min_confidence:
             # **不暂停**，只是这一帧不动。矿区是可选日常，为它停掉整条挂机不划算。
             return None
@@ -613,7 +618,13 @@ class DailyTaskEngine:
             self._unknown_frames = 0
             return None
         空白 = self._branch_blank_point()
-        if 空白 is None or self._unknown_blanks >= MAX_UNKNOWN_BLANKS:
+        if 空白 is None:
+            return None
+        if self._unknown_blanks >= MAX_UNKNOWN_BLANKS:
+            # **保底点完了还认不出，就把这条支线放下。** 不放下的话，下一个认得出
+            # 的页面会把人再带回去接着做，而让它认不出的那个东西还在——这一轮就在
+            # 那儿反复试到暂停为止。放下之后那一页产生的是「退出去」。
+            self._give_up_branch()
             return None
         self._unknown_frames += 1
         if self._unknown_frames < UNKNOWN_BLANK_FRAMES:
@@ -631,13 +642,44 @@ class DailyTaskEngine:
     def _branch_blank_point(self) -> str | None:
         """这一帧归哪条支线——据此选一个**量过的**空白落点。
 
+        **先看上一个认得出的页面**：一轮里三条支线可能都排着队（`_*_pending` 同时
+        为真），而人只可能站在其中一条上。实机 2026-10-06 卡在好友的矿场上，而当时
+        这里只按 `_pending` 猜，好友喂养又根本不在名单里。
+
         只覆盖「有空白落点可用」的那几条；别的返回 None（照旧走未知页面宽限）。
         """
+        空白 = _BRANCH_BLANK_POINTS.get(self._last_known_state)
+        if 空白 is not None:
+            return 空白
+        if self._feed_pending and self._last_known_state == "MINE_HOME":
+            # 矿上的事做完了、正要点「好友」去喂，中间卡在一个认不出的页面上。
+            return _feed.ACTION_REWARD_BLANK
         if self._hall_pending:
             return _hall.ACTION_RELIC_REWARD_BLANK
         if self._guild_pending:
             return _guild.ACTION_REWARD_BLANK
         return None
+
+    def _give_up_branch(self) -> None:
+        """保底点击用完了：把人眼下所在的那条支线放下，让下一个认得出的页面带他出去。
+
+        **一律不记进当天**（三条 `give_up` 都是 `记当天=False`）：与「读不出就走人、
+        但不记进当天」一字不差——记了的话一次卡壳就把今天剩下的次数整个丢掉，
+        而下一轮重来一趟的代价只是白跑。
+        """
+        上一页 = self._last_known_state
+        理由 = f"认不出页面，保底点了 {MAX_UNKNOWN_BLANKS} 次还是认不出"
+        if 上一页 in _feed.FEED_STATES or (self._feed_pending and 上一页 == "MINE_HOME"):
+            self._feed_flow.give_up(理由)
+            self._feed_pending = self._feed_flow.pending
+            return
+        if 上一页 in _hall.HALL_STATES or self._hall_pending:
+            self._hall_flow.give_up(理由)
+            self._hall_pending = self._hall_flow.pending
+            return
+        if 上一页 in _guild.GUILD_STATES or self._guild_pending:
+            self._guild_flow.give_up(理由)
+            self._guild_pending = self._guild_flow.pending
 
     def _reward_close_action(self) -> str:
         if self._reward_origin == "星球矿场":
@@ -1329,6 +1371,15 @@ class _NoCounter:
     def record_completed(self) -> None:
         self.completed += 1
 
+
+#: 认不出页面时，各条支线各用哪一个**量过的**空白落点（见 `UNKNOWN_BLANK_FRAMES`）。
+#: 按**上一个认得出的页面**查表——那比「这一轮还要做哪几样」准，理由见
+#: `_branch_blank_point`。三个落点都是按截图挑的，各自避开了那条支线上所有的按钮。
+_BRANCH_BLANK_POINTS = {
+    **{s: _feed.ACTION_REWARD_BLANK for s in _feed.FEED_STATES},
+    **{s: _hall.ACTION_RELIC_REWARD_BLANK for s in _hall.HALL_STATES},
+    **{s: _guild.ACTION_REWARD_BLANK for s in _guild.GUILD_STATES},
+}
 
 #: 竞技场对战流程产生的动作（按动作名转交）。返回箭头不在里面——它按**页面**转交。
 #: 好友喂养那一趟的动作名。**「矿区好友按钮」也在里面**：它在自己的矿区上按下去

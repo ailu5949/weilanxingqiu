@@ -211,6 +211,19 @@ class GuildFlow:
             self._finish_bargain("这一帧读不出那颗按钮是哪张脸", 记当天=False)
         return 点(ACTION_BARGAIN_BACK)
 
+    def give_up(self, reason: str) -> None:
+        """外面决定这一轮不做了（眼下只有「认不出页面的保底点完了」这一处）。
+
+        **三样一起放下，而且都不记进当天**：记了的话一次卡壳就把今天的任务奖励、
+        捐献与砍价一起丢掉，而下一轮重来一趟的代价只是白跑。
+        """
+        if not self.pending:
+            return
+        logger.warning("工会任务这一轮放弃：%s", reason)
+        self._finish_tasks(reason, 记当天=False)
+        self._finish_donate(reason, 记当天=False)
+        self._finish_bargain(reason, 记当天=False)
+
     def _finish_tasks(self, reason: str, *, 记当天: bool = True) -> None:
         if not self._tasks_pending:
             return

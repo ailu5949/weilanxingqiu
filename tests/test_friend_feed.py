@@ -307,3 +307,148 @@ class 路由Tests(unittest.TestCase):
         )
 
         self.assertTrue(r._daily_enabled)
+
+
+class 喂完那颗按钮就没了Tests(unittest.TestCase):
+    """**实机 2026-10-06 15:49 卡死的那一帧**：喂完「牛牛牛牛」之后，底部那颗
+    「一键喂养」**整个消失**（底栏只剩 回家 / 好友 / 日志），而它当时是 FRIEND_MINE
+    四个锚点之一 → 0.247 → 整页认不出 → 宽限 → `pause_unknown_state`。
+
+    又一次「锚点框进了会变的内容」。换成井道横梁之后它同时还兼任**「没有东西盖住」
+    的见证**——与 `MINE_HOME` 那一条一模一样：模板匹配对亮度线性变化免疫，压暗骗
+    不过底栏那几个锚点，只有「被挡住」这件事骗得过它。少了这个见证，「恭喜获得」
+    （3 个锚点）会输给 FRIEND_MINE（4 个），弹框就再也关不掉了。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from PIL import Image
+
+        from wechat_helper.page_signatures import (
+            AnchorPageClassifier,
+            build_anchor_matcher,
+            load_page_signatures,
+        )
+
+        sig = load_page_signatures()
+        cls.分类 = AnchorPageClassifier(sig, build_anchor_matcher(sig))
+        cls.签名 = sig
+        cls.开图 = staticmethod(
+            lambda 名: Image.open(f"用户游戏截图/好友喂养/{名}").convert("RGB").resize((598, 1116))
+        )
+
+    def _认(self, 名: str) -> str:
+        return self.分类.classify(self.开图(名)).state
+
+    def test_喂完之后那一页照样认得出(self):
+        self.assertEqual("FRIEND_MINE", self._认("好友矿场3_喂完之后没有一键喂养.png"))
+
+    def test_喂之前那两页也还认得出(self):
+        self.assertEqual("FRIEND_MINE", self._认("好友矿场1.png"))
+        self.assertEqual("FRIEND_MINE", self._认("好友矿场2_喂养上限横幅.png"))
+
+    def test_锚点里不许再有一键喂养(self):
+        """它喂完就消失——**会变的内容一个都不能当锚点**。"""
+        名字 = [a.name for a in self.签名["FRIEND_MINE"].anchors]
+        self.assertNotIn("一键喂养按钮", 名字)
+
+    def test_两个弹框仍然盖得过好友矿场(self):
+        """见证锚点落在弹框盖住的位置，所以弹框一开 FRIEND_MINE 就不成立。"""
+        self.assertEqual("MINE_PURCHASE_REWARD", self._认("喂养成功_恭喜获得.png"))
+        self.assertEqual("FRIEND_CARROT_EMPTY", self._认("友情萝卜用光.png"))
+
+
+class 保底收手Tests(unittest.TestCase):
+    """使用者 2026-10-06：「喂养一定次数后或者查询多个好友后，要保底返回，
+    不能卡在那里。」"""
+
+    def setUp(self):
+        self.flow = ff.FriendFeedFlow(enabled=True, progress=_计数器())
+        self.flow.start_round()
+
+    def _点成(self, action: str, state: str = "FRIEND_MINE"):
+        self.flow.notify(_意图(action, state), ActionOutcome.EXECUTED)
+
+    def test_喂成几位之后就收工(self):
+        """**成功会把行号退回第 1 行**（喂过的人从列表里消失、列表往上挪），
+        所以成功这条路上原先一个上限都没有——只剩点击预算在偶然地兜着。"""
+        for _ in range(ff.MAX_FEED_PEOPLE):
+            self._点成(ff.ACTION_FEED_ROWS[0], "FRIEND_LIST")
+            self._点成(ff.ACTION_FEED_ALL)
+            self._点成(ff.ACTION_REWARD_BLANK)
+
+        self.assertEqual(ff.ACTION_GO_HOME, self.flow.step("FRIEND_MINE", 0.95, _意图).action)
+        self.assertFalse(self.flow.pending)
+
+    def test_人数上限要先于点击预算触发(self):
+        """**真正拦住它的那条闸，必须就是日志里说的那条。** 点击预算当初是按
+        「五个人各喂一次」算的，拿它去兜成功那条路，日志会说「多半是某个坐标点
+        不中」——一个与事实无关的解释，而排查全靠这句话。"""
+        self.assertGreater(ff.MAX_FEED_ACTIONS, ff.MAX_FEED_PEOPLE * 4)
+
+    def test_放弃之后站在好友页上照样退出去(self):
+        self.flow.give_up("试一下")
+
+        self.assertFalse(self.flow.pending)
+        self.assertEqual(ff.ACTION_GO_HOME, self.flow.step("FRIEND_MINE", 0.95, _意图).action)
+        self.assertEqual(ff.ACTION_LEAVE_LIST, self.flow.step("FRIEND_LIST", 0.95, _意图).action)
+
+    def test_放弃不记进当天(self):
+        """与「读不出就走人、但不记进当天」一字不差：记了的话一次卡壳就把今天
+        剩下的萝卜整个丢掉，而下一轮重来一趟的代价只是白跑。"""
+        计数 = _计数器()
+        流 = ff.FriendFeedFlow(enabled=True, progress=计数)
+        流.start_round()
+        流.give_up("试一下")
+
+        self.assertEqual(0, 计数.completed)
+
+
+class 认不出页面时走好友那条支线Tests(unittest.TestCase):
+    """实机那次卡在好友的矿场上，而 `_branch_blank_point` 当时只认得玩法大厅与工会。"""
+
+    def _引擎(self):
+        from wechat_helper.config import DailyTaskSettings, MineSettings
+        from wechat_helper.daily_workflow import DailyTaskEngine
+        from wechat_helper.runtime import RuntimeController
+
+        c = RuntimeController()
+        c.start()
+        return DailyTaskEngine(
+            controller=c,
+            settings=DailyTaskSettings(
+                enabled=True,
+                mine=MineSettings(
+                    auto_mine=True, check_interval_minutes=30, check_every_games=5,
+                    auto_buy_compass=False, daily_buy_quantity=0, gem_floor=500,
+                    feed_friends=True,
+                ),
+            ),
+        )
+
+    def test_上一个认得出的是好友页就用好友那个落点(self):
+        from wechat_helper.daily_workflow import UNKNOWN_BLANK_FRAMES
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        e = self._引擎()
+        e.step("FRIEND_MINE", 0.95)
+        for _ in range(UNKNOWN_BLANK_FRAMES - 1):
+            self.assertIsNone(e.step(UNKNOWN_STATE, 0.95))
+
+        self.assertEqual(ff.ACTION_REWARD_BLANK, e.step(UNKNOWN_STATE, 0.95).action)
+
+    def test_保底点完还认不出就放弃这条支线(self):
+        """**不是接着喂**：下一个认得出的页面要把人带出去，否则一旦真认不出，
+        这一轮会在那儿反复试到暂停为止。"""
+        from wechat_helper.daily_workflow import MAX_UNKNOWN_BLANKS, UNKNOWN_BLANK_FRAMES
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        e = self._引擎()
+        e.step("FRIEND_MINE", 0.95)
+        for _ in range(MAX_UNKNOWN_BLANKS):
+            for _ in range(UNKNOWN_BLANK_FRAMES):
+                e.step(UNKNOWN_STATE, 0.95)
+        for _ in range(UNKNOWN_BLANK_FRAMES):
+            e.step(UNKNOWN_STATE, 0.95)
+
+        self.assertEqual(ff.ACTION_GO_HOME, e.step("FRIEND_MINE", 0.95).action)

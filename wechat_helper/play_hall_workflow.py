@@ -188,6 +188,18 @@ class PlayHallFlow:
             self._finish_relic("这一帧读不出那颗按钮是哪张脸", 记当天=False)
         return 点(ACTION_RELIC_BACK)
 
+    def give_up(self, reason: str) -> None:
+        """外面决定这一轮不做了（眼下只有「认不出页面的保底点完了」这一处）。
+
+        **两条支线一起放下，而且都不记进当天**——与这个模块里「读不出就走人、
+        但不记进当天」一字不差：记了的话一次卡壳就把今天那几次扫荡整个丢掉。
+        """
+        if not self.pending:
+            return
+        logger.warning("玩法大厅这一轮放弃：%s", reason)
+        self._finish_planet(reason, 记当天=False)
+        self._finish_relic(reason, 记当天=False)
+
     def _finish_planet(self, reason: str, *, 记当天: bool) -> None:
         if not self._planet_pending:
             return

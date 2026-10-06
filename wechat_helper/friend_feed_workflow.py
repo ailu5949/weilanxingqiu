@@ -77,9 +77,21 @@ VISIBLE_ROWS = len(ACTION_FEED_ROWS)
 #: 其实是刚喂过的人的下家，会被跳过。
 FEED_WAIT_FRAMES = 3
 
-#: 这一趟最多点几下。按最坏情况给：5 个人各一次「喂矿鼠 + 一键喂养 + 回列表」
-#: 是 15 下，加上成功时多一下关「恭喜获得」，再留点余量。
-MAX_FEED_ACTIONS = 24
+#: 这一轮最多试几位好友（喂成了与喂满了都算一位）。
+#:
+#: **成功那条路原先一个上限都没有**：喂成了就把行号退回第 1 行（喂过的人从列表里
+#: 消失、整个列表往上挪），于是只要一直喂得成就一直喂下去，兜着它的只有
+#: `MAX_FEED_ACTIONS` ——而那个数当初是按「五个人各喂一次失败」算出来的，拿它去拦
+#: 成功那条路，日志会说「多半是某个坐标点不中」，一个与事实无关的解释。
+#: **真正拦住它的那条闸，必须就是日志里说的那条**（使用者 2026-10-06 要的「保底返回」）。
+MAX_FEED_PEOPLE = 8
+
+#: 这一趟最多点几下。按最坏情况给：`MAX_FEED_PEOPLE` 位各一次「喂矿鼠 + 一键喂养
+#: + 关恭喜获得 + 回列表」是 32 下，再留点余量。
+#:
+#: **它比人数上限宽是有意的**：这一条拦的是「点了没反应」（坐标点不中），人数那条
+#: 拦的是「一直喂得成」。两条闸的理由不同，所以哪条先响，日志就该说哪一句。
+MAX_FEED_ACTIONS = 40
 
 _PERMANENT_REJECTIONS = frozenset({ActionOutcome.REJECTED_UNREGISTERED_ACTION})
 _OK = (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN)
@@ -101,6 +113,7 @@ class FriendFeedFlow:
         self.finished = False
         self._row = 0
         self._actions = 0
+        self._people = 0
         self._clicked_feed = False
         self._wait = 0
         self._go_back = False
@@ -113,6 +126,8 @@ class FriendFeedFlow:
         self.finished = False
         self._row = 0
         self._actions = 0
+        #: 这一轮已经试过几位好友，见 `MAX_FEED_PEOPLE`。
+        self._people = 0
         #: 点过「一键喂养」没有（点过就开始数帧等「恭喜获得」）。
         self._clicked_feed = False
         self._wait = 0
@@ -182,9 +197,14 @@ class FriendFeedFlow:
         self._clicked_feed = False
         self._wait = 0
         self._row += 1
+        self._people += 1
         logger.info("第 %s 位好友今天已经被喂满了，换下一位", self._row)
         if self._row >= VISIBLE_ROWS:
             return self._finish("这一屏的好友都喂满了", 点(ACTION_GO_HOME))
+        if self._people >= MAX_FEED_PEOPLE:
+            return self._finish(
+                f"这一轮已经试过 {self._people} 位好友，先回去做别的", 点(ACTION_GO_HOME)
+            )
         self._go_back = True
         return 点(ACTION_OPEN_FRIEND_LIST)
 
@@ -192,6 +212,20 @@ class FriendFeedFlow:
         self._done = True
         logger.info("好友喂养这一趟做完了：%s", reason)
         return intent
+
+    def give_up(self, reason: str) -> None:
+        """外面决定这一轮不喂了（眼下只有「认不出页面的保底点完了」这一处）。
+
+        **不记进当天的计数器**，与「读不出就走人、但不记进当天」一字不差：记了的话
+        一次卡壳就把今天剩下的萝卜整个丢掉，而下一轮重来一趟的代价只是白跑一趟。
+
+        收工之后 `step` 在好友那几页上产生的是各自的退法，所以人会被带出去，
+        而不是接着喂——**「认得出却没人管」的那个黑洞正是这么形成的**。
+        """
+        if self._done:
+            return
+        self._done = True
+        logger.warning("好友喂养这一轮放弃：%s", reason)
 
     # ------------------------------------------------------------------ 回填
 
@@ -216,6 +250,15 @@ class FriendFeedFlow:
             self._wait = 0
             self._row = 0
             self._go_back = True
+            self._people += 1
+            if self._people >= MAX_FEED_PEOPLE:
+                # **成功这条路也要有上限**：喂成了就退回第 1 行，不然只要一直喂得成
+                # 就一直喂下去，而兜着它的那个点击预算说的是另一件事。
+                self._done = True
+                logger.info(
+                    "好友喂养这一趟做完了：这一轮已经喂了 %s 位好友，先回去做别的",
+                    self._people,
+                )
         elif action == ACTION_OPEN_FRIEND_LIST:
             self._go_back = False
         elif action == ACTION_GO_HOME:
