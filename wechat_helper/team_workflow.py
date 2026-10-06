@@ -162,6 +162,15 @@ ACTION_SELECT_COOP_TAB = "招募频道合作模式页签"
 #: 合作模式待机页点击"开始挑战"，对应 config/regions.json 中的
 #: "合作模式开始挑战" 区域。
 ACTION_START_CHALLENGE = "合作模式开始挑战"
+#: 合作待机页左上角那个「可领取」图标（有票可领时右上角挂一颗红点）。
+#: **使用者 2026-10-06 要的**：不管当队长还是队员，路过时顺手领掉。
+ACTION_CLAIM_COOP_TICKET = "合作券领取"
+#: 点完「可领取」直接弹「恭喜获得」（一张合作券），点空白处关闭。落点按截图挑的：
+#: 在中间那道阶梯上，既不压任何按钮，万一弹框已经自己消失了也落在空处。
+ACTION_CLOSE_COOP_TICKET_REWARD = "合作券领取成功空白处"
+#: 点了红点还在、说明那一下没起作用，最多连点这么多次就不再点。**看见没有红点才清零**
+#: （正面证据），不拿「离开过这一页」当清零——页面来回切是常态，那样会把预算清成摆设。
+MAX_COOP_TICKET_CLICKS = 3
 #: 空组队大厅点击"邀请"卡片以打开邀请列表弹窗。
 ACTION_OPEN_INVITE_LIST = "组队邀请入口"
 #: 邀请列表弹窗中点击"发布招募"按钮。
@@ -516,6 +525,8 @@ TEAM_STATES = (
             "MODE_SELECT_COOP",
             "MODE_SELECT_ARENA",
             "COOP_IDLE",
+            # 待机页点「可领取」之后弹的「恭喜获得」（顺手领合作券）。
+            "COOP_TICKET_REWARD",
             "TEAM_LOBBY_EMPTY",
             "TEAM_READY",
             # 队员路线：去招募频道抢队
@@ -555,6 +566,7 @@ ESCAPE_ACTIONS = {
     # 关掉它就回到领地页。竞技场那个版本登记在 `daily_workflow.ESCAPE_ACTIONS`。
     "MODE_SELECT_COOP": ACTION_CLOSE_MODE_SELECT,
     "COOP_IDLE": ACTION_BACK_ARROW,
+    "COOP_TICKET_REWARD": ACTION_CLOSE_COOP_TICKET_REWARD,
     "TEAM_LOBBY_EMPTY": ACTION_BACK_ARROW,
     # 聊天窗是浮层，左下那颗返回箭头压在暗层下面但确实在（见招募频道那张取材图）。
     "CHAT_OTHER_CHANNEL": ACTION_BACK_ARROW,
@@ -780,6 +792,10 @@ class TeamWorkflowEngine:
         self._friend_scroll_misses = 0
         #: 这一支队伍里「准备」已经真的点出去几下（见 MAX_READY_ATTEMPTS）。
         self._ready_attempts = 0
+        #: 顺手领合作券：已经点出去几下，以及「点满了不再点」那句话说过没有。
+        #: 见 `MAX_COOP_TICKET_CLICKS`。
+        self._ticket_clicks = 0
+        self._ticket_budget_said = False
         #: 看见队友（「请离」按钮出现）的时刻，用于「不准备就请离」的计时。
         self._teammate_since: float | None = None
         #: 这一轮的招募方式说过了没有。每轮说一次，不是每帧。
@@ -944,6 +960,7 @@ class TeamWorkflowEngine:
         result: ResultSnapshot | None = None,
         invite_dialog=None,
         hero_detail: HeroDetailSnapshot | None = None,
+        coop_ticket=None,
     ) -> ActionIntent | None:
         """处理一次"已确认页面状态"，返回下一步动作意图（或 ``None``）。
 
@@ -1026,7 +1043,7 @@ class TeamWorkflowEngine:
 
         return self._decide(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
-            invite_dialog, hero_detail,
+            invite_dialog, hero_detail, coop_ticket,
         )
 
     def _track_member_kick(self, state: str) -> None:
@@ -1117,6 +1134,7 @@ class TeamWorkflowEngine:
         result: ResultSnapshot | None = None,
         invite_dialog=None,
         hero_detail: HeroDetailSnapshot | None = None,
+        coop_ticket=None,
     ) -> ActionIntent | None:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
         # 「模式选择」框两条路线处置相同，放在分派之前，免得两处各写一份。
@@ -1126,6 +1144,14 @@ class TeamWorkflowEngine:
             # 合作模式不认得竞技场那一页，点进去就是另一个没人管的地方。关掉它，
             # 落回领地页再点合作模式入口。
             return self._make_intent(ACTION_CLOSE_MODE_SELECT, state, confidence)
+        if state == "COOP_TICKET_REWARD":
+            # 点「可领取」弹出来的「恭喜获得」，底下写着「点击空白处关闭」。**不等它自己
+            # 消失**：它停留约 2.5~3 秒，与未知页面的宽限同一量级。
+            return self._make_intent(ACTION_CLOSE_COOP_TICKET_REWARD, state, confidence)
+        if state == "COOP_IDLE":
+            claim = self._decide_claim_coop_ticket(state, confidence, coop_ticket)
+            if claim is not None:
+                return claim
         if state == "SINGLE_CARD_POPUP":
             # 不点就一直挡着战斗页。**不设点击上限**：点了还在就再点，与宝箱页
             # 「没关掉再等一会儿重试」同一个路数；门控自带冷却，不会连点刷屏。
@@ -1139,6 +1165,37 @@ class TeamWorkflowEngine:
         return self._decide_captain_recruit(
             state, confidence, lobby, cards, battle, result, invite_dialog
         )
+
+    def _decide_claim_coop_ticket(
+        self, state: str, confidence: float, coop_ticket
+    ) -> ActionIntent | None:
+        """合作待机页上顺手领门票。**队长队员共用**，排在两条路线各自的决策之前。
+
+        使用者 2026-10-06：「不管是当队长还是队员，如果看到有可以领取的门票，路过
+        顺便领取。」返回 `None` 就是这一帧不领，照各自路线往下走。
+
+        - **没接识别器／读不出就不领**：不知道有没有红点就不点——这一点图标之外的
+          地方不是别的东西，但「认不出就不点」是一贯的规矩。
+        - **排在票数那道闸之前**：队长票不够会降级当队员，而领票正是对症的一步。
+        - **预算跟随执行结果、看见没有红点才清零**，见 `MAX_COOP_TICKET_CLICKS`。
+        """
+        if coop_ticket is None:
+            return None
+        if not coop_ticket.claimable:
+            # 正面证据：红点没了＝上一次领成了（或本来就没有）。预算重新开始。
+            self._ticket_clicks = 0
+            self._ticket_budget_said = False
+            return None
+        if self._ticket_clicks >= MAX_COOP_TICKET_CLICKS:
+            if not self._ticket_budget_said:
+                self._ticket_budget_said = True
+                logger.warning(
+                    "合作待机页的「可领取」点了 %s 下红点还在，先不领了"
+                    "（多半是领取按钮的坐标点不中，或游戏改了版面）",
+                    self._ticket_clicks,
+                )
+            return None
+        return self._make_intent(ACTION_CLAIM_COOP_TICKET, state, confidence)
 
     def _decide_captain_recruit(
         self,
@@ -1636,6 +1693,10 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_SCROLL_FRIEND_LIST:
             # 拖了一次还没找到人。连着 `MAX_FRIEND_SCROLL_REPEATS` 次就当到底了。
             self._friend_scroll_misses += 1
+        elif intent.action == ACTION_CLAIM_COOP_TICKET:
+            # **跟随执行结果**：门控拒绝那一下根本没发出去，不该吃预算。清零不在这里，
+            # 在「看见没有红点」那一刻（`_decide_claim_coop_ticket`）。
+            self._ticket_clicks += 1
         elif intent.action == ACTION_PRESS_READY:
             # **跟随执行结果**，理由与 `ACTION_JOIN_TEAM` 一字不差：门控拒绝那
             # 一下根本没发出去，与「点了没反应」是两回事，不该吃预算。

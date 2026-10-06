@@ -397,6 +397,7 @@ class AutomationRunner:
         play_hall_detector=None,
         guild_detector=None,
         battle_ready_detector=None,
+        coop_ticket_detector=None,
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
@@ -533,6 +534,10 @@ class AutomationRunner:
         self._guild_detector = guild_detector
         #: 战斗页顶部那颗「准备完成」（`battle_ready_detector`）。只在战斗页上算。
         self._battle_ready_detector = battle_ready_detector
+        #: 合作待机页左上角「可领取」的红点（`coop_ticket_detector`）。**只在待机页上算**
+        #: ——颜色判据，换一页就会给出确信的错答。没接就不给引擎传 `coop_ticket`，
+        #: 引擎那边于是一次都不领，行为与从前逐字相同。
+        self._coop_ticket_detector = coop_ticket_detector
         #: 英雄详情页上的「变身术」按钮。没接就不给引擎传 `hero_detail`。
         self._transform_detector = transform_detector
         #: 最近一帧逐格识别的结果（`_find_merge_pair` 那一步），给变身术挑格子用。
@@ -586,6 +591,8 @@ class AutomationRunner:
             ACTION_PICK_COOP_MODE,
             ACTION_DISMISS_SINGLE_CARD,
             ACTION_CLOSE_HERO_DETAIL,
+            ACTION_CLAIM_COOP_TICKET,
+            ACTION_CLOSE_COOP_TICKET_REWARD,
             ACTION_SELECT_COOP_TAB,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
@@ -639,6 +646,7 @@ class AutomationRunner:
         from wechat_helper.play_hall_detector import PlayHallDetector
         from wechat_helper.guild_detector import GuildDetector
         from wechat_helper.battle_ready_detector import BattleReadyDetector
+        from wechat_helper.coop_ticket_detector import CoopTicketDetector
         from wechat_helper import arena_workflow as _arena
         from wechat_helper import friend_feed_workflow as _feed
         from wechat_helper import play_hall_workflow as _hall
@@ -676,6 +684,9 @@ class AutomationRunner:
             ACTION_DISMISS_SINGLE_CARD,
             # 英雄详情面板（变身术），不变的时候点两块棋盘中间的空地关掉。
             ACTION_CLOSE_HERO_DETAIL,
+            # 合作待机页顺手领门票：点左上角「可领取」，再点空白处关掉「恭喜获得」。
+            ACTION_CLAIM_COOP_TICKET,
+            ACTION_CLOSE_COOP_TICKET_REWARD,
             # 招募频道底部新多出来的「合作模式 / 保卫宠物」切换条。
             ACTION_SELECT_COOP_TAB,
             ACTION_START_CHALLENGE,
@@ -914,6 +925,7 @@ class AutomationRunner:
             play_hall_detector=PlayHallDetector(),
             guild_detector=GuildDetector(),
             battle_ready_detector=BattleReadyDetector(),
+            coop_ticket_detector=CoopTicketDetector(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             executor=ActionExecutor.build(
@@ -1278,6 +1290,12 @@ class AutomationRunner:
                 guild_bargain = self._guild_detector.bargain(frame)
                 logger.debug("砍价读数：%s", guild_bargain)
 
+        # 合作待机页上那颗红点。只在 `COOP_IDLE` 上算。
+        coop_ticket = None
+        if state == "COOP_IDLE" and self._coop_ticket_detector is not None:
+            coop_ticket = self._coop_ticket_detector.detect(frame)
+            logger.debug("合作待机页读数：%s", coop_ticket)
+
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
@@ -1288,6 +1306,7 @@ class AutomationRunner:
             **self._daily_kwargs(mine, badge, shop),
             **self._misc_kwargs(reforge, hit_dialog),
             **({"hero_detail": hero_detail} if self._transform_detector is not None else {}),
+            **({"coop_ticket": coop_ticket} if self._coop_ticket_detector is not None else {}),
             **({"arena": arena} if self._arena_detector is not None else {}),
             **({"planet": planet, "relic": relic} if self._play_hall_detector is not None else {}),
             **(

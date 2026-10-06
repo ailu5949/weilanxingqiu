@@ -367,7 +367,11 @@ class EngineRouter:
         relic=None,
         guild_tasks=None,
         guild_bargain=None,
+        coop_ticket=None,
     ) -> ActionIntent | None:
+        # 合作待机页的红点读数，**按帧记在这里、由 `_team_step` 取**——与 `_hero_detail`
+        # 同一路数，`_team_step` 有三处调用，每加一个参数就改三处，漏一处就是间歇性失效。
+        self._coop_ticket = coop_ticket
         # 英雄详情页的变身术按钮。**按帧记在这里、由 `_team_step` 取**，而不是再往
         # 三处调用上各加一个参数——`_team_step` 的注释说得清楚：每加一个就改三处，
         # 漏一处就是间歇性失效。每帧开头覆盖，不会带到下一帧。
@@ -641,6 +645,7 @@ class EngineRouter:
         return self._team.step(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
             invite_dialog, getattr(self, "_hero_detail", None),
+            getattr(self, "_coop_ticket", None),
         )
 
     def _step_detour(
