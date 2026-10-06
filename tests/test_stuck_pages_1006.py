@@ -160,3 +160,84 @@ class 没有可领的就走人Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 换满五次之后Tests(_认页):
+    """实机 2026-10-06 22:00：开着快速战斗，五批都没碰到能快速战斗的对手。
+
+    第 5 次「换一批」之后，右下角那颗按钮变成「✕ 放弃」，而「换一批」三个字当时是
+    锚点之一 → 0.280 → UNKNOWN → 暂停——**那一刻正是该按「中→左→右」点开看战力的
+    时候**。使用者原话：「此时应该按照中-左-右的方式点战斗图标来匹配战力，跟比自己
+    战力低的人打」。挑人的逻辑本来就是这么写的，卡住的又只是认页面这一步。
+    """
+
+    def test_变成放弃之后照样认得出(self):
+        self.assertEqual(
+            "ARENA_PICK_OPPONENT", self.认("竞技场对战/选择对手_换满5次变成放弃_9比16.png")
+        )
+
+    def test_右下角那颗按钮不许当锚点(self):
+        """它有两张脸：「换一批（N/5）」与「✕ 放弃」。"""
+        名字 = [a.name for a in self.签名["ARENA_PICK_OPPONENT"].anchors]
+        self.assertNotIn("换一批文字", 名字)
+        右下 = [a.name for a in self.签名["ARENA_PICK_OPPONENT"].anchors
+                if a.region.x >= 0.65 and a.region.y >= 0.85]
+        self.assertEqual([], 右下)
+
+    def test_换满五次就按中左右挨个点开看战力(self):
+        from wechat_helper.policy import arena_policy as ap
+
+        挑 = ap.OpponentPicker(quick_battle=True)
+        for _ in range(ap.MAX_REFRESHES):
+            self.assertEqual(ap.PICK_REFRESH, 挑.on_pick_page(quick_left=False, quick_right=False))
+            挑.on_refreshed()
+
+        self.assertEqual(ap.PICK_INSPECT_MIDDLE, 挑.on_pick_page(quick_left=False, quick_right=False))
+        self.assertEqual(ap.CONFIRM_CANCEL, 挑.on_confirm_page(enemy_power=1404, my_power=1200))
+        self.assertEqual(ap.PICK_INSPECT_LEFT, 挑.on_pick_page(quick_left=False, quick_right=False))
+        self.assertEqual(ap.CONFIRM_FIGHT, 挑.on_confirm_page(enemy_power=1023, my_power=1200),
+                         "比我低就打")
+
+    def test_中左都比我高就打右边那个(self):
+        """兜底：换满之后中、左都比我高，右边那个**不比战力**直接打
+        （2026-10-05 竞技场设计里使用者定的，免得一张票白白耗着不打）。"""
+        from wechat_helper.policy import arena_policy as ap
+
+        挑 = ap.OpponentPicker(quick_battle=True)
+        for _ in range(ap.MAX_REFRESHES):
+            挑.on_pick_page(quick_left=False, quick_right=False)
+            挑.on_refreshed()
+        for 位 in (ap.PICK_INSPECT_MIDDLE, ap.PICK_INSPECT_LEFT):
+            self.assertEqual(位, 挑.on_pick_page(quick_left=False, quick_right=False))
+            挑.on_confirm_page(enemy_power=9999, my_power=1200)
+
+        self.assertEqual(ap.PICK_INSPECT_RIGHT, 挑.on_pick_page(quick_left=False, quick_right=False))
+        self.assertEqual(ap.CONFIRM_FIGHT, 挑.on_confirm_page(enemy_power=9999, my_power=1200))
+
+
+class 挂机奖励新版Tests(_认页):
+    """实机 2026-10-06 22:06（9:16 画面）：领地页点「挂机奖励入口」之后卡住。
+
+    左下那颗按钮有两张脸：旧版写着「快速扫荡」，有特权的号上是「使用特权」并多一个
+    「特权额外扫荡次数」气泡。它曾是三个锚点之一（0.357），三缺一 → UNKNOWN → 暂停，
+    而这一页正是要点「领取」的那一页。
+    """
+
+    def test_新版有特权按钮时也认得出(self):
+        self.assertEqual("IDLE_REWARD", self.认("9比16/挂机奖励_新版_有特权按钮.png"))
+
+    def test_旧版两张照样认得出(self):
+        for 名 in ("02挂机奖励领取页，当前显示有可以领取的奖励",
+                   "04领取完毕后没有可领取，按钮灰色，点空白处关闭即完成"):
+            self.assertEqual("IDLE_REWARD", self.认(f"挂机奖励/{名}.png"), 名[:12])
+
+    def test_左下那颗按钮与关卡名都不许当锚点(self):
+        名字 = [a.name for a in self.签名["IDLE_REWARD"].anchors]
+        self.assertNotIn("快速扫荡按钮", 名字)
+        self.assertEqual(3, len(名字))
+
+    def test_领取成功提示仍然盖得过它(self):
+        self.assertEqual(
+            "MINE_PURCHASE_REWARD",
+            self.认("挂机奖励/03点击领取弹出的领取成功提示，点击底部空白处关闭.png"),
+        )
