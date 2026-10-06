@@ -56,6 +56,8 @@ ACTION_RELIC_SWEEP = "遗迹夺宝扫荡"
 ACTION_RELIC_CONFIRM = "遗迹夺宝扫荡确定"
 ACTION_RELIC_REWARD_BLANK = "遗迹夺宝奖励空白处"
 ACTION_RELIC_BACK = "遗迹夺宝返回"
+#: 每天第一次进遗迹夺宝弹的「今日Buff」上那颗「知道了」。
+ACTION_RELIC_BUFF_OK = "遗迹夺宝今日Buff知道了"
 
 #: 本支线认得的页面。
 HALL_STATES = frozenset(
@@ -66,6 +68,8 @@ HALL_STATES = frozenset(
         "RELIC_HUNT",
         "RELIC_SWEEP_PROMPT",
         "RELIC_REWARD",
+        # 每天第一次进来弹的「今日Buff」。
+        "RELIC_BUFF",
     }
 )
 
@@ -80,6 +84,7 @@ ESCAPE_ACTIONS = {
     "RELIC_HUNT": ACTION_RELIC_BACK,
     "RELIC_SWEEP_PROMPT": ACTION_RELIC_CONFIRM,
     "RELIC_REWARD": ACTION_RELIC_REWARD_BLANK,
+    "RELIC_BUFF": ACTION_RELIC_BUFF_OK,
 }
 
 #: 这一趟最多点几下。星球矿场一天两次、每次三下（扫荡 → 扫荡上一层 → 关奖励），
@@ -146,6 +151,10 @@ class PlayHallFlow:
         if state == "PLANET_MINE":
             return self._planet_step(planet, 点)
 
+        if state == "RELIC_BUFF":
+            # 每天第一次进来的「今日Buff」。**不读那条 buff**，点掉就走——
+            # 它只是通知，读它要一套会天天变的文字识别，而我们对它不做任何决策。
+            return 点(ACTION_RELIC_BUFF_OK)
         if state == "RELIC_SWEEP_PROMPT":
             return 点(ACTION_RELIC_CONFIRM)
         if state == "RELIC_REWARD":

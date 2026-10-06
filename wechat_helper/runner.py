@@ -789,6 +789,7 @@ class AutomationRunner:
             _hall.ACTION_RELIC_CONFIRM,
             _hall.ACTION_RELIC_REWARD_BLANK,
             _hall.ACTION_RELIC_BACK,
+            _hall.ACTION_RELIC_BUFF_OK,
             # 自动强化／自动洗炼各一次。**「替换按钮」与「本次登录不再提醒」
             # 刻意不在任何地方登记**，物理上点不到。其余几个（国王图标、
             # 国王视图强化按钮、洗炼页签、出特效弹框确认/取消）上面已经登记过。

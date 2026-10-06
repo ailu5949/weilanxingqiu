@@ -36,6 +36,7 @@ from wechat_helper.policy.battle_policy import (
 from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorities
 from wechat_helper.policy.transform_policy import MAX_TRANSFORMS_PER_BATTLE, TransformSettings
 from wechat_helper.policy.arena_policy import ArenaSettings
+from wechat_helper.policy.guild_policy import MAX_BARGAIN_HOUR
 from wechat_helper.paths import runtime_root, writable_path
 from wechat_helper.vision import Region
 
@@ -159,6 +160,10 @@ class GuildSettings:
     donate: bool = False
     #: 美人鱼砍价，每天一次。砍完**不点「我要购买」**。
     bargain: bool = False
+    #: 几点以后才去砍（0 = 立即，1~24 = 那个钟点以后）。砍价是公会里所有人一起砍
+    #: 同一件商品，砍得越晚价格越低，所以使用者要能把自己这一刀留到晚上
+    #: （2026-10-06）。判定见 `policy.guild_policy.bargain_due`。
+    bargain_after_hour: int = 0
 
 
 @dataclass(frozen=True)
@@ -896,6 +901,9 @@ def _parse_common(value: object) -> "CommonSettings":
 
 _GUILD_SECTION = "工会任务"
 _GUILD_KEYS = ("领取任务奖励", "每日捐献", "美人鱼砍价")
+#: 「砍价时间」**可缺省**（= 立即购买）：它是后加的，设成必填会让升级前写好的
+#: 配置直接起不来，与别处那条纪律一样。
+_GUILD_BARGAIN_HOUR_KEY = "砍价时间"
 
 
 def _parse_guild(value: object) -> "GuildSettings":
@@ -916,10 +924,21 @@ def _parse_guild(value: object) -> "GuildSettings":
             raise ConfigError(
                 f"用户设置的「{_GUILD_SECTION} → {name}」必须是 true 或 false"
             )
+    小时 = value.get(_GUILD_BARGAIN_HOUR_KEY, 0)
+    if (
+        isinstance(小时, bool)
+        or not isinstance(小时, int)
+        or not 0 <= 小时 <= MAX_BARGAIN_HOUR
+    ):
+        raise ConfigError(
+            f"用户设置的「{_GUILD_SECTION} → {_GUILD_BARGAIN_HOUR_KEY}」必须是 "
+            f"0~{MAX_BARGAIN_HOUR} 的整数（0 = 立即购买）"
+        )
     return GuildSettings(
         claim_tasks=value["领取任务奖励"],
         donate=value["每日捐献"],
         bargain=value["美人鱼砍价"],
+        bargain_after_hour=小时,
     )
 
 

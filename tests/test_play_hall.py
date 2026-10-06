@@ -319,3 +319,98 @@ class 新页面在九比十六下照样认得出Tests(unittest.TestCase):
                 补.paste(游, (0, 1116 - 游.height))
 
                 self.assertEqual(self.分类器.classify(im).state, self.分类器.classify(补).state)
+
+
+class 今日BuffTests(unittest.TestCase):
+    """每天第一次进遗迹夺宝弹的「今日Buff」（使用者 2026-10-06）。"""
+
+    def test_点知道了(self):
+        流 = _流程(矿场=False)
+        self.assertEqual(ph.ACTION_RELIC_BUFF_OK, 流.step("RELIC_BUFF", 0.95, _意图).action)
+
+    def test_不做遗迹的时候也要退出去(self):
+        """认得出、却没人管的页面是静默永久卡死。"""
+        流 = _流程(矿场=False, 遗迹=False)
+        self.assertEqual(ph.ACTION_RELIC_BUFF_OK, 流.step("RELIC_BUFF", 0.95, _意图).action)
+
+    def test_不读那条buff(self):
+        """它每天都变，而我们对它不做任何决策——读它只是多一处会坏。"""
+        with open(ph.__file__, encoding="utf-8") as f:
+            源 = f.read()
+        for 词 in ("格挡", "概率", "buff文字"):
+            self.assertNotIn(词, 源.split('"""', 2)[-1])
+
+
+class 认不出页面的保底Tests(unittest.TestCase):
+    """**使用者 2026-10-06 要的**：游戏时不时加个新弹框，没补签名之前它就是
+    UNKNOWN → 宽限 → 暂停，整条挂机停在那儿。先按量过的空白坐标点一下试试。
+
+    它**不是「认不出也乱点」**，三条闸锁着：只在绕道途中且知道自己在哪条支线时才点、
+    点的是那条支线自己登记过的空白处、每轮只点几次。
+    """
+
+    def _引擎(self, *, 玩法=True):
+        from dataclasses import replace as _replace
+
+        from wechat_helper.config import CommonSettings, DailyTaskSettings, MineSettings
+        from wechat_helper.daily_workflow import DailyTaskEngine
+        from wechat_helper.runtime import RuntimeController
+
+        c = RuntimeController()
+        c.start()
+        mine = MineSettings(
+            auto_mine=False, check_interval_minutes=30, check_every_games=5,
+            auto_buy_compass=False, daily_buy_quantity=0, gem_floor=500,
+        )
+        return DailyTaskEngine(
+            controller=c,
+            settings=DailyTaskSettings(
+                enabled=True, mine=mine,
+                common=CommonSettings(relic_hunt_sweep=玩法),
+            ),
+        )
+
+    def test_连着几帧认不出就点一下空白处(self):
+        from wechat_helper.daily_workflow import UNKNOWN_BLANK_FRAMES
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        e = self._引擎()
+        for _ in range(UNKNOWN_BLANK_FRAMES - 1):
+            self.assertIsNone(e.step(UNKNOWN_STATE, 0.95), "还没等够就不该动")
+
+        意图 = e.step(UNKNOWN_STATE, 0.95)
+        self.assertIsNotNone(意图)
+        self.assertEqual(ph.ACTION_RELIC_REWARD_BLANK, 意图.action)
+
+    def test_点满次数就不再点_交回去照旧暂停(self):
+        from wechat_helper.daily_workflow import MAX_UNKNOWN_BLANKS, UNKNOWN_BLANK_FRAMES
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        e = self._引擎()
+        for _ in range(MAX_UNKNOWN_BLANKS):
+            for _ in range(UNKNOWN_BLANK_FRAMES):
+                e.step(UNKNOWN_STATE, 0.95)
+
+        for _ in range(UNKNOWN_BLANK_FRAMES * 2):
+            self.assertIsNone(e.step(UNKNOWN_STATE, 0.95))
+
+    def test_不在任何支线上就不点(self):
+        """**不知道自己在哪儿就不点**——那才是「认不出也乱点」。"""
+        from wechat_helper.daily_workflow import UNKNOWN_BLANK_FRAMES
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        e = self._引擎(玩法=False)
+        for _ in range(UNKNOWN_BLANK_FRAMES * 2):
+            self.assertIsNone(e.step(UNKNOWN_STATE, 0.95))
+
+    def test_中间认出页面就重新数(self):
+        """页面切换途中蹦一帧 UNKNOWN 是常态，不该攒进去。"""
+        from wechat_helper.daily_workflow import UNKNOWN_BLANK_FRAMES
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        e = self._引擎()
+        for _ in range(UNKNOWN_BLANK_FRAMES - 1):
+            e.step(UNKNOWN_STATE, 0.95)
+        e.step("RELIC_HUNT", 0.95)
+
+        self.assertIsNone(e.step(UNKNOWN_STATE, 0.95), "认出一帧之后应该重新开始数")

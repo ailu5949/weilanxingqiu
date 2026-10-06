@@ -42,6 +42,7 @@ from wechat_helper.ui.switch import Switch
 _SECTION = "日常任务"
 _MINE = "矿鼠之家"
 _CLAIMS = "竞技场与挂机奖励"
+_COMMON = "通用"
 _LABEL_WIDTH = 150
 _CONTROL_WIDTH = 190
 
@@ -119,8 +120,24 @@ class DailyPage(QWidget):
 
         self._sub_tabs = QTabWidget()
         self._sub_tabs.addTab(self._build_mine_tab(), _MINE)
+        # 「通用」那几样（星球矿场扫荡／遗迹夺宝扫荡／自动强化／自动洗炼）**跟着
+        # 日常任务那一趟走，配置也住在「日常任务」这一节里面**，所以它是这里的
+        # 一个子页签，而不是左侧导航上的同级菜单（使用者 2026-10-06 改的）。
+        self._sub_tabs.addTab(self._build_common_tab(), _COMMON)
         self._sub_tabs.addTab(self._build_claims_tab(), _CLAIMS)
         outer.addWidget(self._sub_tabs, 1)
+
+    def _build_common_tab(self) -> QWidget:
+        """「通用」子页签——内容整个交给 `CommonPage`，这里只套一层。"""
+        from wechat_helper.ui.page_common import CommonPage
+
+        self._common_page = CommonPage(self._doc)
+        self._common_page.changed.connect(self.changed.emit)
+        return self._common_page
+
+    def common_page(self):
+        """供测试与主窗口取用。"""
+        return self._common_page
 
     def _build_claims_tab(self) -> QWidget:
         page = QWidget()

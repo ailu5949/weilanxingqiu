@@ -90,9 +90,6 @@ _NAV_ITEMS = (
     # 与合作模式并列，不在它下面：日常任务不分角色、也不消耗挑战票，
     # 两者可以只开一个（只跑采矿是合理用法）。
     ("daily", "日常任务"),
-    # 「通用」：每天做一次就够的那几样（星球矿场扫荡、遗迹夺宝扫荡）。紧跟日常任务
-    # ——它们就是跟着那一趟走的，而且配置也住在「日常任务」那一节里面。
-    ("common", "通用"),
     # 工会任务：**与日常任务同级**（使用者 2026-10-05 指定）。跑的时候跟着日常
     # 那一趟走，但配置与界面都是独立的一节。
     ("guild", "工会任务"),
@@ -478,8 +475,6 @@ class MainWindow(QMainWindow):
                 page = self._build_daily_page()
             elif key == "misc":
                 page = self._build_misc_page()
-            elif key == "common":
-                page = self._build_common_page()
             elif key == "guild":
                 page = self._build_guild_page()
             elif key == "arena":
@@ -653,29 +648,6 @@ class MainWindow(QMainWindow):
         self._arena_page = ArenaPage(self._doc)
         self._arena_page.changed.connect(self._refresh_dirty)
         layout.addWidget(self._arena_page, stretch=1)
-        return page
-
-    def _build_common_page(self) -> QWidget:
-        """通用页 = 顶部保存行 + `CommonPage`。与竞技场页同构。"""
-        from wechat_helper.ui.page_common import CommonPage
-
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self._build_save_bar(secondary=True))
-        if self._doc is None:
-            hint = QLabel("用户设置读不出来，先修好配置再回来")
-            hint.setProperty("role", "error")
-            box = QVBoxLayout()
-            box.setContentsMargins(14, 14, 14, 14)
-            box.addWidget(hint)
-            box.addStretch(1)
-            layout.addLayout(box)
-            return page
-        self._common_page = CommonPage(self._doc)
-        self._common_page.changed.connect(self._refresh_dirty)
-        layout.addWidget(self._common_page, stretch=1)
         return page
 
     def _build_guild_page(self) -> QWidget:

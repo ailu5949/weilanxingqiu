@@ -28,6 +28,7 @@ from __future__ import annotations
 import logging
 
 from wechat_helper.actions import ActionIntent, ActionOutcome
+from wechat_helper.policy.guild_policy import bargain_due
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,8 @@ class GuildFlow:
         tasks_progress=None,
         donate_progress=None,
         bargain_progress=None,
+        bargain_after_hour: int = 0,
+        now_hour=None,
     ) -> None:
         self._tasks_on = bool(claim_tasks)
         self._donate_on = bool(donate)
@@ -99,6 +102,10 @@ class GuildFlow:
         self._tasks_progress = tasks_progress
         self._donate_progress = donate_progress
         self._bargain_progress = bargain_progress
+        #: 几点以后才去砍（0 = 立即）。砍得越晚价格越低，见
+        #: `policy.guild_policy.bargain_due`。
+        self._bargain_after_hour = int(bargain_after_hour or 0)
+        self._now_hour = now_hour or _现在几点
         self.finished = False
         self._tasks_pending = False
         self._donate_pending = False
@@ -120,7 +127,13 @@ class GuildFlow:
         self._gems_done = 0
         self._tasks_pending = self._tasks_on and not _done_today(self._tasks_progress)
         self._donate_pending = self._donate_on and not _done_today(self._donate_progress)
-        self._bargain_pending = self._bargain_on and not _done_today(self._bargain_progress)
+        self._bargain_pending = (
+            self._bargain_on
+            and not _done_today(self._bargain_progress)
+            # **没到点就这一轮不做**，下一轮再问一次。判据是「当前 ≥ 设定」，
+            # 不是「正好在那个点」——挂机不保证那一刻恰好在跑。
+            and bargain_due(self._bargain_after_hour, now_hour=self._now_hour())
+        )
 
     @property
     def pending(self) -> bool:
@@ -250,3 +263,10 @@ class GuildFlow:
 
 def _done_today(progress) -> bool:
     return bool(progress is not None and progress.completed)
+
+
+def _现在几点() -> int:
+    """本机当前的钟点（0~23）。单独抽出来是为了测试能换掉它。"""
+    from datetime import datetime
+
+    return datetime.now().hour

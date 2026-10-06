@@ -82,11 +82,12 @@ class 通用页Tests(unittest.TestCase):
         页.set_planet_mine(True)
         save_document(self.doc)
 
-    def test_导航里通用排在日常任务后面(self):
+    def test_通用是日常任务页里的一个子页签(self):
+        """**2026-10-06 从左侧导航挪进来**（使用者）：这几样跟着日常任务那一趟走，
+        配置也住在「日常任务」那一节里面——放成同级菜单会让人以为它是另一条流水线。"""
         from wechat_helper.ui import main_window
 
-        键 = [k for k, _ in main_window._NAV_ITEMS]
-        self.assertEqual(键.index("daily") + 1, 键.index("common"))
+        self.assertNotIn("common", [k for k, _ in main_window._NAV_ITEMS])
 
 
 if __name__ == "__main__":

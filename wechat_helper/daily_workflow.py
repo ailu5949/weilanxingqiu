@@ -229,6 +229,23 @@ MAX_GEAR_ENTRY_ATTEMPTS = 3
 #: 领地页上最多点几次「公会入口」就放弃这一轮。
 MAX_GUILD_ENTRY_ATTEMPTS = 3
 
+#: 绕道途中连着几帧认不出页面，就点一下**这条支线登记的空白处**试着把浮层关掉。
+#:
+#: **这是使用者 2026-10-06 要的保底**：游戏时不时加一个新弹框（那天就加了遗迹夺宝
+#: 的「今日Buff」），没补签名之前它就是 UNKNOWN → 宽限 → `pause_unknown_state`，
+#: 整条挂机停在那儿。补签名当然要补，但那是事后的事；在那之前，先按既有的、
+#: **量过的**空白坐标点一下，多半能把弹框关掉自己走出来。
+#:
+#: **它不是「认不出也乱点」**，三条闸锁着：
+#: 1. 只在**绕道途中**、而且**知道自己在哪条支线**时才点（玩法大厅／工会）；
+#: 2. 点的是那条支线自己登记过的空白处（已经按截图量过、避开所有按钮）；
+#: 3. 每一轮**只点 `MAX_UNKNOWN_BLANKS` 次**，点完还认不出就按原样交回去
+#:    ——该暂停还是暂停，人至少收得到提示。
+UNKNOWN_BLANK_FRAMES = 4
+
+#: 一轮里最多这么点几次，见 `UNKNOWN_BLANK_FRAMES`。
+MAX_UNKNOWN_BLANKS = 2
+
 #: 主城上最多点几次「矿鼠之家入口」就放弃这一轮。
 #:
 #: `MAX_MINE_ACTIONS` 只管矿区页里那几下，主城这一支此前**一个上限都没有**。
@@ -395,6 +412,7 @@ class DailyTaskEngine:
             tasks_progress=guild_tasks_progress,
             donate_progress=guild_donate_progress,
             bargain_progress=guild_bargain_progress,
+            bargain_after_hour=getattr(_g, "bargain_after_hour", 0) if _g else 0,
         )
         self._state = ""
         self._state_version = 0
@@ -437,6 +455,9 @@ class DailyTaskEngine:
         self._guild_flow.start_round()
         self._guild_pending = daily_on and self._guild_flow.pending
         self._guild_actions = 0
+        #: 连着几帧认不出页面了，以及这一轮用掉几次保底点击。见 `UNKNOWN_BLANK_FRAMES`。
+        self._unknown_frames = 0
+        self._unknown_blanks = 0
         # **这一轮做哪几样，在开轮这一刻定死。** 中途再算的话，一趟走到半截时
         # 间隔恰好跨过去，那条支线就会卡在页面深处（人在竞技场，程序却认为
         # 这一轮不做竞技场）。
@@ -522,7 +543,8 @@ class DailyTaskEngine:
             self._state_version += 1
 
         if state not in DAILY_STATES:
-            return None
+            return self._unknown_fallback(state, confidence)
+        self._unknown_frames = 0
         if confidence < self._min_confidence:
             # **不暂停**，只是这一帧不动。矿区是可选日常，为它停掉整条挂机不划算。
             return None
@@ -578,6 +600,44 @@ class DailyTaskEngine:
             # 落点按「这一趟是谁点出来的」选，见 `_reward_origin`。
             return self._make_intent(self._reward_close_action(), state, confidence)
         return self._decide_mine_home(state, confidence, mine)
+
+    def _unknown_fallback(self, state: str, confidence: float) -> ActionIntent | None:
+        """绕道途中认不出页面时的保底：点一下这条支线登记的空白处。
+
+        完整理由见 `UNKNOWN_BLANK_FRAMES`。**只在知道自己在哪条支线时才点**，
+        而且每一轮只点几次——点完还认不出就按原样返回 None，该暂停还是暂停。
+        """
+        from wechat_helper.page_signatures import UNKNOWN_STATE
+
+        if state != UNKNOWN_STATE:
+            self._unknown_frames = 0
+            return None
+        空白 = self._branch_blank_point()
+        if 空白 is None or self._unknown_blanks >= MAX_UNKNOWN_BLANKS:
+            return None
+        self._unknown_frames += 1
+        if self._unknown_frames < UNKNOWN_BLANK_FRAMES:
+            return None
+        self._unknown_frames = 0
+        self._unknown_blanks += 1
+        logger.warning(
+            "绕道途中连着 %s 帧认不出页面，点一下「%s」试着关掉浮层"
+            "（游戏多半加了个新弹框，该补页面签名了）",
+            UNKNOWN_BLANK_FRAMES,
+            空白,
+        )
+        return self._make_intent(空白, state, confidence)
+
+    def _branch_blank_point(self) -> str | None:
+        """这一帧归哪条支线——据此选一个**量过的**空白落点。
+
+        只覆盖「有空白落点可用」的那几条；别的返回 None（照旧走未知页面宽限）。
+        """
+        if self._hall_pending:
+            return _hall.ACTION_RELIC_REWARD_BLANK
+        if self._guild_pending:
+            return _guild.ACTION_REWARD_BLANK
+        return None
 
     def _reward_close_action(self) -> str:
         if self._reward_origin == "星球矿场":

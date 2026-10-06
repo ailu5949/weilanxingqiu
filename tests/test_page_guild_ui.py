@@ -57,7 +57,7 @@ class 工会任务页Tests(unittest.TestCase):
         页.set_claim_tasks(True)
 
         self.assertEqual(
-            {"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": False},
+            {"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": False, "砍价时间": 0},
             self.doc.data["工会任务"],
         )
         self.assertEqual(1, len(收到))
@@ -83,6 +83,21 @@ class 工会任务页Tests(unittest.TestCase):
         键 = [k for k, _ in main_window._NAV_ITEMS]
         self.assertIn("guild", 键)
         self.assertLess(键.index("daily"), 键.index("guild"))
+
+    def test_砍价时间选得出来也写得回去(self):
+        """使用者 2026-10-06：砍价是公会里所有人一起砍，砍得越晚价格越低，
+        所以要能把自己这一刀留到晚上。"""
+        页 = self._页()
+        页.set_bargain_hour(20)
+
+        self.assertEqual(20, 页.bargain_hour())
+        self.assertEqual(20, self.doc.data["工会任务"]["砍价时间"])
+
+    def test_选单里有立即购买与一到二十四点(self):
+        页 = self._页()
+        self.assertEqual(0, 页.bargain_hour(), "默认是立即购买")
+        页.set_bargain_hour(24)
+        self.assertEqual(24, 页.bargain_hour())
 
     def test_钻石捐献要在界面上说清楚(self):
         """**自动花钻石的开关必须当面说**，不能只写在配置文件的说明里。"""

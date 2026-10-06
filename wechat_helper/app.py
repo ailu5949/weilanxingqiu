@@ -137,6 +137,9 @@ def describe_guild(guild: dict) -> str:
     if not on:
         return "都不做"
     句 = "、".join(on) + "（每天一次，做过当天不再做）"
+    时 = guild.get("砍价时间") or 0
+    if guild.get("美人鱼砍价") and 时:
+        句 += f"　← 砍价等到 {时} 点以后再去（砍得越晚价格越低）"
     if guild.get("每日捐献"):
         句 += "　← 每日捐献会用掉钻石（免费一次 + 钻石两次）"
     return 句
@@ -496,6 +499,7 @@ def preflight_check() -> dict:
         "领取任务奖励": _guild.claim_tasks,
         "每日捐献": _guild.donate,
         "美人鱼砍价": _guild.bargain,
+        "砍价时间": _guild.bargain_after_hour,
     }
     # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
     # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。

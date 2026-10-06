@@ -9,13 +9,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from wechat_helper.config_io import UserDocument
 from wechat_helper.ui.switch import Switch
 
 _SECTION = "工会任务"
-_DEFAULTS = {"领取任务奖励": False, "每日捐献": False, "美人鱼砍价": False}
+_DEFAULTS = {"领取任务奖励": False, "每日捐献": False, "美人鱼砍价": False, "砍价时间": 0}
 
 _HINT = (
     "每样每天做一次，做过就当天不再做（跨天自动清零）。跟着日常任务那一趟走，"
@@ -71,6 +71,20 @@ class GuildPage(QWidget):
             "**砍完直接返回，绝不点「我要购买」**",
         )
 
+        self._bargain_hour = QComboBox()
+        self._bargain_hour.addItem("立即购买", 0)
+        for 时 in range(1, 25):
+            self._bargain_hour.addItem(f"{时}点以后", 时)
+        self._bargain_hour.currentIndexChanged.connect(
+            lambda _i: self._set("砍价时间", self._bargain_hour.currentData())
+        )
+        self._row(
+            grid, 3, "砍价时间", self._bargain_hour,
+            "几点以后才去砍。**砍价是公会里所有人一起砍同一件商品，砍得越晚价格越低**，"
+            "所以可以把自己这一刀留到晚上。判据是「到点或已过点」——挂机不保证那一刻"
+            "恰好在跑，所以之后的任何一轮日常都会把它做掉，每天仍只砍一次",
+        )
+
         outer.addLayout(grid)
         outer.addStretch(1)
 
@@ -91,6 +105,8 @@ class GuildPage(QWidget):
             self._tasks.setChecked(bool(v["领取任务奖励"]))
             self._donate.setChecked(bool(v["每日捐献"]))
             self._bargain.setChecked(bool(v["美人鱼砍价"]))
+            i = self._bargain_hour.findData(int(v["砍价时间"]))
+            self._bargain_hour.setCurrentIndex(i if i >= 0 else 0)
         finally:
             self._loading = False
 
@@ -102,12 +118,19 @@ class GuildPage(QWidget):
         section["领取任务奖励"] = self._tasks.isChecked()
         section["每日捐献"] = self._donate.isChecked()
         section["美人鱼砍价"] = self._bargain.isChecked()
+        section["砍价时间"] = self._bargain_hour.currentData()
         section[key] = value
         self.changed.emit()
 
     # 供测试
     def values(self) -> tuple:
         return (self._tasks.isChecked(), self._donate.isChecked(), self._bargain.isChecked())
+
+    def bargain_hour(self) -> int:
+        return self._bargain_hour.currentData()
+
+    def set_bargain_hour(self, 时: int) -> None:
+        self._bargain_hour.setCurrentIndex(self._bargain_hour.findData(时))
 
     def set_claim_tasks(self, on: bool) -> None:
         self._tasks.setChecked(on)
