@@ -119,11 +119,11 @@ class DailyPage(QWidget):
         outer.addLayout(startup)
 
         self._sub_tabs = QTabWidget()
-        self._sub_tabs.addTab(self._build_mine_tab(), _MINE)
         # 「通用」那几样（星球矿场扫荡／遗迹夺宝扫荡／自动强化／自动洗炼）**跟着
         # 日常任务那一趟走，配置也住在「日常任务」这一节里面**，所以它是这里的
         # 一个子页签，而不是左侧导航上的同级菜单（使用者 2026-10-06 改的）。
         self._sub_tabs.addTab(self._build_common_tab(), _COMMON)
+        self._sub_tabs.addTab(self._build_mine_tab(), _MINE)
         self._sub_tabs.addTab(self._build_claims_tab(), _CLAIMS)
         outer.addWidget(self._sub_tabs, 1)
 

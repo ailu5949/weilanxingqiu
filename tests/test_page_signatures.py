@@ -87,6 +87,7 @@ _EXPECTED_STATE_FILES = (
     ("GUILD_DONATE", "工会任务/工会任务​-每日捐献右侧两次钻石捐献完成.png"),
     ("GUILD_BARGAIN", "工会任务/工会任务​-右下角美人鱼砍价完成后，直接返回，不要点我要购买.png"),
     ("GUILD_REWARD", "工会任务/工会任务​-完成公会任务后，点开工会任务弹窗，宝箱领取成功弹窗，点空白处关闭.png"),
+    ("GUILD_TASK_REWARD_TOOLTIP", "工会任务/宝箱未解锁_任务奖励说明.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
     # 失败结算：与胜利页版式几乎一样（底部同是「双倍奖励」+「返回」），

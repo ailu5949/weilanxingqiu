@@ -101,18 +101,48 @@ class ConfigSplitTests(unittest.TestCase):
         """用户设置不该同时留在系统文件里，否则改了哪份生效说不清。"""
         system, _user = _payloads()
 
-        for key in ("dry_run", "英雄合成规则", "每天最多局数"):
+        for key in ("dry_run", "英雄合成规则", "队长每天最多局数", "队员每天最多局数"):
             self.assertNotIn(key, system)
 
     def test_user_settings_reach_the_config(self):
         system, user = _payloads()
         user["演练模式"] = True
-        user["每天最多局数"] = 7
+        user["队长每天最多局数"] = 7
+        user["队员每天最多局数"] = 3
 
         config = _load(system, user)
 
         self.assertTrue(config.dry_run)
-        self.assertEqual(config.daily_battle_limit, 7)
+        self.assertEqual(config.captain_battle_limit, 7)
+        self.assertEqual(config.member_battle_limit, 3)
+        self.assertEqual(config.daily_battle_limit, 7)  # 旧字段 = 队长局数
+
+    def test_旧的单个每天最多局数两个角色都用它(self):
+        system, user = _payloads()
+        del user["队长每天最多局数"], user["队员每天最多局数"]
+        user["每天最多局数"] = 9
+
+        config = _load(system, user)
+
+        self.assertEqual((config.captain_battle_limit, config.member_battle_limit), (9, 9))
+
+    def test_新键优先于旧键(self):
+        system, user = _payloads()
+        user["每天最多局数"] = 9
+        user["队员每天最多局数"] = 2
+
+        config = _load(system, user)
+
+        self.assertEqual((config.captain_battle_limit, config.member_battle_limit), (user["队长每天最多局数"], 2))
+
+    def test_局数不是非负整数就报错用中文名(self):
+        system, user = _payloads()
+        user["队员每天最多局数"] = -1
+
+        with self.assertRaises(ConfigError) as ctx:
+            _load(system, user)
+
+        self.assertIn("队员每天最多局数", str(ctx.exception))
 
     def test_missing_user_file_is_reported_clearly(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -130,7 +160,7 @@ class ConfigSplitTests(unittest.TestCase):
     def test_missing_user_setting_is_reported_with_its_chinese_name(self):
         """报错要用使用者在文件里看到的那个名字，不是内部字段名。"""
         system, user = _payloads()
-        del user["每天最多局数"]
+        del user["队长每天最多局数"], user["队员每天最多局数"]
 
         with self.assertRaises(ConfigError) as ctx:
             _load(system, user)

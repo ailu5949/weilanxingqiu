@@ -143,8 +143,10 @@ class 英雄模板Tests(unittest.TestCase):
         （哪吒），根本轮不到兜底那一轮。**要修它还是得补一张真的 `天使_2星_朝右`。**"""
         for 后缀 in (A, B):
             身份 = self.detector.identify(_帧(后缀), slot_region_for(5, mirrored=False))
-            self.assertIsNotNone(身份)
-            self.assertEqual("哪吒", 身份.hero)
+            # 2026-10-08 雷神进库之后，金发的天使在 205748 那帧上与雷神、哪吒三家打平，领先量
+            # 不够，改成「认不出」——原来那个确信的错答（哪吒）并不更好。两种都不是天使，
+            # 补上真的 `天使_2星_朝右` 之后这条才该改成断言「是天使」。
+            self.assertTrue(身份 is None or 身份.hero == "哪吒", 身份)
 
     def test_这几个新英雄不会从老截图里冒出来(self) -> None:
         """老截图（海王/天使/孙悟空那几批）拍在这三个英雄进游戏之前，所以**一格都

@@ -19,7 +19,7 @@ from pathlib import Path
 from tests._live_config import write_pinned_user_config
 
 try:  # pragma: no cover - 装没装 Qt 是环境差异，不是分支
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtWidgets import QApplication
 
     HAS_QT = True
@@ -745,7 +745,10 @@ class SavePresetButtonTests(unittest.TestCase):
         self._section = self._window.coop_page().role_section("队员")
 
     def tearDown(self) -> None:
+        self._window.close()
         self._window.deleteLater()
+        # deleteLater 只是排队：不刷掉的话每个用例留一个活窗口，后面的用例越跑越慢（实测每条多约 1.6 秒）。
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         shutil.rmtree(self._root, ignore_errors=True)
 
     def _preset_on_disk(self) -> dict:
@@ -777,7 +780,7 @@ class SavePresetButtonTests(unittest.TestCase):
     def test_不碰用户设置(self):
         """作用域就是这一份方案。顺手把用户设置也存了的话，「只想存下打法」会变成
         一次波及全部设置的写入，而使用者刚在别的页面上改了一半。"""
-        self._window._doc.data["每天最多局数"] = 77
+        self._window._doc.data["队长每天最多局数"] = 77
         self._window._presets["队员"]["技能优先级"] = list(
             self._window._presets["队员"]["技能优先级"]
         )[::-1]
@@ -787,7 +790,7 @@ class SavePresetButtonTests(unittest.TestCase):
         on_disk = json.loads(
             (self._root / "用户设置.json").read_text(encoding="utf-8")
         )
-        self.assertNotEqual(on_disk.get("每天最多局数"), 77)
+        self.assertNotEqual(on_disk.get("队长每天最多局数"), 77)
 
     def test_存完就不再是未保存状态(self):
         self._window._presets["队员"]["技能优先级"] = list(
@@ -861,7 +864,10 @@ class DeleteLastPresetTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        self._window.close()
         self._window.deleteLater()
+        # deleteLater 只是排队：不刷掉的话每个用例留一个活窗口，后面的用例越跑越慢（实测每条多约 1.6 秒）。
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         shutil.rmtree(self._root, ignore_errors=True)
 
     def test_只剩一份时删除置灰(self):

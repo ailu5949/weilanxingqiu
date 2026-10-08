@@ -187,6 +187,15 @@ class 装配层接线Tests(unittest.TestCase):
         from wechat_helper import loop_assembly
         from wechat_helper.runtime import RuntimeController
 
+        # 这组用例测的是小程序规格下的「自动量壳」；使用者的真实配置可能选了 9:16，
+        # 那条路另有自己的测试，别让它的选择把这里带红。
+        import dataclasses
+        from wechat_helper.frame_profile import PROFILE_MINI
+        真加载 = loop_assembly.load_runtime_config
+        loop_assembly.load_runtime_config = lambda *a, **k: dataclasses.replace(
+            真加载(*a, **k), frame_profile=PROFILE_MINI
+        )
+        self.addCleanup(setattr, loop_assembly, "load_runtime_config", 真加载)
         assembled = loop_assembly.build_capture_step(RuntimeController())
         假 = self._假截图(画面)
         真截图 = loop_assembly.capture_client

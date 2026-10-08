@@ -100,6 +100,10 @@ class 指示器像素Tests(unittest.TestCase):
             for name, widget in widgets.items()
         }
         holder.deleteLater()
+        # deleteLater 只是排队：不刷掉就每个用例漏一个活窗口，后面的用例越跑越慢。
+        from PySide6.QtCore import QEvent as _QEvent
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendPostedEvents(None, _QEvent.Type.DeferredDelete)
         return image, boxes
 
     @staticmethod

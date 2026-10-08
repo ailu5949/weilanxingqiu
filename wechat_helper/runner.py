@@ -35,7 +35,7 @@ import time
 
 from PIL import Image
 
-from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome
+from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
 from wechat_helper.board_detector import SlotState
 from wechat_helper.config import TeamMode
 from wechat_helper.log_detail import detail
@@ -86,6 +86,8 @@ LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 #: `runner` 只认 `UPGRADE_SELECTION`，新增满星面板后引擎拿到的 `cards` 恒为
 #: `None`，每次弹出就直接暂停，而引擎自己的单测全是绿的。
 RECRUIT_STATES = frozenset({"RECRUIT_CHANNEL", "RECRUIT_DIFFICULTY_PICKER"})
+#: 查「每天最多局数」的页面：都是这一局还没投入任何东西的地方（见 `_check_role_limits`）。
+_ROLE_LIMIT_SEAM_STATES = frozenset({"COOP_IDLE", "TEAM_LOBBY_EMPTY"}) | RECRUIT_STATES
 
 #: 一局结束时的结算页——开启「记录战斗结果」后要留档的就是这一帧，
 #: 同时也是需要量「返回」落点的那几页。
@@ -198,7 +200,7 @@ PERSISTENT_STUCK_FRAMES = 10
 _SUCCESS_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
 
-def _build_engine(*, controller, config, slot_point, daily_progress, stamina=None):
+def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=None):
     """装出「那个引擎」——底下可能是一条流水线，也可能是两条。
 
     合作模式与日常任务共用同一个窗口、同一个主循环，由 `EngineRouter` 分派；
@@ -211,7 +213,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
     from wechat_helper.engine_router import EngineRouter
     from wechat_helper.invite_workflow import InviteEngine
     from wechat_helper.misc_workflow import MiscTaskEngine
-    from wechat_helper.daily_progress import DailyProgress
+    from wechat_helper.daily_progress import CombinedProgress, DailyProgress, role_progress_path
 
     team = TeamWorkflowEngine(
         controller=controller,
@@ -231,7 +233,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
         # 取错角色的表不会报错，只会在「第几波放」上悄悄用错另一套打法。
         mount_plan=config.roles[config.active_role].mount_plan,
         slot_point=slot_point,
-        daily_progress=daily_progress,
+        progress_by_role=progress_by_role,
         # 体力计数器。三条进副本的路共用**同一个**——各建各的会各估各的，
         # 而它的价值恰恰在于跨页、跨引擎地记住那一个读数。
         stamina=stamina,
@@ -251,6 +253,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
             controller=controller,
             settings=config.daily_tasks,
             min_confidence=config.min_state_confidence,
+            unknown_grace_seconds=config.unknown_grace_seconds,
             # 当日已兑换的罗盘个数。**必须接上**：不接的话它恒为 0，同一天里
             # 重启程序会重新买满一轮配额。
             compass_progress=DailyProgress(
@@ -296,7 +299,7 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
                 limit=1,
                 label="每日自动洗炼",
             ),
-            # 工会那三样，各自每天一次。
+            # 公会领奖计数仅留作记录；领奖按间隔复查，捐献和砍价仍每天一次。
             guild_tasks_progress=DailyProgress(
                 Path(config.daily_compass_file).with_name("每日公会任务.json"),
                 limit=1, label="每日公会任务",
@@ -315,11 +318,13 @@ def _build_engine(*, controller, config, slot_point, daily_progress, stamina=Non
         # 的话，「关掉整块只跑采矿」这个配置会静静地不生效——实机第一次跑就是
         # 这样：日志一切正常，程序在主城点了「合作模式入口」去打副本。
         coop_enabled=config.coop_enabled,
-        daily_progress=daily_progress,
+        # 路由器只用它数「打了几局」来触发日常绕道，两个角色的局数加起来算。
+        daily_progress=CombinedProgress(*progress_by_role.values()),
         # 「有人邀请我打副本」那条支路。引擎恒接上，走不走由下面两个开关决定——
         # 条件性装配会长出「两种装配方式」，而那正是最容易漂移的东西。
         invite_engine=InviteEngine(
-            daily_progress=daily_progress,
+            # 接邀请就是以队员身份开打，局数记在队员名下、也受队员局数管。
+            daily_progress=progress_by_role[TeamMode.MEMBER_JOIN],
             stamina=stamina,
             # **复用队员那份难度层名单**（使用者拍板）：接邀请就是以队员身份开打，
             # 另配一份的话两份不一致时没有任何提示。漏接这一项的表现是「筛选配了
@@ -401,6 +406,7 @@ class AutomationRunner:
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
+        play_as_captain: bool = False,
         max_unknown_captures: int = 20,
         lobby_states: frozenset[str] = LOBBY_STATES,
         recruit_states: frozenset[str] = RECRUIT_STATES,
@@ -550,6 +556,10 @@ class AutomationRunner:
         self._role_settings = dict(role_settings or {})
         #: 配置里开着「当队员」吗——没开就无处可降，只能就地停手。
         self._can_demote_to_member = can_demote_to_member
+        self._play_as_captain = play_as_captain
+        #: 队长局数用完而降成队员（跨天队长局数清零后可以自己转回来；合作券不够
+        #: 那条降级才是本次运行内不可逆的，两者分开记）。
+        self._limit_demoted = False
         self._ticket_gate = CaptainTicketGate() if ticket_detector is not None else None
         #: 已经降过一次就别再降（`apply_role` 会 `reset_session`，反复调用等于
         #: 每帧把会话清一遍，招募的幂等标记全部作废）。
@@ -568,7 +578,7 @@ class AutomationRunner:
             load_regions_config,
             load_runtime_config,
         )
-        from wechat_helper.daily_progress import DailyProgress
+        from wechat_helper.daily_progress import DailyProgress, role_progress_path
         from wechat_helper.lobby_detector import TeamLobbyDetector
         from wechat_helper.recruit_detector import RecruitDetector
         from wechat_helper.upgrade_detector import UpgradeCardDetector
@@ -621,6 +631,7 @@ class AutomationRunner:
             ACTION_CLOSE_IDLE_REWARD,
             ACTION_CLOSE_MODE_SELECT,
             ACTION_CLOSE_PURCHASE_REWARD,
+            ACTION_UNKNOWN_EDGE_BLANK,
             ACTION_CONFIRM_HIRE,
             ACTION_ENTER_ARENA,
             ACTION_PICK_ARENA_MODE,
@@ -684,6 +695,8 @@ class AutomationRunner:
             ACTION_DISMISS_SINGLE_CARD,
             # 英雄详情面板（变身术），不变的时候点两块棋盘中间的空地关掉。
             ACTION_CLOSE_HERO_DETAIL,
+            # 未知页保底：点顶部边缘空白（登记坐标，漏登记就是每帧 rejected_unregistered_action）。
+            ACTION_UNKNOWN_EDGE_BLANK,
             # 合作待机页顺手领门票：点左上角「可领取」，再点空白处关掉「恭喜获得」。
             ACTION_CLAIM_COOP_TICKET,
             ACTION_CLOSE_COOP_TICKET_REWARD,
@@ -884,9 +897,18 @@ class AutomationRunner:
                 controller=controller,
                 config=config,
                 slot_point=slot_point,
-                daily_progress=DailyProgress(
-                    config.daily_progress_file, limit=config.daily_battle_limit
-                ),
+                progress_by_role={
+                    TeamMode.CAPTAIN_RECRUIT: DailyProgress(
+                        role_progress_path(config.daily_progress_file, "队长"),
+                        limit=config.captain_battle_limit,
+                        label="队长局数",
+                    ),
+                    TeamMode.MEMBER_JOIN: DailyProgress(
+                        role_progress_path(config.daily_progress_file, "队员"),
+                        limit=config.member_battle_limit,
+                        label="队员局数",
+                    ),
+                },
                 stamina=stamina,
             ),
             stamina_detector=StaminaDetector.build(),
@@ -928,6 +950,7 @@ class AutomationRunner:
             coop_ticket_detector=CoopTicketDetector(),
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
+            play_as_captain=config.play_as_captain,
             executor=ActionExecutor.build(
                 controller,
                 point_source(tuple(config.client_size)),
@@ -1030,6 +1053,7 @@ class AutomationRunner:
         self._log_state_change(state, detection.confidence)
         self._start_archive_round(state)
         self._check_captain_tickets(frame, state)
+        self._check_role_limits(state)
 
 
         if state in OUT_OF_BATTLE_STATES:
@@ -1630,6 +1654,12 @@ class AutomationRunner:
                 min_star=t.min_star, max_star=t.max_star,
                 # 同星级按合成优先级从后往前挑：与合成读的是同一份顺序。
                 priority=self._merge_rules.merge_priority,
+                # 开着「需要相连」的英雄，相连的个体最后才变（与合成同一份开关）。
+                need_connected=[
+                    hero
+                    for hero in {s[0] for s in self._last_slots if s is not None}
+                    if self._merge_rules.for_hero(hero).need_connected
+                ],
             )
             if t.active
             else None
@@ -2141,6 +2171,58 @@ class AutomationRunner:
             "合作券（队长票）不够了，而配置里没开「当队员」：合作模式先停手，"
             "日常任务照常做（票券恢复后重启即可再当队长）"
         )
+
+    def _check_role_limits(self, state: str) -> None:
+        """按角色的「每天最多局数」收手：当前路线打满了就不再匹配合作战斗。
+
+        **只在「这一局还没投入任何东西」的页面查**（待机页、空大厅、招募频道），
+        战斗中、等队友、结算页一律不动——票与体力在开局时就扣掉了，中途离开白赔。
+
+        - 当队长打满、配置里还开着「当队员」且队员还没满 → 改当队员；
+        - 其余打满 → 暂停（没有路线可走了，`pause_daily_limit_reached`）；
+        - 因局数降成队员的，跨天队长局数清零后自己转回队长（合作券不够那条降级
+          仍是本次运行内不可逆的，不在这里转回）。
+        """
+        if state not in _ROLE_LIMIT_SEAM_STATES:
+            return
+        engine = self._team_engine()
+        progress_for = getattr(engine, "progress_for", None)
+        if progress_for is None:
+            return
+        mode = engine.team_mode
+        captain = progress_for(TeamMode.CAPTAIN_RECRUIT)
+        member = progress_for(TeamMode.MEMBER_JOIN)
+        if (
+            self._limit_demoted
+            and not self._role_switched
+            and mode is TeamMode.MEMBER_JOIN
+            and self._play_as_captain
+            and captain is not None
+            and not captain.reached_limit
+        ):
+            self._limit_demoted = False
+            self.apply_role(TeamMode.CAPTAIN_RECRUIT)
+            logger.info("新的一天，队长局数已清零：转回当队长")
+            return
+        current = captain if mode is TeamMode.CAPTAIN_RECRUIT else member
+        if current is None or not current.reached_limit:
+            return
+        if (
+            mode is TeamMode.CAPTAIN_RECRUIT
+            and self._can_demote_to_member
+            and member is not None
+            and not member.reached_limit
+        ):
+            self._limit_demoted = True
+            self.apply_role(TeamMode.MEMBER_JOIN)
+            logger.info(
+                "队长今日已打满 %s 局：不再当队长，改当队员（队员 %s 局）",
+                captain.describe(), member.describe(),
+            )
+            return
+        role = "队长" if mode is TeamMode.CAPTAIN_RECRUIT else "队员"
+        logger.info("%s今日已打满 %s 局，没有可继续的合作路线，暂停（不再匹配合作战斗）", role, current.describe())
+        self._controller.pause("pause_daily_limit_reached")
 
     def _team_engine(self):
         """底下那台合作模式引擎。生产环境隔着一层 `EngineRouter`。"""

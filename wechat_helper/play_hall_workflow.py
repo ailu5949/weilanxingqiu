@@ -117,6 +117,11 @@ class PlayHallFlow:
         self._actions = 0
         self._planet_pending = self._planet_on and not _done_today(self._planet_progress)
         self._relic_pending = self._relic_on and not _done_today(self._relic_progress)
+        if self._planet_on and not self._planet_pending:
+            logger.info(
+                "星球矿场扫荡开着，但已记录今天次数用完，本轮跳过入口"
+                "（每日星球矿场.json；跨天自动清零）"
+            )
 
     @property
     def pending(self) -> bool:
@@ -206,7 +211,7 @@ class PlayHallFlow:
         self._planet_pending = False
         if 记当天 and self._planet_progress is not None:
             self._planet_progress.record_completed()
-        logger.info("星球矿场这一趟做完了：%s", reason)
+        logger.info("星球矿场%s：%s", "这一趟做完了" if 记当天 else "本轮暂时跳过（未记完成）", reason)
 
     def _finish_relic(self, reason: str, *, 记当天: bool) -> None:
         if not self._relic_pending:
@@ -214,7 +219,7 @@ class PlayHallFlow:
         self._relic_pending = False
         if 记当天 and self._relic_progress is not None:
             self._relic_progress.record_completed()
-        logger.info("遗迹夺宝这一趟做完了：%s", reason)
+        logger.info("遗迹夺宝%s：%s", "这一趟做完了" if 记当天 else "本轮暂时跳过（未记完成）", reason)
 
     # ------------------------------------------------------------------ 回填
 

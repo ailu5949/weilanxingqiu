@@ -66,6 +66,10 @@ class 抢队节奏Tests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._page.deleteLater()
+        # deleteLater 只是排队：不刷掉就每个用例漏一个活窗口，后面的用例越跑越慢。
+        from PySide6.QtCore import QEvent as _QEvent
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendPostedEvents(None, _QEvent.Type.DeferredDelete)
 
     def _节(self) -> dict:
         return self._doc.data["合作模式"]["队员"].get("抢队节奏", {})
@@ -123,6 +127,10 @@ class 点击速度Tests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._page.deleteLater()
+        # deleteLater 只是排队：不刷掉就每个用例漏一个活窗口，后面的用例越跑越慢。
+        from PySide6.QtCore import QEvent as _QEvent
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendPostedEvents(None, _QEvent.Type.DeferredDelete)
 
     def _节(self) -> dict:
         return self._doc.data["合作模式"]["队员"].get("抢队节奏", {})

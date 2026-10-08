@@ -57,7 +57,8 @@ class 工会任务页Tests(unittest.TestCase):
         页.set_claim_tasks(True)
 
         self.assertEqual(
-            {"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": False, "砍价时间": 0},
+            {"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": False, "砍价时间": 0,
+             "检查间隔分钟": 120},
             self.doc.data["工会任务"],
         )
         self.assertEqual(1, len(收到))
@@ -68,6 +69,15 @@ class 工会任务页Tests(unittest.TestCase):
         页.set_bargain(True)
         节 = self.doc.data["工会任务"]
         self.assertEqual((True, True), (节["每日捐献"], 节["美人鱼砍价"]))
+
+    def test_领奖检查间隔可读取修改并保存(self):
+        from wechat_helper.config_io import save_document
+        page = self._页({"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": False,
+                         "检查间隔分钟": 45})
+        self.assertEqual(45, page.claim_interval_value())
+        page.set_claim_interval(120)
+        self.assertEqual(120, self.doc.data["工会任务"]["检查间隔分钟"])
+        save_document(self.doc)
 
     def test_改完能用真解析器存下去(self):
         from wechat_helper.config_io import save_document

@@ -41,8 +41,8 @@ class 待做Tests(unittest.TestCase):
     def test_都关着就不去(self):
         self.assertFalse(_流程(任务=False, 捐献=False, 砍价=False).pending)
 
-    def test_今天都做过了就不去(self):
-        self.assertFalse(
+    def test_今天做过捐献砍价_重启仍要复查任务奖励(self):
+        self.assertTrue(
             _流程(任务计数=_计数器(1), 捐献计数=_计数器(1), 砍价计数=_计数器(1)).pending
         )
 
@@ -176,7 +176,7 @@ class 禁令Tests(unittest.TestCase):
 
 class 收尾Tests(unittest.TestCase):
     def test_三样都做完就退回领地页(self):
-        流 = _流程(任务计数=_计数器(1), 捐献计数=_计数器(1), 砍价计数=_计数器(1))
+        流 = _流程(任务=False, 捐献计数=_计数器(1), 砍价计数=_计数器(1))
 
         意 = 流.step("GUILD_HOME", 0.95, _意图)
         self.assertEqual(gu.ACTION_LEAVE_GUILD, 意.action)

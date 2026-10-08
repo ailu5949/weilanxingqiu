@@ -376,6 +376,8 @@ class ActionStringCollisionTests(unittest.TestCase):
             # 在同一位置，`team_workflow` 直接 `from daily_workflow import
             # ACTION_CLOSE_MODE_SELECT` 复用，同一个对象、同一处坐标。
             "模式选择空白处",
+            # 未知页上边缘保底：两个引擎都从 `actions` 导入同一个常量，同一个对象、同一处坐标。
+            "未知页边缘空白",
             # 自动强化／自动洗炼那条支线（`gear_daily_workflow`，2026-10-05）走的
             # 就是图腾洗炼那几页，下面五个全是**同一颗物理按钮**：首页底栏第 3 格
             # 「国王」、国王视图右侧那颗「强化」、强化页底部那个「洗炼」页签，以及

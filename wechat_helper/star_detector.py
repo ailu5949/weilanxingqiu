@@ -85,6 +85,7 @@ from wechat_helper.board_detector import (
     slot_region_for,
     _sub_patch,
 )
+from wechat_helper.hero_detector import LEISHEN, looks_like_leishen
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 
 #: 对齐锚点在格内的取材范围：**下沿托板**那一窄条。
@@ -208,6 +209,13 @@ def _to_gray(frame: Image.Image) -> np.ndarray:
     if frame.size != REFERENCE_CLIENT_SIZE:
         frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
     return cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+
+
+def _as_reference(frame: Image.Image) -> Image.Image:
+    """与 `_to_gray` 同一条：先缩到参考尺度，颜色闸按参考尺度的像素量。"""
+    if frame.size != REFERENCE_CLIENT_SIZE:
+        return frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+    return frame
 
 
 def _similarity(window: np.ndarray, template: np.ndarray) -> float:
@@ -403,6 +411,7 @@ class StarDetector:
             return tuple(None for _ in board.slots)
 
         results: list[StarLevel | None] = []
+        rgb = None
         for index, state in enumerate(board.slots):
             if state is not SlotState.OCCUPIED:
                 results.append(None)
@@ -413,7 +422,15 @@ class StarDetector:
                     self._detect_gray(gray, index, identity.hero, offset, mirrored)
                 )
                 continue
-            joint = self._identify_gray(gray, index, offset, mirrored)
+            # 联合判定的候选池里，雷神的模板要先过颜色关（与 `HeroDetector` 同一条理由：
+            # 它的灰度模板会去抢妲己等英雄的格子、把领先量压到门槛以下）。
+            if rgb is None:
+                rgb = np.array(_as_reference(frame).convert("RGB"))
+            slot_region = slot_region_for(index, mirrored=mirrored)
+            joint = self._identify_gray(
+                gray, index, offset, mirrored,
+                exclude=(LEISHEN,) if not looks_like_leishen(rgb, slot_region) else (),
+            )
             results.append(
                 StarLevel(star=joint.star, score=joint.score, margin=joint.margin)
                 if joint is not None
@@ -435,7 +452,11 @@ class StarDetector:
         offset = self.estimate_offset(gray, mirrored=mirrored)
         if offset is None:
             return None
-        return self._identify_gray(gray, slot_index, offset, mirrored)
+        rgb = np.array(_as_reference(frame).convert("RGB"))
+        no_leishen = not looks_like_leishen(rgb, slot_region_for(slot_index, mirrored=mirrored))
+        return self._identify_gray(
+            gray, slot_index, offset, mirrored, exclude=(LEISHEN,) if no_leishen else ()
+        )
 
     def _identify_gray(
         self,
@@ -443,13 +464,14 @@ class StarDetector:
         slot_index: int,
         offset: tuple[int, int],
         mirrored: bool = False,
+        exclude: tuple[str, ...] = (),
     ) -> HeroStar | None:
         patch = _patch_at(gray, slot_index, offset, MATCH_TOLERANCE, mirrored)
         if patch is None:
             return None
 
         scored = sorted(
-            ((_similarity(patch, t.image), t) for t in self._templates),
+            ((_similarity(patch, t.image), t) for t in self._templates if t.hero not in exclude),
             key=lambda item: item[0],
             reverse=True,
         )

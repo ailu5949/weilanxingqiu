@@ -24,9 +24,17 @@ class 快速战斗Tests(unittest.TestCase):
         p = ap.OpponentPicker(quick_battle=True)
         self.assertEqual(ap.PICK_QUICK_LEFT, _pick(p, quick_left=True, quick_right=True))
 
-    def test_只有右边有也点(self):
-        """快速战斗是直接获胜，没有「打不过」的风险，所以右侧的也点。"""
+    def test_没换满五次_右侧有快速战斗也不点_换一批(self):
+        """右侧加分太低（使用者 2026-10-07）：没换满 5 次，不管他有没有快速战斗都不打。"""
         p = ap.OpponentPicker(quick_battle=True)
+        for _ in range(5):
+            self.assertEqual(ap.PICK_REFRESH, _pick(p, quick_right=True))
+            p.on_refreshed()
+
+    def test_换满五次后右侧有快速战斗才点(self):
+        p = ap.OpponentPicker(quick_battle=True)
+        for _ in range(5):
+            p.on_refreshed()
         self.assertEqual(ap.PICK_QUICK_RIGHT, _pick(p, quick_right=True))
 
     def test_没有就换一批_最多五次(self):

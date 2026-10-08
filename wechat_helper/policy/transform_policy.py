@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Collection, Sequence
+
+from wechat_helper.policy.board_geometry import connected_indexes
 
 #: 每局能变几次。游戏规则，不是个人打法，不进配置（与「4 星不可合成」同类）。
 MAX_TRANSFORMS_PER_BATTLE = 2
@@ -54,6 +56,7 @@ def pick_transform_slot(
     min_star: int = 3,
     max_star: int = 3,
     priority: Sequence[str] = (),
+    need_connected: Collection[str] = (),
 ) -> int | None:
     """返回该变身的格位下标；不该变时返回 ``None``。
 
@@ -67,6 +70,10 @@ def pick_transform_slot(
       （如天使，辅助，除主C外最该留着），排得越靠后的越先拿去变；不在优先级里的最先变。
       还并列就取下标最小的一格，固定的挑法让日志好对。
 
+    `need_connected`：开着「需要相连」的英雄名（使用者 2026-10-08，雷神）。**它们里已经
+    相连的个体最后才变**——相连排在星级与合成优先级之前，先变不相连的；只剩相连的才变
+    相连的。没传就与从前逐字相同。
+
     默认 `min_star = max_star = 3` 时与原来「只变 3 星、主C没 3 星才变」逐字相同。
     """
     if not main_carry:
@@ -76,7 +83,8 @@ def pick_transform_slot(
         default=0,
     )
     顺位 = {hero: i for i, hero in enumerate(priority)}
-    best: tuple[int, int, int] | None = None  # (星级, 越靠后越大的顺位, 下标)
+    相连 = {hero: connected_indexes(slots, hero) for hero in need_connected}
+    best: tuple[int, int, int, int] | None = None  # (不相连, 星级, 越靠后越大的顺位, 下标)
     for index, slot in enumerate(slots):
         if slot is None:
             continue
@@ -85,7 +93,8 @@ def pick_transform_slot(
             continue
         if not min_star <= star <= max_star or star <= 主C最高:
             continue
-        候选 = (star, 顺位.get(hero, len(priority)), index)
-        if best is None or 候选[:2] > best[:2]:
+        不相连 = 0 if index in 相连.get(hero, ()) else 1
+        候选 = (不相连, star, 顺位.get(hero, len(priority)), index)
+        if best is None or 候选[:3] > best[:3]:
             best = 候选
-    return None if best is None else best[2]
+    return None if best is None else best[3]

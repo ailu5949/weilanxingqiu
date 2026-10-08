@@ -89,6 +89,13 @@ class 通用页Tests(unittest.TestCase):
 
         self.assertNotIn("common", [k for k, _ in main_window._NAV_ITEMS])
 
+    def test_日常任务默认展示通用页签(self):
+        from wechat_helper.ui.page_daily import DailyPage
+        page = DailyPage(_文档())
+        self.addCleanup(page.deleteLater)
+        self.assertEqual("通用", page._sub_tabs.tabText(0))
+        self.assertIs(page.common_page(), page._sub_tabs.currentWidget())
+
 
 if __name__ == "__main__":
     unittest.main()

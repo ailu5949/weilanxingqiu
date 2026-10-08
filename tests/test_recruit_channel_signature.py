@@ -56,6 +56,10 @@ _列表 = (0.13, 0.205, 0.92, 0.86)
 
 
 def _载入(p: Path) -> Image.Image:
+    # cache/ 不进版本库，使用者清缓存后这两张实机留档就没了：缺了按跳过算，
+    # 不当成识别回归（出厂那张 `_旧版` 在 用户游戏截图/ 里，永远在）。
+    if not p.exists() and "cache" in p.parts:
+        raise unittest.SkipTest(f"实机留档不在：{p.name}")
     return Image.open(p).convert("RGB").resize(_参考, Image.LANCZOS)
 
 

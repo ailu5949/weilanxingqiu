@@ -50,6 +50,8 @@ FIELD_MAX_TOTAL_STAR = "总星级上限"
 FIELD_ONLY_WHEN_FULL = "棋盘未满不合成"
 #: 可以不写的那一项（`config.py:_HERO_RULE_OPTIONAL`），0 表示不限。
 FIELD_STOP_AFTER = "出现几星后停合"
+#: 同样可以不写的开关（`config.py:_HERO_RULE_OPTIONAL_FLAGS`），不写取 false。
+FIELD_NEED_CONNECTED = "需要相连"
 
 _RANGES = {
     FIELD_MAX_STAR: (1, DEFAULT_MAX_STAR),
@@ -65,14 +67,15 @@ _DEFAULTS = {
     FIELD_MAX_TOTAL_STAR: HeroMergeRule().max_total_star,
     FIELD_ONLY_WHEN_FULL: HeroMergeRule().merge_only_when_full,
     FIELD_STOP_AFTER: HeroMergeRule().stop_after_star,
+    FIELD_NEED_CONNECTED: HeroMergeRule().need_connected,
 }
 
 _COLUMNS = (
     "英雄", FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR, "几星后停合",
-    FIELD_ONLY_WHEN_FULL, "说明", "",
+    FIELD_ONLY_WHEN_FULL, FIELD_NEED_CONNECTED, "说明", "",
 )
 #: 各列的下标。列多了一项之后，散落的数字字面量最容易错位。
-_COL_SWITCH, _COL_NOTE, _COL_RESET = 5, 6, 7
+_COL_SWITCH, _COL_CONNECT, _COL_NOTE, _COL_RESET = 5, 6, 7, 8
 
 #: 英雄名单来自公共库（`game_catalog`），界面不自己扫素材——那是业务知识，
 #: 而 `ui/` 不放业务判定。留这个别名只为不改本文件里的默认参数写法。
@@ -99,6 +102,8 @@ def describe_rule(rule: dict) -> str:
     ]
     if stop_after:
         parts.append(f"出现 {stop_after} 星后停合")
+    if rule.get(FIELD_NEED_CONNECTED, _DEFAULTS[FIELD_NEED_CONNECTED]):
+        parts.append("需要相连（相连的最后才合/变）")
     return " · ".join(parts)
 
 
@@ -180,6 +185,8 @@ class HeroRulesTable(QWidget):
             "灰色的行表示这个英雄没写进配置、整组用默认值；改动其中任何一项就会把它"
             "全部设置一起写进配置。「恢复默认」把该英雄整节删掉，回到默认值。"
             "「几星后停合」：场上这个英雄只要有一个到了这个星级，它就不再合成（0 = 不限）。"
+            "「需要相连」：打开后这个英雄已经上下左右相连的个体，合成与变身的优先级放到最低"
+            "（先合、先变不相连的；雷神的电弧只在相连时才有）。"
         )
         note.setProperty("role", "dim")
         note.setWordWrap(True)
@@ -248,6 +255,13 @@ class HeroRulesTable(QWidget):
         )
         self._table.setCellWidget(row, _COL_SWITCH, self._center(switch))
 
+        connect = Switch()
+        connect.setChecked(bool(rule[FIELD_NEED_CONNECTED]))
+        connect.toggled.connect(
+            lambda on, h=hero: self._on_field_changed(h, FIELD_NEED_CONNECTED, on)
+        )
+        self._table.setCellWidget(row, _COL_CONNECT, self._center(connect))
+
         note_item = QTableWidgetItem("")
         note_item.setFlags(Qt.ItemIsEnabled)
         self._table.setItem(row, _COL_NOTE, note_item)
@@ -261,6 +275,7 @@ class HeroRulesTable(QWidget):
             "row": row,
             "spins": spins,
             "switch": switch,
+            "connect": connect,
             "reset": reset,
         }
         self._refresh_row_view(hero)
@@ -343,6 +358,7 @@ class HeroRulesTable(QWidget):
                 for field, spin in entry["spins"].items():
                     spin.setValue(int(_DEFAULTS[field]))
                 entry["switch"].setChecked(bool(_DEFAULTS[FIELD_ONLY_WHEN_FULL]))
+                entry["connect"].setChecked(bool(_DEFAULTS[FIELD_NEED_CONNECTED]))
             finally:
                 self._loading = False
         self._refresh_row_view(hero)

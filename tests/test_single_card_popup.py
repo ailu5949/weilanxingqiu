@@ -59,6 +59,12 @@ _POPUPS = (
     "孙悟空/ScreenShot_2026-09-09_142946_782.png",
     "孙悟空/ScreenShot_2026-09-09_143228_997.png",
 )
+#: 2026-10-08 雷神的套装浮窗（雷暴降临、二次清算×2）：没参与锚点取材，是三张新的留出。
+_POPUPS_雷神 = (
+    "雷神/ScreenShot_2026-10-08_174416_650.png",
+    "雷神/ScreenShot_2026-10-08_174929_387.png",
+    "雷神/ScreenShot_2026-10-08_175727_306.png",
+)
 #: 锚点取材的那一张；另外两张是留出。
 _SOURCE = "孙悟空/ScreenShot_2026-09-09_142946_782.png"
 
@@ -80,13 +86,18 @@ class 页面签名Tests(unittest.TestCase):
             with self.subTest(截图=relative):
                 self.assertEqual(STATE, self._state(_SHOTS / relative))
 
+    def test_雷神的套装浮窗也认得出(self):
+        for relative in _POPUPS_雷神:
+            with self.subTest(截图=relative):
+                self.assertEqual(STATE, self._state(_SHOTS / relative))
+
     def test_锚点只从一张取材_另两张是留出(self):
         sources = {a.source_image for a in self.signatures[STATE].anchors}
         self.assertEqual({_SOURCE}, sources)
 
     def test_别的截图都不会被认成单卡浮窗(self):
         """认错的后果是在别的页面正中点一下——选卡页上那就是选了中间那张卡。"""
-        popups = {(_SHOTS / r).resolve() for r in _POPUPS}
+        popups = {(_SHOTS / r).resolve() for r in _POPUPS + _POPUPS_雷神}
         checked = 0
         for path in sorted(_SHOTS.rglob("*.png")):
             if path.resolve() in popups:

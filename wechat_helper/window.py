@@ -429,12 +429,207 @@ def capture_client(hwnd: int, *, apply_insets: bool = True) -> Image.Image:
     return pad_top(image, _virtual_pad(bounds))
 
 
+#: 点击前后的停顿（秒）。「移到位置 → 立刻按下 → 立刻抬起」在一部分模拟器／手游助手
+#: 里会被当成没有悬停、没有停留的一下而吃掉（点击照常 `executed`，游戏什么都没发生）。
+#: 先到位、停一下再按，按住一小会儿再抬，与真人一下的节奏接近。
+# 配置差、帧率低的电脑上游戏每帧才采一次输入，按下到抬起不足一帧的点击会整个漏掉，
+# 所以按住时间取 0.12 秒（约 8 帧/秒也采得到）；一次点击多花不到 0.2 秒，而点击间隔本来是秒级。
+CLICK_HOVER_SECONDS = 0.06
+CLICK_HOLD_SECONDS = 0.12
+
+#: 同一个「盖在上面的窗口」只告警一次，免得每帧刷屏。
+_cover_warned: set[str] = set()
+
+
+def _root_window_at(sx: int, sy: int) -> int:
+    """屏幕点 (sx, sy) 最上层窗口的顶层窗口句柄；取不到返回 0。"""
+    point = wintypes.POINT(int(sx), int(sy))
+    top = user32.WindowFromPoint(point)
+    return int(user32.GetAncestor(top, 2) or top or 0)  # 2 = GA_ROOT
+
+
+def _warn_if_covered(hwnd: int, sx: int, sy: int) -> None:
+    """点击点上方盖着别的窗口时说一声（只说一次）。
+
+    **游戏窗口浮在最上层不等于点击点上没有东西盖着**：录屏浮层、别的置顶小窗、
+    透明的悬浮球都可能拦住鼠标，而那种情况下点击照常 `executed`、游戏收不到，
+    日志上一个字都看不出来——这一句就是为「点了没反应」留的线索。
+    诊断本身绝不能影响点击，所以整个包在 try 里。
+    """
+    try:
+        top = _root_window_at(sx, sy)
+        mine = int(user32.GetAncestor(hwnd, 2) or hwnd)
+        if not top or top == mine:
+            return
+        title = get_window_title(top) or f"句柄 {top}"
+        if title in _cover_warned:
+            return
+        _cover_warned.add(title)
+        logger.warning(
+            "点击点 (%s, %s) 上方盖着别的窗口「%s」，游戏很可能收不到这一下；"
+            "把它挪开或关掉（点击仍会照常发出）",
+            sx, sy, title,
+        )
+    except Exception:  # noqa: BLE001 - 诊断不能影响点击
+        return
+
+
+def _process_elevation(pid: int | None) -> bool | None:
+    """进程是不是以管理员身份运行。`pid=None` 查自己；查不到（被拒绝等）返回 None。"""
+    try:
+        # 64 位下句柄是指针宽度，不声明类型会被截成 32 位整数，OpenProcessToken 直接失败。
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        advapi32.OpenProcessToken.argtypes = (
+            wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)
+        )
+        advapi32.GetTokenInformation.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        )
+        handle = kernel32.GetCurrentProcess() if pid is None else kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(handle, 0x0008, ctypes.byref(token)):
+            return None
+        elevated = wintypes.DWORD(0)
+        size = wintypes.DWORD(0)
+        ok = advapi32.GetTokenInformation(
+            token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(size)
+        )
+        return bool(elevated.value) if ok else None
+    except Exception:  # noqa: BLE001 - 诊断不能影响点击
+        return None
+
+
+_input_path_checked = False
+
+
+def describe_input_environment(hwnd: int) -> str:
+    """第一次点击前说一句「点击要走的路是什么样的」，客户那边出问题时对着它排查。
+
+    包括：助手与游戏进程谁是管理员、DPI 感知与窗口所在屏幕的缩放、显示器个数、
+    游戏窗口是否置顶、窗口与客户区矩形、当前前台窗口。每一项都是排查「点击照常
+    executed、游戏却没反应」时要先排除的东西。
+    """
+    parts: list[str] = []
+    try:
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        parts.append(f"助手管理员={_process_elevation(None)}、游戏管理员={_process_elevation(int(pid.value))}")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        dpi = user32.GetDpiForWindow(hwnd)
+        parts.append(f"窗口 DPI={dpi}（缩放 {round(dpi / 96 * 100)}%）")
+        parts.append(f"显示器 {user32.GetSystemMetrics(80)} 个")  # SM_CMONITORS
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        topmost = bool(user32.GetWindowLongW(hwnd, -20) & 0x8)  # WS_EX_TOPMOST
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        bounds = get_client_bounds(hwnd)
+        parts.append(f"游戏置顶={topmost}")
+        parts.append(
+            f"窗口 ({rect.left},{rect.top})-({rect.right},{rect.bottom})、"
+            f"客户区 ({bounds.left},{bounds.top}) {bounds.width}x{bounds.height}"
+        )
+        parts.append(f"前台窗口={describe_foreground_window()}")
+    except Exception:  # noqa: BLE001
+        pass
+    return "点击环境：" + "；".join(parts)
+
+
+def check_input_path(hwnd: int) -> list[str]:
+    """第一次点击前查一遍「点击为什么可能发不进去」，返回要告警的话（可能为空）。
+
+    **点击照常 `executed` 而游戏毫无反应，换一台电脑就复现**，常见成因是 Windows 的
+    界面特权隔离（UIPI）：游戏／模拟器以管理员身份运行而助手没有，系统会**静默丢弃**
+    助手发出的鼠标事件，截图却照样截得到、识别照样对——所以「识别全对、点击全无效」。
+    """
+    notes: list[str] = []
+    try:
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        mine = _process_elevation(None)
+        theirs = _process_elevation(int(pid.value))
+        if mine is False and theirs is True:
+            notes.append(
+                "游戏窗口以管理员身份运行，而助手不是：Windows 会静默丢弃助手发出的鼠标点击。"
+                "请右键助手 →「以管理员身份运行」，或让游戏／模拟器不要用管理员运行"
+            )
+        elif mine is False and theirs is None:
+            notes.append(
+                "读不到游戏进程的权限信息（多半是它以管理员身份运行）：若点击一直没有效果，"
+                "请右键助手 →「以管理员身份运行」再试"
+            )
+    except Exception:  # noqa: BLE001
+        return notes
+    return notes
+
+
+_cursor_warned = False
+
+
+def _detail_click(hwnd: int, x: int, y: int, sx: int, sy: int) -> None:
+    """每一次点击的明细（只在「详细日志」打开时才看得见）：虚拟点 → 屏幕点、点击点最上层是谁。"""
+    try:
+        from wechat_helper.log_detail import detail
+
+        top = _root_window_at(sx, sy)
+        mine = int(user32.GetAncestor(hwnd, 2) or hwnd)
+        detail(
+            "点击明细：画面点 (%s, %s) → 屏幕 (%s, %s)；该点最上层窗口=%s%s",
+            x, y, sx, sy, get_window_title(top) or top, "（就是游戏）" if top == mine else "（不是游戏！）",
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _warn_if_cursor_moved(sx: int, sy: int) -> None:
+    """鼠标没有真的到目标点（多显示器缩放不一致、被安全软件拦截……）就说一次。"""
+    global _cursor_warned
+    if _cursor_warned:
+        return
+    try:
+        now = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(now)):
+            return
+        if abs(now.x - int(sx)) > 2 or abs(now.y - int(sy)) > 2:
+            _cursor_warned = True
+            logger.warning(
+                "鼠标没有移到目标点：要去 (%s, %s)，实际在 (%s, %s)。多半是多显示器缩放比例不同，"
+                "或有安全软件拦截了模拟鼠标；点击会落在别处",
+                sx, sy, now.x, now.y,
+            )
+    except Exception:  # noqa: BLE001
+        return
+
+
 def click_client_point(hwnd: int, x: int, y: int) -> None:
+    import time
+
     bounds = get_client_bounds(hwnd)
     # 先换算再按：落在补边里的点在这一步就抛错，鼠标一下都不动。
     sx, sy = _to_screen(bounds, x, y)
+    global _input_path_checked
+    if not _input_path_checked:
+        _input_path_checked = True
+        logger.info("%s", describe_input_environment(hwnd))
+        for note in check_input_path(hwnd):
+            logger.warning("%s", note)
     user32.SetCursorPos(sx, sy)
+    time.sleep(CLICK_HOVER_SECONDS)
+    _warn_if_cursor_moved(sx, sy)
+    _warn_if_covered(hwnd, sx, sy)
+    _detail_click(hwnd, x, y, sx, sy)
     user32.mouse_event(0x0002, 0, 0, 0, 0)
+    time.sleep(CLICK_HOLD_SECONDS)
     user32.mouse_event(0x0004, 0, 0, 0, 0)
 
 

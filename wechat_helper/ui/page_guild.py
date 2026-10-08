@@ -2,7 +2,7 @@
 """工会任务页：`config/用户设置.json` 的「工会任务」一节（使用者 2026-10-05）。
 
 **与「日常任务」并列、不在它下面**——左侧导航上也是同级菜单（使用者指定）。
-跑的时候跟着日常那一趟走：公会就在领地页底栏上，另开一套间隔只是多一处要调的东西。
+任务奖励按配置间隔复查，捐献和砍价仍每天一次；在安全页面跟着日常绕道执行。
 
 写法照竞技场页：读只走 `.get()`（这一节还不存在时不建键），改任何一项就把整节写全。
 """
@@ -13,13 +13,17 @@ from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QVBoxLayout, QWidg
 
 from wechat_helper.config_io import UserDocument
 from wechat_helper.ui.switch import Switch
+from wechat_helper.ui.spin import Spin
 
 _SECTION = "工会任务"
-_DEFAULTS = {"领取任务奖励": False, "每日捐献": False, "美人鱼砍价": False, "砍价时间": 0}
+_DEFAULTS = {"领取任务奖励": False, "每日捐献": False, "美人鱼砍价": False,
+             "砍价时间": 0, "检查间隔分钟": 120}
 
 _HINT = (
-    "每样每天做一次，做过就当天不再做（跨天自动清零）。跟着日常任务那一趟走，"
+    "任务奖励启动先检查一次，再按间隔复查；捐献和砍价每天一次（跨天自动清零）。"
+    "战斗、等队友和结算中途不打断，等安全页面再检查，"
     "从领地页底栏的「公会」进去。"
+    "先捐献和砍价，任务奖励放在整轮日常任务最后领取。"
 )
 
 
@@ -55,10 +59,23 @@ class GuildPage(QWidget):
             "**只点金黄的「领取」**——青绿的「前往」会跳到别的页面去",
         )
 
+        self._claim_interval = Spin()
+        self._claim_interval.setObjectName("公会领奖检查间隔分钟")
+        self._claim_interval.setRange(1, 1440)
+        self._claim_interval.setSuffix(" 分钟")
+        self._claim_interval.valueChanged.connect(
+            lambda value: self._set("检查间隔分钟", value)
+        )
+        self._row(
+            grid, 1, "检查间隔", self._claim_interval,
+            "只管任务奖励，默认 120 分钟。每趟结束后起算；重启会先检查一次。"
+            "本次进入失败也等这个间隔再试，避免连续绕道",
+        )
+
         self._donate = Switch()
         self._donate.toggled.connect(lambda on: self._set("每日捐献", on))
         self._row(
-            grid, 1, "每日捐献", self._donate,
+            grid, 2, "每日捐献", self._donate,
             "免费捐一次，再用钻石捐两次（次数写死，不可调）。"
             "**这是自动花钻石的地方**，不想花就别开",
         )
@@ -66,7 +83,7 @@ class GuildPage(QWidget):
         self._bargain = Switch()
         self._bargain.toggled.connect(lambda on: self._set("美人鱼砍价", on))
         self._row(
-            grid, 2, "美人鱼砍价", self._bargain,
+            grid, 3, "美人鱼砍价", self._bargain,
             "公会页面右下角那位美人鱼，每天砍一次价。"
             "**砍完直接返回，绝不点「我要购买」**",
         )
@@ -79,7 +96,7 @@ class GuildPage(QWidget):
             lambda _i: self._set("砍价时间", self._bargain_hour.currentData())
         )
         self._row(
-            grid, 3, "砍价时间", self._bargain_hour,
+            grid, 4, "砍价时间", self._bargain_hour,
             "几点以后才去砍。**砍价是公会里所有人一起砍同一件商品，砍得越晚价格越低**，"
             "所以可以把自己这一刀留到晚上。判据是「到点或已过点」——挂机不保证那一刻"
             "恰好在跑，所以之后的任何一轮日常都会把它做掉，每天仍只砍一次",
@@ -103,6 +120,7 @@ class GuildPage(QWidget):
         self._loading = True
         try:
             self._tasks.setChecked(bool(v["领取任务奖励"]))
+            self._claim_interval.setValue(int(v["检查间隔分钟"]))
             self._donate.setChecked(bool(v["每日捐献"]))
             self._bargain.setChecked(bool(v["美人鱼砍价"]))
             i = self._bargain_hour.findData(int(v["砍价时间"]))
@@ -116,6 +134,7 @@ class GuildPage(QWidget):
             return
         section = self._doc.data.setdefault(_SECTION, {})
         section["领取任务奖励"] = self._tasks.isChecked()
+        section["检查间隔分钟"] = self._claim_interval.value()
         section["每日捐献"] = self._donate.isChecked()
         section["美人鱼砍价"] = self._bargain.isChecked()
         section["砍价时间"] = self._bargain_hour.currentData()
@@ -134,6 +153,12 @@ class GuildPage(QWidget):
 
     def set_claim_tasks(self, on: bool) -> None:
         self._tasks.setChecked(on)
+
+    def claim_interval_value(self) -> int:
+        return self._claim_interval.value()
+
+    def set_claim_interval(self, minutes: int) -> None:
+        self._claim_interval.setValue(minutes)
 
     def set_donate(self, on: bool) -> None:
         self._donate.setChecked(on)

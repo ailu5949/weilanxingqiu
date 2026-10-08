@@ -84,20 +84,20 @@ class ConfigIoTests(unittest.TestCase):
 
     def test_changing_one_value_leaves_everything_else_alone(self):
         doc = config_io.load_document(self.user_path)
-        doc.data["每天最多局数"] = self.original["每天最多局数"] + 1
+        doc.data["队长每天最多局数"] = self.original["队长每天最多局数"] + 1
 
         self._save(doc)
 
         written = self._written()
-        self.assertEqual(written["每天最多局数"], self.original["每天最多局数"] + 1)
+        self.assertEqual(written["队长每天最多局数"], self.original["队长每天最多局数"] + 1)
         # 其余部分逐键相等：把改动的那一项还原后应当与原文完全一致。
-        written["每天最多局数"] = self.original["每天最多局数"]
+        written["队长每天最多局数"] = self.original["队长每天最多局数"]
         self.assertEqual(written, self.original)
 
     def test_save_rejects_invalid_document_and_leaves_file_untouched(self):
         """试解析失败时原文件一点没动，.tmp 也清理掉。"""
         doc = config_io.load_document(self.user_path)
-        doc.data["每天最多局数"] = -1  # 解析器要求非负整数
+        doc.data["队长每天最多局数"] = -1  # 解析器要求非负整数
 
         with self.assertRaises(ConfigError):
             self._save(doc)
@@ -112,12 +112,12 @@ class ConfigIoTests(unittest.TestCase):
     def test_save_error_message_uses_the_chinese_name_from_the_file(self):
         """报错要用使用者在文件里看到的那个中文名，不拿内部字段名说话。"""
         doc = config_io.load_document(self.user_path)
-        doc.data["每天最多局数"] = -1
+        doc.data["队长每天最多局数"] = -1
 
         with self.assertRaises(ConfigError) as caught:
             self._save(doc)
 
-        self.assertIn("每天最多局数", str(caught.exception))
+        self.assertIn("队长每天最多局数", str(caught.exception))
 
     def test_save_rejects_a_role_pointing_at_a_missing_preset(self):
         """界面若把「当前方案」改成一个不存在的名字，必须保存时就被拦下。
@@ -180,7 +180,7 @@ class ConfigIoTests(unittest.TestCase):
         """
         doc = config_io.load_document(self.user_path)
         data = self._written()
-        data["每天最多局数"] = 99
+        data["队长每天最多局数"] = 99
         self.user_path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
@@ -197,7 +197,7 @@ class ConfigIoTests(unittest.TestCase):
             doc = config_io.load_document(self.user_path)
             self.user_path.write_text(
                 json.dumps(
-                    {**self.original, "每天最多局数": attempt}, ensure_ascii=False, indent=2
+                    {**self.original, "队长每天最多局数": attempt}, ensure_ascii=False, indent=2
                 )
                 + "\n",
                 encoding="utf-8",
@@ -230,7 +230,7 @@ class ConfigIoTests(unittest.TestCase):
     def test_save_updates_the_recorded_mtime(self):
         """保存后自己写的那次不能算成外部改动。"""
         doc = config_io.load_document(self.user_path)
-        doc.data["每天最多局数"] = self.original["每天最多局数"] + 1
+        doc.data["队长每天最多局数"] = self.original["队长每天最多局数"] + 1
 
         self._save(doc)
 

@@ -35,6 +35,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Sequence
 
+from wechat_helper.policy.board_geometry import connected_indexes
+
 #: 英雄星级的默认上限。4 星是游戏里的终态，两个 4 星放在一起也不会合并。
 DEFAULT_MAX_STAR = 4
 
@@ -107,6 +109,12 @@ class HeroMergeRule:
     #: **只认读得出的星级**：读不出的不能当成「已经有了」，否则一格没认出来就把
     #: 整个英雄冻住。
     stop_after_star: int = 0
+    #: 这个英雄**要靠相连才出效果**（使用者 2026-10-08，雷神的电弧：相连、且不少于 3 个
+    #: 才爆发）。打开后，**已经相连的个体合成优先级放到最低**——先合、先变不相连的，
+    #: 相连排在星级、英雄优先级之前；实在只剩相连的才合它们。
+    #: 「相连」= 上下左右相邻（`board_geometry`）。程序不会主动挪动英雄去凑相连，
+    #: 只管不去拆已经连着的。
+    need_connected: bool = False
 
 
 @dataclass(frozen=True)
@@ -271,6 +279,7 @@ def _pick_pair(
     priority: Sequence[str],
     *,
     high_star_first: bool = False,
+    connected: Mapping[str, frozenset[int]] | None = None,
 ) -> tuple[str, int, int, int] | None:
     """按「英雄优先级 → 低星优先」挑一对，返回 ``(英雄, 星级, 格位甲, 格位乙)``。
 
@@ -280,24 +289,41 @@ def _pick_pair(
 
     `high_star_first`（冲三星）把星级提到最前面：**星级高的先合**，同星级之间
     再按英雄优先级。
+
+    `connected`：开着「需要相连」的英雄 → 它场上相连的格位。**比星级和英雄优先级都
+    靠前**：同一英雄里先挑不相连的两个，整对按「里面有几个是相连的」排——全不相连的
+    对排最前，带相连的排最后（使用者 2026-10-08）。没传就与从前逐字相同。
     """
     order = {hero: index for index, hero in enumerate(priority)}
-    ranked = [
-        (
-            (-star, order.get(hero, len(order)))
-            if high_star_first
-            else (order.get(hero, len(order)), star),
-            star,
-            indexes[0],
-            indexes[1],
-            hero,
+    connected = connected or {}
+
+    def _members(hero: str, indexes: list[int]) -> list[int]:
+        # 开着相连的英雄：不相连的个体排前面，同样不相连/相连的按下标，取前两个。
+        if hero not in connected:
+            return indexes
+        return sorted(indexes, key=lambda i: (i in connected[hero], i))
+
+    ranked = []
+    for (hero, star), indexes in pairs_by_kind.items():
+        if len(indexes) < 2:
+            continue
+        pair = _members(hero, indexes)[:2]
+        penalty = sum(1 for i in pair if i in connected.get(hero, ()))
+        ranked.append(
+            (
+                penalty,
+                (-star, order.get(hero, len(order)))
+                if high_star_first
+                else (order.get(hero, len(order)), star),
+                star,
+                pair[0],
+                pair[1],
+                hero,
+            )
         )
-        for (hero, star), indexes in pairs_by_kind.items()
-        if len(indexes) >= 2
-    ]
     if not ranked:
         return None
-    _rank, star, first, second, hero = min(ranked)
+    _penalty, _rank, star, first, second, hero = min(ranked)
     return hero, star, first, second
 
 
@@ -438,6 +464,13 @@ def decide_merge(
 
     # 冲三星：设了主C、而主C还没有 3 星。一有就回到平常的排序。
     rushing = bool(rules.main_carry) and best_star[rules.main_carry] < RUSH_TARGET_STAR
+
+    # 开着「需要相连」的英雄：场上哪些个体是相连的。**一帧算一次**，下面四处挑对共用。
+    connected = {
+        hero: connected_indexes(slots, hero)
+        for hero in on_board
+        if rules.for_hero(hero).need_connected
+    }
 
     def _stopped(hero: str, rule: HeroMergeRule) -> str | None:
         """「出现几星后停合」挡住了就返回理由。"""
@@ -623,7 +656,9 @@ def decide_merge(
         board_stuck = _board_is_stuck(total, unlocked_slots)
     僵局说明 = stuck_note or f"坐满 {total}/{unlocked_slots} 格且未开满 12"
     if board_stuck:
-        picked = _pick_pair(allowed, rules.merge_priority, high_star_first=rushing)
+        picked = _pick_pair(
+            allowed, rules.merge_priority, high_star_first=rushing, connected=connected
+        )
         if picked is not None:
             hero, star, first, second = picked
             return MergeDecision(
@@ -650,7 +685,9 @@ def decide_merge(
         # **第三档：放宽，但不碾过使用者明确配的保护。** 这一档原先直接拿
         # `mergeable` 挑，无视全部逐英雄限制——实机 2026-09-06 01:07:04 于是出现
         # 同一行日志里「破例合 暴风1星」与「暴风1星被挡（最少保留=3）」并排。
-        picked = _pick_pair(僵局可破, rules.merge_priority, high_star_first=rushing)
+        picked = _pick_pair(
+            僵局可破, rules.merge_priority, high_star_first=rushing, connected=connected
+        )
         if picked is None:
             # 最后一档：星级读不出来的格子，同英雄两个凑一对**盲拖**。
             #
@@ -667,7 +704,7 @@ def decide_merge(
             blind = {
                 键: 位 for 键, 位 in _blind_pairs(slots).items() if 键[0] not in 受保护
             }
-            picked = _pick_pair(blind, rules.merge_priority)
+            picked = _pick_pair(blind, rules.merge_priority, connected=connected)
             if picked is None:
                 # **说清是被谁的哪条设置挡住的。** 只说「凑不出任何可合的一对」
                 # 的话，使用者看到的是「棋盘满了、明明有两个暴风、程序说凑不出」
@@ -726,7 +763,9 @@ def decide_merge(
     #    代价写在测试里（`合成优先级Tests::test_优先级压过先合低星`）：高星的
     #    高优先英雄会插到低星前面，「低星便宜、能滚雪球」那条让位。没配顺序时
     #    仍然退回先合低星——`_pick_pair` 对空顺序天然就是这个行为。
-    picked = _pick_pair(allowed, rules.merge_priority, high_star_first=rushing)
+    picked = _pick_pair(
+        allowed, rules.merge_priority, high_star_first=rushing, connected=connected
+    )
     if picked is None:
         # **凑不出普通对子了，这才动幻天使**（使用者拍板 2026-08-31）。
         # 顺序写在这里就是那条策略本身：`allowed` 先挑，挑不出来才轮到万能牌。
@@ -748,20 +787,29 @@ def decide_merge(
             rejected=frozen_rejected,
         )
     hero, star, first, second = picked
+    # 开着「需要相连」的英雄要把这一点说出来：日志里看到「先合了一个相连的雷神」的人，
+    # 需要知道那是因为**已经没有不相连的了**，而不是这条规则没生效。
+    相连 = ""
+    if hero in connected:
+        连着 = sum(1 for i in (first, second) if i in connected[hero])
+        相连 = (
+            "；需要相连：挑的是不相连的两个" if not 连着
+            else f"；需要相连：已没有不相连的可合，只好动 {连着} 个相连的"
+        )
     if rushing:
         # 与平常那句**必须分得开**：看日志的人要知道这一下为什么没按优先级走。
         return MergeDecision(
             pair=(first, second),
             reason=(
                 f"合 {hero}{star}星（冲三星：主C {rules.main_carry} 还没有 "
-                f"{RUSH_TARGET_STAR} 星，先合高星，同星级按合成优先级）"
+                f"{RUSH_TARGET_STAR} 星，先合高星，同星级按合成优先级）{相连}"
             ),
             rejected=frozen_rejected,
         )
     how = "按合成优先级" if rules.merge_priority else "先合低星"
     return MergeDecision(
         pair=(first, second),
-        reason=f"合 {hero}{star}星（{how}，同英雄内先合低星）",
+        reason=f"合 {hero}{star}星（{how}，同英雄内先合低星）{相连}",
         rejected=frozen_rejected,
     )
 

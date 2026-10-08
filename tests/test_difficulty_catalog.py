@@ -66,13 +66,27 @@ class ShippedCatalogTests(unittest.TestCase):
     def test_shipped_catalog_loads(self):
         self.assertTrue(self.catalog.available)
 
-    def test_shipped_catalog_has_twenty_five_layers(self):
-        """第1~12层 + 彩虹1~13层。
+    def test_shipped_catalog_has_thirty_one_layers(self):
+        """第1~12层 + 彩虹1~19层。
 
-        2026-08-04 实机把弹框整个滚了一遍数出来的。此前写的是 17 层
-        （缺彩虹6~13层）——清单少写的层，界面根本列不出来，使用者不会知道它存在。
+        2026-08-04 实机把弹框整个滚了一遍数出来 25 层（第1~12层 + 彩虹1~13层），
+        2026-10-08 使用者要求加到彩虹19层。清单少写的层，界面根本列不出来，使用者
+        不会知道它存在。
         """
-        self.assertEqual(len(self.catalog.layers), 25)
+        self.assertEqual(len(self.catalog.layers), 31)
+
+    def test_彩虹14到19层在清单里_但还没有字模(self):
+        """**它们是静默失效的典型**：清单有、字模没有——界面置灰、`--check` 点名，
+        配了也勾不上。补一张把弹框滚到底的截图并取材之后，这条会如实变红，
+        到时把它们挪进 `_LAYERS_WITH_TEMPLATES`。"""
+        新 = tuple(f"彩虹{n}层" for n in range(14, 20))
+        for 层 in 新:
+            with self.subTest(层=层):
+                self.assertIn(层, self.catalog.layers)
+                self.assertIs(
+                    difficulty_catalog.classify_layer(层, self.catalog),
+                    LayerStatus.NO_TEMPLATE,
+                )
 
     def test_shipped_catalog_layer_names_all_match_the_config_pattern(self):
         for layer in self.catalog.layers:

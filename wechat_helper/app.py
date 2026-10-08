@@ -136,7 +136,11 @@ def describe_guild(guild: dict) -> str:
     on = [名 for 名 in ("领取任务奖励", "每日捐献", "美人鱼砍价") if guild.get(名)]
     if not on:
         return "都不做"
-    句 = "、".join(on) + "（每天一次，做过当天不再做）"
+    句 = "、".join(on)
+    if guild.get("领取任务奖励"):
+        句 += f"（任务奖励每 {guild.get('检查间隔分钟', 120)} 分钟复查，启动先检查一次）"
+    if guild.get("每日捐献") or guild.get("美人鱼砍价"):
+        句 += "（捐献与砍价每天一次，做过当天不再做）"
     时 = guild.get("砍价时间") or 0
     if guild.get("美人鱼砍价") and 时:
         句 += f"　← 砍价等到 {时} 点以后再去（砍得越晚价格越低）"
@@ -497,6 +501,7 @@ def preflight_check() -> dict:
     _guild = config.daily_tasks.guild
     report["工会任务"] = {
         "领取任务奖励": _guild.claim_tasks,
+        "检查间隔分钟": _guild.claim_interval_minutes,
         "每日捐献": _guild.donate,
         "美人鱼砍价": _guild.bargain,
         "砍价时间": _guild.bargain_after_hour,
@@ -592,9 +597,21 @@ def preflight_check() -> dict:
     )
     from wechat_helper.daily_progress import DailyProgress
 
-    report["daily_progress"] = DailyProgress(
-        config.daily_progress_file, limit=config.daily_battle_limit
-    ).describe()
+    from wechat_helper.daily_progress import role_progress_path
+
+    # 队长局数与队员局数各算各的；对应的合作模式开关没开的那一项标「（未启用）」。
+    report["daily_progress"] = "队长 {}{}　队员 {}{}".format(
+        DailyProgress(
+            role_progress_path(config.daily_progress_file, "队长"),
+            limit=config.captain_battle_limit,
+        ).describe(),
+        "" if config.play_as_captain else "（未启用）",
+        DailyProgress(
+            role_progress_path(config.daily_progress_file, "队员"),
+            limit=config.member_battle_limit,
+        ).describe(),
+        "" if (config.play_as_member or config.accept_battle_invite) else "（未启用）",
+    )
     entries = json.loads(Path(DEFAULT_MANIFEST).read_text(encoding="utf-8"))
     covered = Counter((e["英雄"], e["星级"]) for e in entries)
     report["star_template_count"] = len(entries)
@@ -1156,6 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
             f"  总星级{rule.max_total_star or '不限'}"
             f"  棋盘未满{'不合' if rule.merge_only_when_full else '照合'}"
             + (f"  出现{rule.stop_after_star}星后停合" if rule.stop_after_star else "")
+            + ("  需要相连（相连的最后才合/变）" if rule.need_connected else "")
         )
     # **顺序要单独印一行、而且要说清它两处都生效**：它原先叫「僵局合成顺序」、
     # 只在僵局里管用，这一行照旧写在①里的话，改动最大的那件事反而看不出来。
@@ -1184,7 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"今日局数：{report['daily_progress']}"
-        "　← 打满就暂停（票券还有也不打，暂停后不再截图），跨天自动清零"
+        "　← 按角色各算各的：打满就不再匹配合作战斗（队长满了且开着当队员则改当队员，都满了才暂停），票券还有也不打，跨天自动清零"
     )
     print(
         f"体力门槛：打一局 {STAMINA_PER_BATTLE} 点，领双倍再额外 {STAMINA_PER_DOUBLE_REWARD} 点"

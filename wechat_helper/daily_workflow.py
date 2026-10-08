@@ -36,9 +36,11 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 from dataclasses import replace
 
-from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
+from wechat_helper.unknown_recovery import UnknownEdgeRecovery
 from wechat_helper import arena_workflow as _arena
 from wechat_helper import friend_feed_workflow as _feed
 from wechat_helper import play_hall_workflow as _hall
@@ -353,11 +355,18 @@ class DailyTaskEngine:
         guild_tasks_progress=None,
         guild_donate_progress=None,
         guild_bargain_progress=None,
+        today=date.today,
+        unknown_grace_seconds: float = 20.0,
     ) -> None:
         self._controller = controller
         self._settings = settings
         self._min_confidence = min_confidence
         self._clock = clock
+        self._today = today
+        self._round_day = today()
+        self._unknown_grace_seconds = unknown_grace_seconds
+        self._unknown_since: float | None = None
+        self._edge_recovery = UnknownEdgeRecovery()
         #: 竞技币／挂机奖励上一次领的时刻。**只记在内存里，重启就忘。**
         #:
         #: 代价是重启之后会多领一次，而那一次最多是白点两下（没攒够就什么都没有）。
@@ -403,7 +412,7 @@ class DailyTaskEngine:
             enhance_progress=enhance_progress,
             reforge_progress=reforge_progress,
         )
-        #: 工会任务：领奖、捐献、砍价，各自每天一次（跨天清零）。
+        #: 工会任务：领奖按间隔，捐献、砍价各自每天一次（跨天清零）。
         _g = getattr(self._settings, "guild", None)
         self._guild_flow = _guild.GuildFlow(
             claim_tasks=bool(_g and _g.claim_tasks),
@@ -413,6 +422,8 @@ class DailyTaskEngine:
             donate_progress=guild_donate_progress,
             bargain_progress=guild_bargain_progress,
             bargain_after_hour=getattr(_g, "bargain_after_hour", 0) if _g else 0,
+            claim_interval_minutes=getattr(_g, "claim_interval_minutes", 120),
+            clock=self._clock,
         )
         self._state = ""
         self._state_version = 0
@@ -423,13 +434,28 @@ class DailyTaskEngine:
         """本次启动期间还认不认为身上一个罗盘都没有。"""
         return self._no_compass
 
+    def guild_tasks_due(self) -> bool:
+        """公会领奖自己的计时器，可独立触发一轮安全绕道。"""
+        return bool(self._settings.enabled and self._guild_flow.tasks_due())
+
     # ------------------------------------------------------------------ 状态
 
     def reset_round(self) -> None:
         """开一轮新的。调用方在决定「该去看一眼了」时调它。"""
+        today = self._today()
+        if today != self._round_day:
+            self._round_day = today
+            self._arena_last_at = self._idle_last_at = self._battle_last_at = None
+            self._no_compass = False
+            self._guild_flow.reset_claim_timer()
+            logger.info("新一天的日常任务重新检查；领奖间隔与本轮次数已刷新")
         self._finished = False
         self._hired = False
         self._actions_taken = 0
+        # 未知页宽限与边缘恢复预算按「一次未知页事件」算，不跨轮残留。
+        self._unknown_since = None
+        self._edge_recovery.reset()
+        self._unknown_frames = 0
         #: 主城上连着几帧没看见气泡。见 `MISSING_BADGE_FRAMES`。
         self._missing_badge_frames = 0
         #: 这一轮点过几次矿鼠之家入口。见 `MAX_ENTER_ATTEMPTS`。
@@ -545,7 +571,17 @@ class DailyTaskEngine:
             self._state_version += 1
 
         if state not in DAILY_STATES:
+            if state == "UNKNOWN" and self._unknown_grace_seconds > 0:
+                now = self._clock()
+                if self._unknown_since is None:
+                    self._unknown_since = now
+                elif now - self._unknown_since >= self._unknown_grace_seconds:
+                    self._controller.pause("pause_unknown_state")
+                    logger.warning("日常任务页面持续未知，已暂停并保留未完成任务；请查看未识别页面截图")
+                    return None
             return self._unknown_fallback(state, confidence)
+        self._unknown_since = None
+        self._edge_recovery.reset()
         self._unknown_frames = 0
         # **「上一个认得出的页面」比「这一轮还要做哪几样」准**：一轮里三条支线可能
         # 都排着队，而人只可能站在其中一条上。保底落点按它选，见 `_branch_blank_point`。
@@ -607,37 +643,16 @@ class DailyTaskEngine:
         return self._decide_mine_home(state, confidence, mine)
 
     def _unknown_fallback(self, state: str, confidence: float) -> ActionIntent | None:
-        """绕道途中认不出页面时的保底：点一下这条支线登记的空白处。
-
-        完整理由见 `UNKNOWN_BLANK_FRAMES`。**只在知道自己在哪条支线时才点**，
-        而且每一轮只点几次——点完还认不出就按原样返回 None，该暂停还是暂停。
-        """
+        """未知页连续四帧后点上边缘，两次成功后等宽限暂停，不取消排队任务。"""
         from wechat_helper.page_signatures import UNKNOWN_STATE
 
         if state != UNKNOWN_STATE:
             self._unknown_frames = 0
             return None
-        空白 = self._branch_blank_point()
-        if 空白 is None:
+        if not self._edge_recovery.observe():
             return None
-        if self._unknown_blanks >= MAX_UNKNOWN_BLANKS:
-            # **保底点完了还认不出，就把这条支线放下。** 不放下的话，下一个认得出
-            # 的页面会把人再带回去接着做，而让它认不出的那个东西还在——这一轮就在
-            # 那儿反复试到暂停为止。放下之后那一页产生的是「退出去」。
-            self._give_up_branch()
-            return None
-        self._unknown_frames += 1
-        if self._unknown_frames < UNKNOWN_BLANK_FRAMES:
-            return None
-        self._unknown_frames = 0
-        self._unknown_blanks += 1
-        logger.warning(
-            "绕道途中连着 %s 帧认不出页面，点一下「%s」试着关掉浮层"
-            "（游戏多半加了个新弹框，该补页面签名了）",
-            UNKNOWN_BLANK_FRAMES,
-            空白,
-        )
-        return self._make_intent(空白, state, confidence)
+        logger.warning("日常页面连续未知，尝试点击上边缘空白处恢复（最多两次）")
+        return self._make_intent(ACTION_UNKNOWN_EDGE_BLANK, state, confidence)
 
     def _branch_blank_point(self) -> str | None:
         """这一帧归哪条支线——据此选一个**量过的**空白落点。
@@ -654,10 +669,6 @@ class DailyTaskEngine:
         if self._feed_pending and self._last_known_state == "MINE_HOME":
             # 矿上的事做完了、正要点「好友」去喂，中间卡在一个认不出的页面上。
             return _feed.ACTION_REWARD_BLANK
-        if self._hall_pending:
-            return _hall.ACTION_RELIC_REWARD_BLANK
-        if self._guild_pending:
-            return _guild.ACTION_REWARD_BLANK
         return None
 
     def _give_up_branch(self) -> None:
@@ -668,16 +679,16 @@ class DailyTaskEngine:
         而下一轮重来一趟的代价只是白跑。
         """
         上一页 = self._last_known_state
-        理由 = f"认不出页面，保底点了 {MAX_UNKNOWN_BLANKS} 次还是认不出"
+        理由 = f"认不出页面，已尝试 {MAX_UNKNOWN_BLANKS} 次保底仍未恢复"
         if 上一页 in _feed.FEED_STATES or (self._feed_pending and 上一页 == "MINE_HOME"):
             self._feed_flow.give_up(理由)
             self._feed_pending = self._feed_flow.pending
             return
-        if 上一页 in _hall.HALL_STATES or self._hall_pending:
+        if 上一页 in _hall.HALL_STATES:
             self._hall_flow.give_up(理由)
             self._hall_pending = self._hall_flow.pending
             return
-        if 上一页 in _guild.GUILD_STATES or self._guild_pending:
+        if 上一页 in _guild.GUILD_STATES:
             self._guild_flow.give_up(理由)
             self._guild_pending = self._guild_flow.pending
 
@@ -740,6 +751,7 @@ class DailyTaskEngine:
                 logger.warning(
                     "公会入口点了 %s 次仍没进去，这一轮放弃工会任务", self._guild_actions
                 )
+                self._guild_flow.give_up("公会入口点不中")
                 self._guild_pending = False
                 self._finish_if_nothing_left()
             else:
@@ -1164,6 +1176,9 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
+            self._edge_recovery.notify(outcome)
+            return
         if intent.action in _GUILD_ACTIONS or intent.state in _guild.GUILD_STATES or (
             intent.action == _guild.ACTION_ENTER_GUILD
         ):

@@ -283,7 +283,7 @@ class 详情页认不出时的保底Tests(unittest.TestCase):
         engine, _ = self._点过英雄()
         intents = [engine.step(UNKNOWN_STATE, 0.0) for _ in range(6)]
 
-        self.assertEqual(1, sum(1 for i in intents if i is not None))
+        self.assertEqual(1, sum(1 for i in intents if i is not None and i.action == ACTION_CLOSE_HERO_DETAIL))
         self.assertTrue(engine.session.transform_gave_up)
         again = engine.step("BATTLE", 0.95, battle=_battle(10))
         self.assertTrue(again is None or again.action != ACTION_PICK_HERO)
@@ -293,7 +293,8 @@ class 详情页认不出时的保底Tests(unittest.TestCase):
 
         engine, _ = _engine()
         engine.step("BATTLE", 0.95, battle=_battle(None))
-        self.assertEqual([None] * 6, [engine.step(UNKNOWN_STATE, 0.0) for _ in range(6)])
+        intents = [engine.step(UNKNOWN_STATE, 0.0) for _ in range(6)]
+        self.assertNotIn(ACTION_CLOSE_HERO_DETAIL, [intent.action for intent in intents if intent])
 
     def test_宽限计时照旧_真卡死仍然暂停(self) -> None:
         """点了空白处之后要是还认不出（不是面板，是别的画面），宽限照常走、到点照样暂停。"""
@@ -356,7 +357,7 @@ class 门控只为空白处开口子Tests(unittest.TestCase):
     def test_放行名单就这一个_且与引擎用的是同一个名字(self) -> None:
         from wechat_helper.actions import UNKNOWN_STATE_SAFE_ACTIONS
 
-        self.assertEqual(frozenset({ACTION_CLOSE_HERO_DETAIL}), UNKNOWN_STATE_SAFE_ACTIONS)
+        self.assertEqual(frozenset({ACTION_CLOSE_HERO_DETAIL, "未知页边缘空白"}), UNKNOWN_STATE_SAFE_ACTIONS)
 
 
 class 保底经过_router_也交得出去Tests(unittest.TestCase):

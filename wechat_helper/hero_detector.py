@@ -64,7 +64,40 @@ DEFAULT_MATCH_THRESHOLD = 0.45
 #: **不要把它当成「这张模板不够好」的补丁**：上一版模板假阳确实低，可它在真的
 #: 2 星死亡骑士上只有 0.16~0.24（认不出自己人），使用者 2026-10-06 报的
 #: 「两个 2 星死亡骑士不合成」正是它。门槛按空隙取才是这件事的正解。
-HERO_MATCH_THRESHOLDS = {"死亡骑士": 0.60}
+#: 雷神（2026-10-08）：金发橙衣的精灵，灰度上与别家的浅色头发有相似之处。已知雷神格上
+#: **0.65~1.00**，而别的英雄格上雷神的灰度分最高 **0.67**（旧语料 138 张战斗帧里 4 处），
+#: 与真值重叠——灰度门槛取 0.60 只是第一道，**真正挡假阳性的是颜色闸**
+#: （`looks_like_leishen`）。
+HERO_MATCH_THRESHOLDS = {"死亡骑士": 0.60, "雷神": 0.60}
+
+LEISHEN = "雷神"
+
+
+def looks_like_leishen(rgb: np.ndarray, slot: Region) -> bool:
+    """这一格里有没有雷神那套颜色：金发橙衣（金橙）加紫色水晶锤（紫／洋红）。
+
+    **雷神的灰度模板会去抢别的英雄的格子**：它的 1 星模板在妲己格上拿到 0.57，与妲己
+    自己的 0.57 打平，领先幅度为 0，那一格当场「认不出」（`test_three_new_heroes_board`
+    三条红）。灰度对亮度线性变化免疫、也不认颜色，所以**候选资格要先过颜色**：没有
+    金橙加紫的格子，雷神的模板根本不参与——既不会赢，也不会把别人的领先量压下去。
+
+    阈值取在两簇之间：真雷神金橙 ≥0.08、紫 ≥0.02（21 个已知格），旧语料里灰度分
+    0.60~0.67 的假阳性（熊皮肤、银发英雄、紫光下的强袭、宝箱闪光）不是金橙 ≤0.01
+    就是紫 0.00。星级识别（`star_detector`）的联合判定用同一个函数。
+    """
+    height, width = rgb.shape[:2]
+    left, top, right, bottom = slot.to_pixels(width, height)
+    块 = rgb[max(0, top) : min(height, bottom), max(0, left) : min(width, right)]
+    if 块.size == 0:
+        return False
+    hsv = cv2.cvtColor(块, cv2.COLOR_RGB2HSV)
+    色相, 饱和, 亮度 = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    金橙 = ((色相 >= 15) & (色相 <= 32) & (饱和 > 120) & (亮度 > 170)).mean()
+    紫 = ((色相 >= 130) & (色相 <= 170) & (饱和 > 90) & (亮度 > 120)).mean()
+    return bool(金橙 >= _LEISHEN_GOLD_MIN and 紫 >= _LEISHEN_PURPLE_MIN)
+#: 雷神颜色闸的两条线，见 `looks_like_leishen`。真雷神最低 0.08／0.02。
+_LEISHEN_GOLD_MIN = 0.05
+_LEISHEN_PURPLE_MIN = 0.01
 
 #: 冠军必须比**别的英雄**里的最高分领先这么多，否则报「认不出」。
 #:
@@ -302,10 +335,14 @@ class HeroDetector:
         rgb: np.ndarray | None = None,
     ) -> HeroIdentity | None:
         window = self._search_window(gray, slot)
+        # 雷神的模板先过颜色关（见 `looks_like_leishen`）；没传 rgb 时无从判断，照旧参与。
+        排除雷神 = rgb is not None and not looks_like_leishen(rgb, slot)
         best: HeroIdentity | None = None
         最高分: dict[str, float] = {}
         命中框: tuple[int, int, int, int] | None = None
         for template in templates:
+            if 排除雷神 and template.hero == LEISHEN:
+                continue
             if (
                 template.image.shape[0] > window.shape[0]
                 or template.image.shape[1] > window.shape[1]

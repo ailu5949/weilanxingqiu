@@ -435,9 +435,9 @@ class 认不出页面时走好友那条支线Tests(unittest.TestCase):
         for _ in range(UNKNOWN_BLANK_FRAMES - 1):
             self.assertIsNone(e.step(UNKNOWN_STATE, 0.95))
 
-        self.assertEqual(ff.ACTION_REWARD_BLANK, e.step(UNKNOWN_STATE, 0.95).action)
+        self.assertEqual("未知页边缘空白", e.step(UNKNOWN_STATE, 0.95).action)
 
-    def test_保底点完还认不出就放弃这条支线(self):
+    def test_边缘恢复失败时保留尚未执行的喂养任务(self):
         """**不是接着喂**：下一个认得出的页面要把人带出去，否则一旦真认不出，
         这一轮会在那儿反复试到暂停为止。"""
         from wechat_helper.daily_workflow import MAX_UNKNOWN_BLANKS, UNKNOWN_BLANK_FRAMES
@@ -447,8 +447,10 @@ class 认不出页面时走好友那条支线Tests(unittest.TestCase):
         e.step("FRIEND_MINE", 0.95)
         for _ in range(MAX_UNKNOWN_BLANKS):
             for _ in range(UNKNOWN_BLANK_FRAMES):
-                e.step(UNKNOWN_STATE, 0.95)
+                intent = e.step(UNKNOWN_STATE, 0.95)
+                if intent:
+                    e.notify_result(intent, ActionOutcome.EXECUTED)
         for _ in range(UNKNOWN_BLANK_FRAMES):
             e.step(UNKNOWN_STATE, 0.95)
 
-        self.assertEqual(ff.ACTION_GO_HOME, e.step("FRIEND_MINE", 0.95).action)
+        self.assertNotEqual(ff.ACTION_GO_HOME, e.step("FRIEND_MINE", 0.95).action)

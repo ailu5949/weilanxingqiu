@@ -42,6 +42,13 @@ def _流程(*, 矿场=True, 遗迹=True, 矿场计数=None, 遗迹计数=None):
 
 
 class 待做Tests(unittest.TestCase):
+    def test_当天矿场已完成_跳过时说清楚原因(self):
+        with self.assertLogs("wechat_helper.play_hall_workflow", level="INFO") as logs:
+            flow = _流程(遗迹=False, 矿场计数=_计数器(1))
+        self.assertFalse(flow.pending)
+        self.assertIn("星球矿场", "\n".join(logs.output))
+        self.assertIn("跳过", "\n".join(logs.output))
+
     def test_两样都开着就该去(self):
         self.assertTrue(_流程().pending)
 
@@ -375,33 +382,41 @@ class 认不出页面的保底Tests(unittest.TestCase):
         from wechat_helper.page_signatures import UNKNOWN_STATE
 
         e = self._引擎()
+        e.step("RELIC_HUNT", 0.95)
         for _ in range(UNKNOWN_BLANK_FRAMES - 1):
             self.assertIsNone(e.step(UNKNOWN_STATE, 0.95), "还没等够就不该动")
 
         意图 = e.step(UNKNOWN_STATE, 0.95)
         self.assertIsNotNone(意图)
-        self.assertEqual(ph.ACTION_RELIC_REWARD_BLANK, 意图.action)
+        self.assertEqual("未知页边缘空白", 意图.action)
 
     def test_点满次数就不再点_交回去照旧暂停(self):
         from wechat_helper.daily_workflow import MAX_UNKNOWN_BLANKS, UNKNOWN_BLANK_FRAMES
         from wechat_helper.page_signatures import UNKNOWN_STATE
 
         e = self._引擎()
+        e.step("RELIC_HUNT", 0.95)
         for _ in range(MAX_UNKNOWN_BLANKS):
             for _ in range(UNKNOWN_BLANK_FRAMES):
-                e.step(UNKNOWN_STATE, 0.95)
+                intent = e.step(UNKNOWN_STATE, 0.95)
+                if intent:
+                    e.notify_result(intent, ActionOutcome.EXECUTED)
 
         for _ in range(UNKNOWN_BLANK_FRAMES * 2):
             self.assertIsNone(e.step(UNKNOWN_STATE, 0.95))
 
-    def test_不在任何支线上就不点(self):
-        """**不知道自己在哪儿就不点**——那才是「认不出也乱点」。"""
+    def test_不知道在哪条支线上也只做两次边缘恢复(self):
         from wechat_helper.daily_workflow import UNKNOWN_BLANK_FRAMES
         from wechat_helper.page_signatures import UNKNOWN_STATE
 
         e = self._引擎(玩法=False)
-        for _ in range(UNKNOWN_BLANK_FRAMES * 2):
-            self.assertIsNone(e.step(UNKNOWN_STATE, 0.95))
+        actions = []
+        for _ in range(UNKNOWN_BLANK_FRAMES * 4):
+            intent = e.step(UNKNOWN_STATE, 0.95)
+            if intent:
+                actions.append(intent.action)
+                e.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertEqual(["未知页边缘空白", "未知页边缘空白"], actions)
 
     def test_中间认出页面就重新数(self):
         """页面切换途中蹦一帧 UNKNOWN 是常态，不该攒进去。"""

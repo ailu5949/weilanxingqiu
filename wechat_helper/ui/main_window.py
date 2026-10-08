@@ -971,10 +971,22 @@ class MainWindow(QMainWindow):
         每日上限是连输时唯一拦得住继续消耗票的东西，看不到今日累计等于看不到它。"""
         try:
             config = load_runtime_config()
-            progress = DailyProgress(
-                config.daily_progress_file, limit=config.daily_battle_limit
-            )
-            return f"今日 {progress.describe()} 局"
+            from wechat_helper.daily_progress import role_progress_path
+
+            parts = []
+            if config.play_as_captain:
+                captain = DailyProgress(
+                    role_progress_path(config.daily_progress_file, "队长"),
+                    limit=config.captain_battle_limit,
+                )
+                parts.append(f"队长 {captain.describe()}")
+            if config.play_as_member or config.accept_battle_invite:
+                member = DailyProgress(
+                    role_progress_path(config.daily_progress_file, "队员"),
+                    limit=config.member_battle_limit,
+                )
+                parts.append(f"队员 {member.describe()}")
+            return "今日 " + "　".join(parts) + " 局" if parts else ""
         except Exception:  # noqa: BLE001 - 这一栏是参考信息，读不出来不该影响别的
             return ""
 

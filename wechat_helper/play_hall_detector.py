@@ -128,8 +128,8 @@ class PlayHallDetector:
         ref = _to_reference(frame)
         分 = {}
         for 脸 in ("扫荡", "挑战"):
-            found = self._matcher.locate(
-                ref, f"遗迹按钮_{脸}", RELIC_BUTTON, threshold=0.0
+            found = self._matcher.match_tolerant(
+                ref, f"遗迹按钮_{脸}", RELIC_BUTTON, threshold=0.0, padding=0.02
             )
             分[脸] = found.score if found is not None else 0.0
         高 = max(分, key=分.get)

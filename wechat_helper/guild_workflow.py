@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """工会任务：领任务奖励、每日捐献、美人鱼砍价（使用者 2026-10-05）。
 
-从领地页底栏第 5 格「公会」进去，公会页面上三处入口各做一遍，每样**每天一次**
+从领地页底栏第 5 格「公会」进去，任务奖励按间隔复查；捐献和砍价**每天一次**
 （`DailyProgress`，跨天清零）：
 
-    公会页面 ──「公会任务」→ 逐条领取 + 三个宝箱 →「恭喜获得」→ 关掉弹窗
-            ├──「每日捐献」→ 免费一次 + 钻石两次 →「恭喜获得」→ 关掉弹窗
-            └── 右下角美人鱼 → 砍价一次 →「恭喜获得」→ 返回
+    公会页面 ──「每日捐献」→ 免费一次 + 钻石两次 →「恭喜获得」→ 关掉弹窗
+            ├── 右下角美人鱼 → 砍价一次 →「恭喜获得」→ 返回
+            └── 最后「公会任务」→ 逐条领取 + 三个宝箱 → 关掉奖励／未解锁说明
 
 ## 两处必须认、不能图省事
 
@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from wechat_helper.actions import ActionIntent, ActionOutcome
 from wechat_helper.policy.guild_policy import bargain_due
@@ -58,7 +59,8 @@ ACTION_LEAVE_GUILD = "领地按钮"
 #: 本支线认得的页面。**`GUILD_REWARD` 也在里面**——公会这边的「恭喜获得」盖在
 #: 公会任务弹窗上，而那个弹窗的 5 个锚点一个都没被盖住，所以它单独立了一个状态。
 GUILD_STATES = frozenset(
-    {"GUILD_HOME", "GUILD_TASKS", "GUILD_DONATE", "GUILD_BARGAIN", "GUILD_REWARD"}
+    {"GUILD_HOME", "GUILD_TASKS", "GUILD_DONATE", "GUILD_BARGAIN", "GUILD_REWARD",
+     "GUILD_TASK_REWARD_TOOLTIP"}
 )
 
 #: 每一页怎么退出去——只给 `engine_router` 的孤儿自愈用。
@@ -68,6 +70,7 @@ ESCAPE_ACTIONS = {
     "GUILD_DONATE": ACTION_CLOSE_DONATE,
     "GUILD_BARGAIN": ACTION_BARGAIN_BACK,
     "GUILD_REWARD": ACTION_REWARD_BLANK,
+    "GUILD_TASK_REWARD_TOOLTIP": ACTION_REWARD_BLANK,
 }
 
 #: 钻石捐献每天点几次。**写死，不做成可调**，见模块说明。
@@ -82,7 +85,7 @@ _OK = (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN)
 
 
 class GuildFlow:
-    """跑一趟工会任务。三样各一个开关、各自按天记。"""
+    """跑一趟工会任务。领奖按间隔，捐献和砍价按天记。"""
 
     def __init__(
         self,
@@ -95,11 +98,16 @@ class GuildFlow:
         bargain_progress=None,
         bargain_after_hour: int = 0,
         now_hour=None,
+        claim_interval_minutes: int = 120,
+        clock=time.monotonic,
     ) -> None:
         self._tasks_on = bool(claim_tasks)
         self._donate_on = bool(donate)
         self._bargain_on = bool(bargain)
         self._tasks_progress = tasks_progress
+        self._claim_interval_minutes = claim_interval_minutes
+        self._clock = clock
+        self._tasks_last_at: float | None = None
         self._donate_progress = donate_progress
         self._bargain_progress = bargain_progress
         #: 几点以后才去砍（0 = 立即）。砍得越晚价格越低，见
@@ -125,7 +133,7 @@ class GuildFlow:
         self._chests_clicked = 0
         self._free_done = False
         self._gems_done = 0
-        self._tasks_pending = self._tasks_on and not _done_today(self._tasks_progress)
+        self._tasks_pending = self.tasks_due()
         self._donate_pending = self._donate_on and not _done_today(self._donate_progress)
         self._bargain_pending = (
             self._bargain_on
@@ -138,6 +146,17 @@ class GuildFlow:
     @property
     def pending(self) -> bool:
         return self._tasks_pending or self._donate_pending or self._bargain_pending
+
+    def tasks_due(self) -> bool:
+        """领奖按间隔复查；第一次不受旧的当天完成记录限制。"""
+        return self._tasks_on and (
+            self._tasks_last_at is None
+            or self._clock() - self._tasks_last_at >= self._claim_interval_minutes * 60
+        )
+
+    def reset_claim_timer(self) -> None:
+        """新一天在安全接缝重新检查，不受昨天的两小时间隔限制。"""
+        self._tasks_last_at = None
 
     # ------------------------------------------------------------------ 决策
 
@@ -153,19 +172,19 @@ class GuildFlow:
                 "工会那一趟连点 %s 下还没走完，收手——多半是某个坐标点不中",
                 MAX_GUILD_ACTIONS,
             )
-            self._tasks_pending = self._donate_pending = self._bargain_pending = False
+            self.give_up("动作次数达到上限")
             return 点(ESCAPE_ACTIONS[state])
 
-        if state == "GUILD_REWARD":
+        if state in ("GUILD_REWARD", "GUILD_TASK_REWARD_TOOLTIP"):
             return 点(ACTION_REWARD_BLANK)
 
         if state == "GUILD_HOME":
-            if self._tasks_pending:
-                return 点(ACTION_OPEN_TASKS)
             if self._donate_pending:
                 return 点(ACTION_OPEN_DONATE)
             if self._bargain_pending:
                 return 点(ACTION_OPEN_BARGAIN)
+            if self._tasks_pending:
+                return 点(ACTION_OPEN_TASKS)
             self.finished = True
             return 点(ACTION_LEAVE_GUILD)
 
@@ -228,9 +247,11 @@ class GuildFlow:
         if not self._tasks_pending:
             return
         self._tasks_pending = False
+        # 无论正常完成还是失败，都等间隔再试，避免立即反复绕道。
+        self._tasks_last_at = self._clock()
         if 记当天 and self._tasks_progress is not None:
             self._tasks_progress.record_completed()
-        logger.info("公会任务奖励这一趟做完了：%s", reason)
+        logger.info("公会任务奖励%s：%s", "这一趟做完了" if 记当天 else "本轮暂时跳过（未记完成）", reason)
 
     def _finish_donate(self, reason: str, *, 记当天: bool = True) -> None:
         if not self._donate_pending:
@@ -238,7 +259,7 @@ class GuildFlow:
         self._donate_pending = False
         if 记当天 and self._donate_progress is not None:
             self._donate_progress.record_completed()
-        logger.info("每日捐献这一趟做完了：%s", reason)
+        logger.info("每日捐献%s：%s", "这一趟做完了" if 记当天 else "本轮暂时跳过（未记完成）", reason)
 
     def _finish_bargain(self, reason: str, *, 记当天: bool = True) -> None:
         if not self._bargain_pending:
@@ -246,7 +267,7 @@ class GuildFlow:
         self._bargain_pending = False
         if 记当天 and self._bargain_progress is not None:
             self._bargain_progress.record_completed()
-        logger.info("美人鱼砍价这一趟做完了：%s", reason)
+        logger.info("美人鱼砍价%s：%s", "这一趟做完了" if 记当天 else "本轮暂时跳过（未记完成）", reason)
 
     # ------------------------------------------------------------------ 回填
 
@@ -254,7 +275,7 @@ class GuildFlow:
         action = intent.action
         if outcome in _PERMANENT_REJECTIONS:
             logger.warning("工会那边的动作「%s」没有登记坐标，这一趟不做了", action)
-            self._tasks_pending = self._donate_pending = self._bargain_pending = False
+            self.give_up("动作没有登记坐标")
             return
         if outcome not in _OK:
             return

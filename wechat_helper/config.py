@@ -151,11 +151,13 @@ class CommonSettings:
 class GuildSettings:
     """工会任务（使用者 2026-10-05）。**整节可缺 = 都不做。**
 
-    三样各自每天一次：领公会任务奖励、每日捐献、美人鱼砍价。
+    任务奖励按间隔复查；每日捐献、美人鱼砍价各每天一次。
     """
 
     #: 公会任务弹窗里逐条领奖 + 三个进度宝箱。
     claim_tasks: bool = False
+    #: 任务奖励可随时完成，按间隔复查；旧配置缺省两小时。
+    claim_interval_minutes: int = 120
     #: 每日捐献：免费一次 + 钻石两次（次数写死，见 `guild_workflow.GEM_DONATIONS`）。
     donate: bool = False
     #: 美人鱼砍价，每天一次。砍完**不点「我要购买」**。
@@ -570,6 +572,10 @@ class RuntimeConfig:
     frame_profile: str = "小程序窗口"
     #: 竞技场对战（用户设置「竞技场」一节）。整节可缺 = 关。
     arena: ArenaSettings = ArenaSettings()
+    #: 按角色拆开的每天最多局数（队长局数／队员局数），0 表示不限制。`daily_battle_limit`
+    #: 是旧字段，值等于队长局数，只为不动老调用方。
+    captain_battle_limit: int = 0
+    member_battle_limit: int = 0
     #: 日志要不要带明细（页面状态、动作意图、每一帧的合成决策）。
     #:
     #: **可缺省，默认关**：这一项是后加的，设成必填会让升级前写好的用户设置直接
@@ -712,7 +718,6 @@ _RUNTIME_CONFIG_REQUIRED_KEYS = (
 #: 这些名字，不要拿内部字段名去说话。
 _USER_CONFIG_REQUIRED_KEYS = (
     "演练模式",
-    "每天最多局数",
     "记录战斗结果",
     "领取双倍奖励",
     "等待队友超时秒数",
@@ -911,7 +916,7 @@ def _parse_guild(value: object) -> "GuildSettings":
 
     **它与「日常任务」并列、不在它下面**：界面上也是左侧导航的同级菜单
     （使用者 2026-10-05）。但跑的时候跟着日常那一趟走——公会就在领地页底栏上，
-    另开一套间隔只是多一处要调的东西。
+    任务奖励有独立检查间隔；捐献和砍价仍按当天完成记录判定。
     """
     if value is None:
         return GuildSettings()
@@ -934,8 +939,14 @@ def _parse_guild(value: object) -> "GuildSettings":
             f"用户设置的「{_GUILD_SECTION} → {_GUILD_BARGAIN_HOUR_KEY}」必须是 "
             f"0~{MAX_BARGAIN_HOUR} 的整数（0 = 立即购买）"
         )
+    间隔 = value.get("检查间隔分钟", 120)
+    if not _is_positive_int(间隔) or 间隔 > 1440:
+        raise ConfigError(
+            f"用户设置的「{_GUILD_SECTION} → 检查间隔分钟」必须是 1~1440 的整数"
+        )
     return GuildSettings(
         claim_tasks=value["领取任务奖励"],
+        claim_interval_minutes=间隔,
         donate=value["每日捐献"],
         bargain=value["美人鱼砍价"],
         bargain_after_hour=小时,
@@ -1071,6 +1082,9 @@ _HERO_RULE_FLAGS = ("棋盘未满不合成",)
 #: 「必须写全四项」那条挡的是半吊子配置；这一项是后加的，设成必填会让升级前
 #: 写好的方案文件直接起不来——与「坐骑技能波次可以整节缺」同一条纪律。
 _HERO_RULE_OPTIONAL = {"出现几星后停合": (0, DEFAULT_MAX_STAR)}
+#: 同样可以不写的**开关**，不写取 false。「需要相连」（使用者 2026-10-08）：打开后这个英雄
+#: 已经相连的个体合成／变身优先级最低——雷神的电弧只在相连时才有。
+_HERO_RULE_OPTIONAL_FLAGS = ("需要相连",)
 
 
 def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
@@ -1085,7 +1099,9 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
 
     expected = set(_HERO_RULE_FIELDS) | set(_HERO_RULE_FLAGS)
     missing = sorted(expected - set(value))
-    unknown = sorted(set(value) - expected - set(_HERO_RULE_OPTIONAL))
+    unknown = sorted(
+        set(value) - expected - set(_HERO_RULE_OPTIONAL) - set(_HERO_RULE_OPTIONAL_FLAGS)
+    )
     if missing:
         raise ConfigError(f"「英雄合成规则 → 英雄 → {hero}」缺少设置项：{'、'.join(missing)}")
     if unknown:
@@ -1116,12 +1132,19 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
                 f"「英雄合成规则 → 英雄 → {hero} → {flag_name}」必须是 true 或 false"
             )
 
+    for flag_name in _HERO_RULE_OPTIONAL_FLAGS:
+        if flag_name in value and not isinstance(value[flag_name], bool):
+            raise ConfigError(
+                f"「英雄合成规则 → 英雄 → {hero} → {flag_name}」必须是 true 或 false"
+            )
+
     return HeroMergeRule(
         max_star=numbers["最高星级"],
         min_keep=numbers["最少保留"],
         max_total_star=numbers["总星级上限"],
         merge_only_when_full=value["棋盘未满不合成"],
         stop_after_star=numbers["出现几星后停合"],
+        need_connected=bool(value.get("需要相连", False)),
     )
 
 
@@ -1636,9 +1659,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             "——那等于合作模式什么都不做。至少打开一个，或者把「合作模式 → 启用」关掉"
         )
 
-    limit = data["每天最多局数"]
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
-        raise ConfigError("用户设置中的「每天最多局数」必须是非负整数（0 表示不限制）")
+    captain_limit, member_limit = _parse_battle_limits(data)
 
     record_results = data["记录战斗结果"]
     if not isinstance(record_results, bool):
@@ -1668,7 +1689,9 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
 
     return {
         "dry_run": data["演练模式"],
-        "daily_battle_limit": limit,
+        "daily_battle_limit": captain_limit,
+        "captain_battle_limit": captain_limit,
+        "member_battle_limit": member_limit,
         "record_battle_results": record_results,
         "verbose_log": verbose_log,
         "claim_double_reward": data["领取双倍奖励"],
@@ -1824,6 +1847,8 @@ def load_runtime_config(
         join_pace=user["join_pace"],
         roles=user["roles"],
         daily_battle_limit=user["daily_battle_limit"],
+        captain_battle_limit=user["captain_battle_limit"],
+        member_battle_limit=user["member_battle_limit"],
         record_battle_results=user["record_battle_results"],
         verbose_log=user["verbose_log"],
         battle_result_dir=writable_path(data["battle_result_dir"]),
@@ -1838,6 +1863,39 @@ def load_runtime_config(
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
         **seconds_fields,
     )
+
+
+#: 每天最多局数的三个键。新版按角色拆成两个；旧的单个「每天最多局数」仍读得进来
+#: （两个角色都用它），免得升级前写好的用户设置起不来。
+_BATTLE_LIMIT_KEYS = ("队长每天最多局数", "队员每天最多局数")
+_LEGACY_BATTLE_LIMIT_KEY = "每天最多局数"
+
+
+def _parse_battle_limits(data: Mapping) -> tuple[int, int]:
+    """(队长局数, 队员局数)，0 表示不限制。新键优先，缺了就退回旧键；都没有就报错。
+
+    **报错用文件里的中文名**，并且要三个键都点到——只说「缺少每天最多局数」
+    会让写了新键的人找不到该补哪个。
+    """
+    def check(name: str, value) -> int:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(f"用户设置中的「{name}」必须是非负整数（0 表示不限制）")
+        return value
+
+    legacy = data.get(_LEGACY_BATTLE_LIMIT_KEY)
+    if legacy is not None:
+        legacy = check(_LEGACY_BATTLE_LIMIT_KEY, legacy)
+    limits = []
+    for key in _BATTLE_LIMIT_KEYS:
+        if key in data:
+            limits.append(check(key, data[key]))
+        elif legacy is not None:
+            limits.append(legacy)
+        else:
+            raise ConfigError(
+                f"用户设置缺少「{key}」（或旧的「{_LEGACY_BATTLE_LIMIT_KEY}」）：0 表示不限制"
+            )
+    return limits[0], limits[1]
 
 
 def _resolve_team_mode(*, play_as_captain: bool, play_as_member: bool) -> TeamMode:

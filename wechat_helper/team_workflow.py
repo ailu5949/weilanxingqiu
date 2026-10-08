@@ -83,7 +83,8 @@ from typing import Callable, Mapping
 import logging
 import time
 
-from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
+from wechat_helper.unknown_recovery import UnknownEdgeRecovery
 from wechat_helper.config import TeamMode
 #: 左下返回箭头是**三处共用的同一颗**（合作模式待机页、组队大厅、矿区页），
 #: 所以只登记一个动作名、一处坐标，权威在 `daily_workflow`。
@@ -743,6 +744,7 @@ class TeamWorkflowEngine:
         skill_priorities: tuple[SkillPriority, ...] = (),
         slot_point: Callable[[int], tuple[int, int] | None] | None = None,
         daily_progress=None,
+        progress_by_role=None,
         unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
         difficulty_layers: tuple[str, ...] = (),
         mount_plan: Mapping[str, int] | None = None,
@@ -791,6 +793,11 @@ class TeamWorkflowEngine:
         #: 只要求两件事：`reached_limit` 属性与 `record_completed()`/`describe()`
         #: 方法。用鸭子类型而不是具体类型，是为了让引擎不必知道进度存在哪、
         #: 怎么持久化——那是装配层的事。为 `None` 时完全不限制局数。
+        #: 队长局数与队员局数各一个计数器（`{TeamMode: 计数器}`）。**当前路线是谁就
+        #: 数谁、查谁**——`daily_progress` 属性按当前 `team_mode` 取，所以结算记账与
+        #: 「点挑战之前的上限闸」两处不必知道角色。没传时退回单个 `daily_progress`
+        #: （老的调用方与测试照旧）。
+        self._progress_by_role = dict(progress_by_role or {})
         self.daily_progress = daily_progress
 
         self._current_state = UNKNOWN_STATE
@@ -841,6 +848,7 @@ class TeamWorkflowEngine:
         self._chest_attempt_at: float | None = None
         #: 连续处于未知页面的起始时刻，用于宽限期判定。
         self._unknown_since: float | None = None
+        self._edge_recovery = UnknownEdgeRecovery()
         #: 本次运行被队长请离过多少次。**不随 `reset_session` 清零**——它统计的
         #: 正是"又白跑了一轮"，按轮清零就永远只会是 0 或 1，看不出反复被踢。
         self._kicked_rounds = 0
@@ -868,6 +876,19 @@ class TeamWorkflowEngine:
     def team_mode(self) -> TeamMode:
         """本引擎当前在跑的组队路线（来自 `config/runtime.json` 的 `team_mode`）。"""
         return self._team_mode
+
+    @property
+    def daily_progress(self):
+        """当前路线对应的当日局数计数器；没有按角色拆开时就是传进来的那一个。"""
+        return self._progress_by_role.get(self._team_mode, self._daily_progress)
+
+    @daily_progress.setter
+    def daily_progress(self, value) -> None:
+        self._daily_progress = value
+
+    def progress_for(self, team_mode: TeamMode):
+        """某个角色的当日局数计数器；没有按角色拆开时返回 None（调用方据此不做限制）。"""
+        return self._progress_by_role.get(team_mode)
 
     @property
     def captain_barred(self) -> bool:
@@ -1060,6 +1081,7 @@ class TeamWorkflowEngine:
         if state == UNKNOWN_STATE:
             return self._handle_unknown_state()
         self._unknown_since = None
+        self._edge_recovery.reset()
 
         if confidence < self._min_confidence:
             self._controller.pause("pause_low_confidence")
@@ -1105,19 +1127,10 @@ class TeamWorkflowEngine:
         self.reset_session()
 
     def _handle_unknown_state(self) -> ActionIntent | None:
-        """未知页面：宽限期内静静等待，超时才暂停。
+        """未知页先等连续四帧，再尝试最多两次上边缘恢复，超时仍暂停。
 
-        **原则上不产生动作**——看不懂的画面上不点（唯一例外见下面的「保底」）。放松的只是
-        「要不要停掉整个流程」：页面切换本来就会经过认不出的画面（加载页、
-        过场动画、弹窗淡入），当帧就暂停等于每次换页都要人工按键恢复。实机
-        首次真点跑通时正是这样卡住的：点完「开始挑战」进了加载页，立刻暂停。
-
-        超时仍然暂停：长时间认不出说明确实遇到了没预料到的画面，那才需要人。
-
-        保底（使用者 2026-10-04 拍板）：**刚点了英雄准备变身**之后认不出，几乎一定是
-        英雄详情面板没认出来——实机 01:43 正是这样一局停死的。此时点**一次**战场
-        空白处把面板关掉，并放弃这一局的变身（面板认不出就找不到按钮，再点只会重演）。
-        宽限计时照常走：点完之后要是还认不出，说明不是面板，到点照样暂停。
+        刚点英雄后的详情关闭优先；这条旧保底每局一次。边缘恢复次数只按成功回填计，
+        失焦、冷却等拒绝不记数。未知状态不放行其他操作。
         """
         保底 = self._transform_fallback()
 
@@ -1128,9 +1141,12 @@ class TeamWorkflowEngine:
         now = self._clock()
         if self._unknown_since is None:
             self._unknown_since = now
-            return 保底
         if now - self._unknown_since >= self._unknown_grace_seconds:
             self._controller.pause("pause_unknown_state")
+            return 保底
+        if 保底 is None and self._edge_recovery.observe():
+            logger.warning("合作页面连续未知，尝试点击上边缘空白处恢复（最多两次）")
+            return self._make_intent(ACTION_UNKNOWN_EDGE_BLANK, UNKNOWN_STATE, 0.0)
         return 保底
 
     def _transform_fallback(self) -> ActionIntent | None:
@@ -1677,6 +1693,9 @@ class TeamWorkflowEngine:
         下一次 `step` 会重新产生同一动作意图（重试）。重试期间的重复点击
         风险由 `ActionExecutor` 的冷却门控兜底。
         """
+        if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
+            self._edge_recovery.notify(outcome)
+            return
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
             return
         if intent.action == ACTION_PUBLISH_RECRUIT:

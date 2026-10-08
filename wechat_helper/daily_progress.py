@@ -101,6 +101,7 @@ class DailyProgress:
     @property
     def completed(self) -> int:
         """今天已完成的局数。"""
+        self._refresh_day()
         return self._completed
 
     @property
@@ -111,19 +112,49 @@ class DailyProgress:
     @property
     def reached_limit(self) -> bool:
         """是否已达上限。`limit` 为 0 时恒为假。"""
-        return bool(self._limit) and self._completed >= self._limit
+        return bool(self._limit) and self.completed >= self._limit
+
+    def _refresh_day(self) -> None:
+        """读之前也刷新日期；否则昨天做过的任务永远等不到再次记完成。"""
+        today = self._today()
+        if today == self._date:
+            return
+        self._date = today
+        self._completed = 0
+        self._save()
+        logger.info("%s跨天清零：%s", self._label, today)
 
     def record_completed(self) -> None:
         """记一局完成。跨天时先清零再计数，长时间挂机也能正确跨过零点。"""
-        today = self._today()
-        if today != self._date:
-            self._date = today
-            self._completed = 0
+        self._refresh_day()
         self._completed += 1
         self._save()
 
     def describe(self) -> str:
         """供日志与起飞前检查显示，例如 ``3/20``。"""
+        self._refresh_day()
         if not self._limit:
             return f"{self._completed}（不限制）"
         return f"{self._completed}/{self._limit}"
+
+
+def role_progress_path(path: str | Path, role: str) -> Path:
+    """按角色拆开的进度文件：`每日局数.json` → `每日局数_队长.json`。
+
+    旧的合并文件不迁移：它数的是两个角色混在一起的局数，拆开之后没法对账，
+    当成新的一天从 0 开始即可（最坏多打几局，与「状态文件坏了」同一个取舍）。
+    """
+    path = Path(path)
+    return path.with_name(f"{path.stem}_{role}{path.suffix}")
+
+
+class CombinedProgress:
+    """把若干个计数器的「已完成」加起来，只给「每打几局去看一眼日常」那路对账用。"""
+
+    def __init__(self, *parts) -> None:
+        self._parts = tuple(p for p in parts if p is not None)
+
+    @property
+    def completed(self) -> int:
+        return sum(p.completed for p in self._parts)
+

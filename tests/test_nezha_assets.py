@@ -81,6 +81,15 @@ _真值 = {
     ("哪吒新皮（青鸾掠影）.png", True, 5): ("青鸾掠影", 3),
     ("ScreenShot_2026-08-31_082616_796.png", True, 4): ("青鸾掠影", 3),
 }
+#: 画面上确实站着哪吒、但没有逐格标注星级的右侧格（2026-10-08 补）。原先它们被「未解锁」
+#: 那道饱和度闸误判成 LOCKED（金环光效把整格饱和度拉过线），所以「己方那半边没有别的
+#: 英雄被认成哪吒」那条从没扫到它们；闸修好之后它们成了 OCCUPIED、也认对了哪吒——
+#: 这条测试的前提（「没标注的占用格不是哪吒」）因此要让位，而不是把认对的当成误认。
+_另有哪吒 = {
+    ("哪吒原皮4星2.png", True, 9),
+    ("哪吒新皮（青鸾掠影1-2-3星）2.png.png", True, 4),
+    ("哪吒新皮（青鸾掠影1-2-3星）.png", True, 4),
+}
 #: 每个星级的模板取自哪一格。**其余全是留出集**——自比 1.000 什么也证明不了。
 _取材 = {
     ("哪吒原皮1星2星.png", True, 8),
@@ -167,7 +176,9 @@ class 哪吒模板Tests(unittest.TestCase):
                 continue
             snap = board.detect(im, mirrored=True)
             for i, 状态 in enumerate(snap.slots):
-                if 状态 is not SlotState.OCCUPIED or (名, True, i) in _真值:
+                if 状态 is not SlotState.OCCUPIED:
+                    continue
+                if (名, True, i) in _真值 or (名, True, i) in _另有哪吒:
                     continue
                 got = self.detector.identify(im, _格(True, i))
                 with self.subTest(截图=名, 格=i):

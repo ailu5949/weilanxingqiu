@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Callable
 import gc
 import logging
+import time
 
 from PIL import Image
 
@@ -28,6 +29,48 @@ logger = logging.getLogger(__name__)
 #: （人解锁桌面就好了），而内存耗尽可能是内核泄漏，根本不会自愈——一条闩死之后
 #: 日志就是一片空白，而它解释的正是「接下来几小时什么都不会发生」。
 MEMORY_WARN_INTERVAL_MS = 5 * 60 * 1000
+
+
+class FramePerf:
+    """每一帧的耗时统计，定期在日志里说一句（排查「客户电脑很卡、点了没反应」用）。
+
+    **只记账和说话，不影响任何决策。** 每 `REPORT_EVERY` 帧一条 INFO：截图、识别+决策
+    的平均与最慢耗时。平均每帧超过 `SLOW_FRAME_SECONDS` 时另打一条 WARNING（每次启动
+    只打一次）——配置差的电脑上游戏帧率低、点击容易被漏掉，那时第一该看的就是这个数。
+    """
+
+    REPORT_EVERY = 100
+    SLOW_FRAME_SECONDS = 1.5
+
+    def __init__(self) -> None:
+        self._n = 0
+        self._cap = 0.0
+        self._tick = 0.0
+        self._worst = 0.0
+        self._warned = False
+
+    def note(self, capture_seconds: float, tick_seconds: float) -> None:
+        self._n += 1
+        self._cap += capture_seconds
+        self._tick += tick_seconds
+        self._worst = max(self._worst, capture_seconds + tick_seconds)
+        if self._n < self.REPORT_EVERY:
+            return
+        n = self._n
+        cap, tick, worst = self._cap / n, self._tick / n, self._worst
+        self._n, self._cap, self._tick, self._worst = 0, 0.0, 0.0, 0.0
+        logger.info(
+            "性能：近 %s 帧平均 截图 %.0f ms、识别+决策 %.0f ms，最慢一帧 %.0f ms",
+            n, cap * 1000, tick * 1000, worst * 1000,
+        )
+        if not self._warned and cap + tick > self.SLOW_FRAME_SECONDS:
+            self._warned = True
+            logger.warning(
+                "本机处理一帧平均要 %.1f 秒，电脑偏慢：游戏帧率低时点击容易被漏掉。"
+                "可以降低模拟器／游戏画质与分辨率、关掉别的占资源的程序，"
+                "或在 runtime.json 里调大截图间隔",
+                cap + tick,
+            )
 
 
 class CaptureLoopStep:
@@ -58,6 +101,7 @@ class CaptureLoopStep:
         #: 这一段截图故障说过了没有。**每帧刷一行的话，人回来看到的是几千行
         #: 同样的话，真正的线索被冲掉**；而闩不复位的话，第二段故障就彻底静默了。
         self._capture_warned = False
+        self._perf = FramePerf()
         #: 上一次为「内存不足」记日志的时刻（毫秒）；`None` = 当前不在这段故障里。
         #: 与 `_capture_warned` 是布尔闩不同，这里要记时刻——见
         #: `MEMORY_WARN_INTERVAL_MS` 上面那段。
@@ -127,6 +171,7 @@ class CaptureLoopStep:
             logger.exception("找窗口或切前台时发生异常：%s", exc)
             return None
 
+        began = time.perf_counter()
         try:
             frame = self._capture(hwnd)
         except MemoryError as exc:
@@ -158,10 +203,12 @@ class CaptureLoopStep:
             self._capture_warned = False
             logger.info("截图恢复正常")
 
+        captured = time.perf_counter()
         try:
             if self._on_frame is not None:
                 self._on_frame(frame)
             result = self._tick(frame, self._clock())
+            self._perf.note(captured - began, time.perf_counter() - captured)
         except MemoryError as exc:
             # 实机 2026-08-11 14:09:40 就死在这里（`page_signatures.classify` →
             # `pil_to_gray_ndarray` → `np.array`）。查下来**不是本程序占太多**：

@@ -36,8 +36,9 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 
-from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
 from wechat_helper.daily_workflow import (
     ACTION_BACK_ARROW,
     DAILY_STATES,
@@ -136,6 +137,7 @@ class EngineRouter:
         misc_engine=None,
         misc_active: bool = False,
         controller=None,
+        today=date.today,
     ) -> None:
         self._team = team_engine
         self._daily = daily_engine
@@ -152,6 +154,8 @@ class EngineRouter:
         #: 允许为 `None`（不少测试直接拼装 router），那时孤儿只记日志不暂停。
         self._controller = controller
         self._clock = clock
+        self._today = today
+        self._checked_day = today()
         #: 「打了几局」直接跟着既有的每日进度走，**不另数一遍**。两处各数各的话，
         #: 迟早会出现一处漏记而另一处照记的分歧日，而这类分歧没有任何报错。
         self._daily_progress = daily_progress
@@ -428,7 +432,9 @@ class EngineRouter:
                                      invite_dialog=invite_dialog, arena=arena)
 
         if state in DETOUR_SEAM_STATES and self._detour_due():
-            if self._startup_round_pending:
+            if self._today() != self._checked_day:
+                logger.info("跨天重新检查日常任务：从「%s」安全绕道，新一天的次数重新计算", state)
+            elif self._startup_round_pending:
                 # 常规那句写的是「距上次 N 分钟、打了 N 局」，开机这一趟两个数都是 0，
                 # 照原样印出来是「距上次 0 分钟、打了 0 局」——看着像 bug，而不像
                 # 「按你配的先做一遍」。
@@ -441,7 +447,7 @@ class EngineRouter:
                     state,
                 )
             self._detouring = True
-            self._daily.reset_round()
+            self._start_daily_round()
             return self._back_arrow(state, confidence)
 
         if state in _DAILY_ONLY_STATES:
@@ -653,7 +659,7 @@ class EngineRouter:
         shop=None, member_waiting=None, result=None, invite_dialog=None, arena=None,
     ) -> ActionIntent | None:
         """绕道途中。日常任务的页面交给它，路上那几页点返回箭头。"""
-        if state in _DAILY_STATES:
+        if state in _DAILY_STATES or state == UNKNOWN_STATE:
             intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
                              planet=self._planet, relic=self._relic,
                              guild_tasks=self._guild_tasks,
@@ -674,7 +680,7 @@ class EngineRouter:
         """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""
         if self._daily.finished and self._detour_due():
             self._reset_budget()
-            self._daily.reset_round()
+            self._start_daily_round()
         return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
                              planet=self._planet, relic=self._relic,
                              guild_tasks=self._guild_tasks,
@@ -687,7 +693,7 @@ class EngineRouter:
         self._sync_games()
 
         if self._detouring:
-            if state in _DAILY_STATES:
+            if state in _DAILY_STATES or state == UNKNOWN_STATE:
                 intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
                              planet=self._planet, relic=self._relic,
                              guild_tasks=self._guild_tasks,
@@ -704,7 +710,7 @@ class EngineRouter:
             # 已经花了材料洗出来的好属性。
             logger.info("该去看一眼日常任务了，先把洗炼放下（当前停在「%s」）", state)
             self._detouring = True
-            self._daily.reset_round()
+            self._start_daily_round()
             self._misc.leave()
         # **`hit_dialog` 一个分支都不能漏。** 这一句是主路径（日常任务开着、
         # 没在绕道、也不到点），先前漏了它，于是量出来的弹框按钮坐标到不了
@@ -722,6 +728,8 @@ class EngineRouter:
         return intent
 
     def _detour_due(self) -> bool:
+        if self._today() != self._checked_day:
+            return True
         if self._startup_round_pending:
             # 开机第一趟：不看时间也不看局数。两个计时器都从启动那一刻起算，按常规
             # 判定的话刚开机反而一定不去看矿，非要先打满一个间隔——正好和使用者要的
@@ -732,6 +740,8 @@ class EngineRouter:
             return True
         if not self._settings.enabled:
             return False
+        if getattr(self._daily, "guild_tasks_due", lambda: False)():
+            return True
         return detour_due(
             elapsed_seconds=self._clock() - self._last_check_at,
             games_since=self._games_since_check,
@@ -760,6 +770,11 @@ class EngineRouter:
         self._last_check_at = self._clock()
         self._games_since_check = 0
 
+    def _start_daily_round(self) -> None:
+        # 记开始日期；昨天开始的任务今天结束时不能当成今天已检查完一轮。
+        self._checked_day = self._today()
+        self._daily.reset_round()
+
     def _back_arrow(self, state: str, confidence: float) -> ActionIntent:
         # 记下这一下用的标识，让 `current_state`/`state_version` 本帧报同一个。
         self._handoff = (state, self._team.state_version)
@@ -785,6 +800,9 @@ class EngineRouter:
         产生，落到哪台引擎名下都不对。次数只能按执行结果计——门控拒绝时那一下
         根本没发出去，照它计数的话窗口失焦几秒就把重试次数耗光。
         """
+        if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
+            self._active.notify_result(intent, outcome)
+            return
         if self._invite is not None and intent.action in _INVITE_ACTIONS:
             self._invite.notify_result(intent, outcome)
             return

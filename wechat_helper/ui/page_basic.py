@@ -123,17 +123,32 @@ class BasicPage(QWidget):
             "开启后只把判断结果写进日志，不执行任何点击，用来核对规则与坐标是否正确",
         )
 
-        self._daily_limit = Spin()
-        # 0 直接显示成「不限制」，比显示 0 再靠旁边一句说明去解释更直接。
-        self._daily_limit.setRange(0, 999)
-        self._daily_limit.setSpecialValueText("不限制")
-        self._daily_limit.setSuffix(" 局")
-        self._daily_limit.valueChanged.connect(
-            lambda value: self._set_value("每天最多局数", value)
+        # 局数按角色拆成两个：对应的合作模式开关开着才按它限制，打满就不再匹配
+        # 合作战斗。0 直接显示成「不限制」。**每个数字框都要接上信号**——漏接的
+        # 框看着能编辑、值却停在屏幕上（有扫源码的测试守着）。
+        self._captain_limit = Spin()
+        self._captain_limit.setRange(0, 999)
+        self._captain_limit.setSpecialValueText("不限制")
+        self._captain_limit.setSuffix(" 局")
+        self._captain_limit.valueChanged.connect(
+            lambda value: self._set_value("队长每天最多局数", value)
+        )
+        self._member_limit = Spin()
+        self._member_limit.setRange(0, 999)
+        self._member_limit.setSpecialValueText("不限制")
+        self._member_limit.setSuffix(" 局")
+        self._member_limit.valueChanged.connect(
+            lambda value: self._set_value("队员每天最多局数", value)
         )
         self._row(
-            grid, 1, "每天最多局数", self._daily_limit,
-            "打满就停手，票券还有也不打（连输时这是唯一拦得住继续消耗票的东西）；跨天自动清零",
+            grid, 1, "队长每天最多局数", self._captain_limit,
+            "「当队长」开着时生效：打满就不再当队长（有「当队员」且队员没满就改当队员），"
+            "票券还有也不打；跨天自动清零",
+        )
+        self._row(
+            grid, 2, "队员每天最多局数", self._member_limit,
+            "「当队员」或「接受战斗邀请」开着时生效：打满就不再抢队、不再接邀请；"
+            "队长与队员各算各的，跨天自动清零",
         )
 
         self._record_results = Switch()
@@ -141,7 +156,7 @@ class BasicPage(QWidget):
             lambda on: self._set_value("记录战斗结果", on)
         )
         self._row(
-            grid, 2, "记录战斗结果", self._record_results,
+            grid, 3, "记录战斗结果", self._record_results,
             "每局打完把结算页存一张到 战斗记录/年-月-日/；关掉则完全不写盘（一天几十局就是几十张图）",
         )
 
@@ -150,7 +165,7 @@ class BasicPage(QWidget):
             lambda on: self._set_value("领取双倍奖励", on)
         )
         self._row(
-            grid, 3, "领取双倍奖励", self._double_reward,
+            grid, 4, "领取双倍奖励", self._double_reward,
             "胜利结算是否领双倍。默认关：它会额外消耗每日次数",
         )
 
@@ -160,7 +175,7 @@ class BasicPage(QWidget):
             lambda on: self._set_value("详细日志", on)
         )
         self._row(
-            grid, 4, "详细日志", self._verbose_log,
+            grid, 5, "详细日志", self._verbose_log,
             "关着时只留「结果」：点成了什么、合成了什么、这一局完了、为什么停手。"
             "打开再加上「明细」（现在停在哪一页、这一帧为什么没合成）——查问题时才用，"
             "平时一局能刷出几百行。警告与错误不受这个开关影响",
@@ -279,7 +294,10 @@ class BasicPage(QWidget):
         self._loading = True
         try:
             self._dry_run.setChecked(bool(data.get("演练模式", False)))
-            self._daily_limit.setValue(int(data.get("每天最多局数", 0)))
+            # 新键优先；只有旧的「每天最多局数」时两个角色都显示它（与解析一致）。
+            legacy = int(data.get("每天最多局数", 0))
+            self._captain_limit.setValue(int(data.get("队长每天最多局数", legacy)))
+            self._member_limit.setValue(int(data.get("队员每天最多局数", legacy)))
             self._record_results.setChecked(bool(data.get("记录战斗结果", False)))
             self._double_reward.setChecked(bool(data.get("领取双倍奖励", False)))
             # 可缺省、默认关：升级前写好的配置里没有这一项，它不该因此变成开着。

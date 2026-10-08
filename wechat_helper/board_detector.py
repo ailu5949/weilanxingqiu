@@ -141,6 +141,19 @@ _BODY_Y0, _BODY_Y1 = 0.05, 0.70
 #: 纹理 0.143~0.145，真英雄 0.129~0.168，**区间重叠，不是调阈值能解决的**。
 DEFAULT_SCENERY_SATURATION = 88.0
 
+#: 整格里「亮的暖色饱和像素」（金、橙、粉紫）占比到这个数，就说明站着一个鲜艳的精灵，
+#: **不能当布景**。
+#:
+#: 饱和度那道闸的前提是「台座是灰的，英雄顶多把整格拉到 79」。**雷神打破了它**
+#: （2026-10-08）：金发橙衣加电弧光效，整格平均饱和度 75~123，与未解锁的水面
+#: 96.6~110.9 重叠——实测 21 个已知雷神格有 15 个被判成未解锁，于是场上英雄数少算、
+#: 雷神永远合不了。分开它们的是**颜色**：水面与机关塔是蓝的，暖色亮像素占比最高
+#: 0.03（三种地图 27 个未解锁格）；雷神最低 0.20，间隔 0.17，取 0.10。
+#:
+#: 误判方向是安全的一侧：真布景若混进暖色而被当成「有英雄」，会在 runner 那条
+#: 「整局认不出身份的占用格按布景算」里被兜住（`SCENERY_UNIDENTIFIED_FRAMES`）。
+DEFAULT_WARM_SPRITE_RATIO = 0.10
+
 #: 空台座模板的取材截图与格位（该格在此截图中确定为空）。
 DEFAULT_TEMPLATE_IMAGE = Path(__file__).resolve().parent.parent / "状态" / "召唤前_未召唤英雄.png"
 _TEMPLATE_SLOT_INDEX = 6  # 第 4 行中列，在参考截图中确定为空台座
@@ -234,11 +247,13 @@ class BoardDetector:
         unlock_threshold: float = DEFAULT_UNLOCK_THRESHOLD,
         occupied_threshold: float = DEFAULT_OCCUPIED_THRESHOLD,
         scenery_saturation: float = DEFAULT_SCENERY_SATURATION,
+        warm_sprite_ratio: float = DEFAULT_WARM_SPRITE_RATIO,
     ) -> None:
         self._edge_templates = edge_templates
         self._unlock_threshold = unlock_threshold
         self._occupied_threshold = occupied_threshold
         self._scenery_saturation = scenery_saturation
+        self._warm_sprite_ratio = warm_sprite_ratio
 
     @classmethod
     def build(
@@ -296,14 +311,21 @@ class BoardDetector:
             frame = frame.convert("RGB").resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
         rgb = np.array(frame.convert("RGB"))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        saturation = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[:, :, 1]
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        saturation = hsv[:, :, 1]
+        hue, value = hsv[:, :, 0], hsv[:, :, 2]
+        warm = (
+            ((hue <= 35) | (hue >= 140)) & (saturation > 90) & (value > 150)
+        ).astype(np.float32)
         states = tuple(
-            self._classify(gray, saturation, self.slot_region(index, mirrored=mirrored))
+            self._classify(
+                gray, saturation, self.slot_region(index, mirrored=mirrored), warm
+            )
             for index in range(len(CANDIDATE_SLOTS))
         )
         return BoardSnapshot(slots=states)
 
-    def _classify(self, gray, saturation, region: Region) -> SlotState:
+    def _classify(self, gray, saturation, region: Region, warm=None) -> SlotState:
         # **先看饱和度**：合作模式里还没解锁的格子什么都不画，直接露出背后的水面
         # 与蓝色机关塔，而分类器下一步的「纹理够高就是有英雄」分不开它们——塔楼
         # 纹理 0.143~0.145，真英雄 0.129~0.168，区间重叠，调阈值无解（模块说明里
@@ -314,7 +336,12 @@ class BoardDetector:
         # 或站着人）最高 79.0，未解锁的最低 96.6，中间空着 17.6，没有重叠。
         sat = float(_sub_patch(saturation, region, 0.0, 1.0, 0.0, 1.0, None).mean())
         if sat >= self._scenery_saturation:
-            return SlotState.LOCKED
+            # 鲜艳的精灵（雷神）也会把整格饱和度拉过线，靠暖色亮像素占比分开，
+            # 见 `DEFAULT_WARM_SPRITE_RATIO`。没传 `warm` 时与从前逐字相同。
+            if warm is None or float(
+                _sub_patch(warm, region, 0.0, 1.0, 0.0, 1.0, None).mean()
+            ) < self._warm_sprite_ratio:
+                return SlotState.LOCKED
 
         body = _sub_patch(gray, region, 0.0, 1.0, _BODY_Y0, _BODY_Y1, None)
         texture = float((body.astype(np.float32) / 255.0).std())

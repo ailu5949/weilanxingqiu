@@ -69,6 +69,9 @@ def pin_feature_switches(user: dict) -> dict:
         section = user.get(节)
         if isinstance(section, dict) and 键 in section:
             section[键] = 值
+    # 「画面规格」是使用者按自己的窗口选的（小程序／9:16），可缺省 = 小程序窗口；
+    # 钉回缺省，免得「首帧量壳」这类只在小程序规格下成立的用例跟着使用者的选择红。
+    user.pop("画面规格", None)
     return user
 
 

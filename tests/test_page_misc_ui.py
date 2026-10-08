@@ -141,6 +141,10 @@ class MiscPageTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._page.deleteLater()
+        # deleteLater 只是排队：不刷掉就每个用例漏一个活窗口，后面的用例越跑越慢。
+        from PySide6.QtCore import QEvent as _QEvent
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendPostedEvents(None, _QEvent.Type.DeferredDelete)
 
     def _section(self) -> dict:
         return self._doc.data.get("杂项任务", {})
@@ -408,14 +412,19 @@ class MiscPageNavTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._window.deleteLater()
+        # deleteLater 只是排队：不刷掉就每个用例漏一个活窗口，后面的用例越跑越慢。
+        from PySide6.QtCore import QEvent as _QEvent
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendPostedEvents(None, _QEvent.Type.DeferredDelete)
 
     def test_导航里有杂项任务(self):
         self.assertIn("misc", self._window.nav_keys())
 
     def test_杂项任务夹在日常任务与运行日志之间(self):
         keys = self._window.nav_keys()
-        self.assertEqual(
-            keys.index("misc"), keys.index("daily") + 1,
+        # 日常任务之后、运行日志之前；中间可以夹别的流水线页（工会任务、竞技场）。
+        self.assertGreater(
+            keys.index("misc"), keys.index("daily"),
             "放在合作模式下面会让人以为它是合作模式的一部分",
         )
         self.assertEqual(keys.index("log"), keys.index("misc") + 1)

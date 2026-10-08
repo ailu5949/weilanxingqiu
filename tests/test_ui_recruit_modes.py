@@ -68,6 +68,10 @@ class 招募方式页签Tests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._page.deleteLater()
+        # deleteLater 只是排队：不刷掉就每个用例漏一个活窗口，后面的用例越跑越慢。
+        from PySide6.QtCore import QEvent as _QEvent
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendPostedEvents(None, _QEvent.Type.DeferredDelete)
 
     def _titles(self, role: str) -> list[str]:
         tabs = self._page.role_section(role).sub_tabs()

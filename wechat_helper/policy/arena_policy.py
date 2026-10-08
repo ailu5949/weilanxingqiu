@@ -56,7 +56,9 @@ class OpponentPicker:
         if not self._quick_exhausted:
             if quick_left:
                 return PICK_QUICK_LEFT
-            if quick_right:
+            # 最右侧那位加分太低（使用者 2026-10-07）：没换满 5 次之前，不管他有没有快速战斗
+            # 一律不打，宁可换一批；换满之后才允许打右侧（含快速战斗）。
+            if quick_right and self.refreshes >= MAX_REFRESHES:
                 return PICK_QUICK_RIGHT
             if self.refreshes < MAX_REFRESHES:
                 return PICK_REFRESH
