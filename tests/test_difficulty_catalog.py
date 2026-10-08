@@ -30,13 +30,14 @@ from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS, _LAYER_SAMPLES
 #: 加了畸形层名时当场发现，而不是等到启动才被解析器拦下。
 _LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 
-#: 当前确实有字模的层——**游戏里那 25 层全都有**（第1~12层 + 彩虹1~13层）。
+#: 当前确实有字模的层：第1~12层 + 彩虹1~17层（2026-10-09 又补了 14~17，取自手机截图）。
+#: 清单里还有彩虹18、19层，**没有字模**。
 #:
 #: 写成固定清单而不是从 `_LAYER_SAMPLES` 推导：增删取材时这条会红，逼人有意识地
 #: 同步，而不是让「能认出哪些层」悄悄漂移。这条绊线刚刚发挥过作用——2026-08-04
 #: 补齐取材时它如实变红，提醒把清单从 8 层改到 25 层。
 _LAYERS_WITH_TEMPLATES = tuple(
-    [f"第{i}层" for i in range(1, 13)] + [f"彩虹{i}层" for i in range(1, 14)]
+    [f"第{i}层" for i in range(1, 13)] + [f"彩虹{i}层" for i in range(1, 18)]
 )
 
 
@@ -48,7 +49,7 @@ class RecognizableLayersTests(unittest.TestCase):
             set(RECOGNIZABLE_LAYERS), {layer for _f, _i, layer in _LAYER_SAMPLES}
         )
 
-    def test_recognizable_layers_is_exactly_the_twenty_five_known_layers(self):
+    def test_recognizable_layers_is_exactly_the_twenty_nine_known_layers(self):
         self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(_LAYERS_WITH_TEMPLATES))
 
     def test_every_recognizable_layer_is_listed_in_the_shipped_catalog(self):
@@ -75,11 +76,11 @@ class ShippedCatalogTests(unittest.TestCase):
         """
         self.assertEqual(len(self.catalog.layers), 31)
 
-    def test_彩虹14到19层在清单里_但还没有字模(self):
+    def test_彩虹18和19层在清单里_但还没有字模(self):
         """**它们是静默失效的典型**：清单有、字模没有——界面置灰、`--check` 点名，
-        配了也勾不上。补一张把弹框滚到底的截图并取材之后，这条会如实变红，
+        配了也勾不上。补一张含它们的截图并取材之后，这条会如实变红，
         到时把它们挪进 `_LAYERS_WITH_TEMPLATES`。"""
-        新 = tuple(f"彩虹{n}层" for n in range(14, 20))
+        新 = tuple(f"彩虹{n}层" for n in range(18, 20))
         for 层 in 新:
             with self.subTest(层=层):
                 self.assertIn(层, self.catalog.layers)
@@ -225,8 +226,8 @@ class LayersWithoutTemplatesTests(unittest.TestCase):
 
     def test_keeps_the_configured_order(self):
         self.assertEqual(
-            difficulty_catalog.layers_without_templates(("第13层", "第10层", "彩虹14层")),
-            ("第13层", "彩虹14层"),
+            difficulty_catalog.layers_without_templates(("第13层", "第10层", "彩虹18层")),
+            ("第13层", "彩虹18层"),
         )
 
 

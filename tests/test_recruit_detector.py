@@ -338,6 +338,10 @@ class 全部难度层都认得出Tests(unittest.TestCase):
             "彩虹5层", "彩虹6层", "彩虹7层", "彩虹8层", "彩虹9层"),
         "ScreenShot_2026-08-04_181818_826.png": (
             "彩虹9层", "彩虹10层", "彩虹11层", "彩虹12层", "彩虹13层"),
+        # 2026-10-09 手机截图（按弹框自己的几何缩到参考尺度）。第 0 行彩虹13层用的是
+        # 客户端截图的老字模——**跨来源**的独立验证；14~17 只有这一张，没有留出集。
+        "手机截图_彩虹13~17层_已按弹框缩放.png": (
+            "彩虹13层", "彩虹14层", "彩虹15层", "彩虹16层", "彩虹17层"),
     }
 
     @classmethod
@@ -355,11 +359,12 @@ class 全部难度层都认得出Tests(unittest.TestCase):
             frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
         return frame
 
-    def test_二十五层全部有字模(self):
+    def test_二十九层全部有字模(self):
+        """第1~12层 + 彩虹1~17层。彩虹18、19层游戏里有、字模还没有（清单里置灰）。"""
         from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS
 
         期望 = tuple(f"第{i}层" for i in range(1, 13)) + tuple(
-            f"彩虹{i}层" for i in range(1, 14)
+            f"彩虹{i}层" for i in range(1, 18)
         )
 
         self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(期望))
@@ -413,6 +418,36 @@ class 全部难度层都认得出Tests(unittest.TestCase):
             tuple(row.ticked for row in rows),
             (False, True, False, True, True),
         )
+
+    def test_手机截图里的勾选状态也读得对(self):
+        """那一屏彩虹13、14 打着勾，15~17 没勾——缩放之后复选框的绿色占比判据照样成立。"""
+        rows = self.detector.detect(
+            self._frame("手机截图_彩虹13~17层_已按弹框缩放.png")
+        ).visible_layers
+
+        self.assertEqual(tuple(row.ticked for row in rows), (True, True, False, False, False))
+
+    def test_还没有字模的两位数层读不出_不会被读成别的层(self):
+        """**游戏再加层、清单补了而字模没补时的表现**：拿掉 16、17 的字模，那两行原先被读成
+        彩虹10层（0.830）与彩虹12层（0.808），越过 0.80 的门槛——读出一个确定的错层名
+        比读不出来危险得多。两位数现在要 0.90，真正的正例是 0.967~1.000。"""
+        from wechat_helper import recruit_detector as rd
+
+        原 = rd._LAYER_SAMPLES
+        rd._LAYER_SAMPLES = tuple(
+            s for s in 原 if not s[2] in ("彩虹16层", "彩虹17层")
+        )
+        try:
+            探测 = rd.RecruitDetector.build()
+            rows = 探测.detect(
+                self._frame("手机截图_彩虹13~17层_已按弹框缩放.png")
+            ).visible_layers
+        finally:
+            rd._LAYER_SAMPLES = 原
+        名字 = [row.name for row in rows]
+
+        self.assertEqual(名字[0], "彩虹13层")  # 有字模的照样读得出
+        self.assertEqual(名字[3:], [None, None], f"被读成了别的层：{名字}")
 
     def test_两位数的彩虹层互不混淆(self):
         """加宽数字框之前这四层全被裁成「1」，会互相认错、还会认成彩虹1层。
