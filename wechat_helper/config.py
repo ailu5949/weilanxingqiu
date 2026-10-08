@@ -393,6 +393,15 @@ JOIN_REST_RANGE = (3.0, 300.0)
 #: 从约 0.95 秒缩到约 0.65 秒，不是快一倍。
 JOIN_SPEED_SCALES = {"快": 0.5, "中": 1.0, "慢": 2.0}
 JOIN_SPEED_DEFAULT = "中"
+#: 队员路线「难度筛选」每隔几局重新确认一次（使用者 2026-10-09）。
+#:
+#: 原先**每局**都去招募频道打开「选择难度」弹框、读一遍勾选、再关掉，要多花几次点击与
+#: 几秒钟——而难度筛选是游戏里的持久设置，不改的话上一局勾好的这一局还在。现在确认过一次
+#: 之后沿用，每隔这么多局复核一次兜底；被队长请离、换角色时照样立刻重新确认。
+#: 0 = 只在启动后确认第一次；1 = 每局都确认（这个功能之前的行为）。
+DIFFICULTY_RECHECK_KEY = "难度每几局复核一次"
+DEFAULT_DIFFICULTY_RECHECK_GAMES = 10
+DIFFICULTY_RECHECK_RANGE = (0, 999)
 
 
 @dataclass(frozen=True)
@@ -411,6 +420,8 @@ class JoinPace:
     #: 「加入」那一颗的点击速度：`快`／`中`／`慢`。**可缺省 = `中`**，所以只写了
     #: 前两项的配置行为一字不变。
     click_speed: str = JOIN_SPEED_DEFAULT
+    #: 难度筛选每隔几局复核一次，见 `DIFFICULTY_RECHECK_KEY`。可缺省 = 10。
+    difficulty_recheck_games: int = DEFAULT_DIFFICULTY_RECHECK_GAMES
 
     @property
     def delay_scale(self) -> float:
@@ -615,8 +626,15 @@ class RuntimeConfig:
         if action is None:
             return base
 
-        from wechat_helper.team_workflow import ACTION_JOIN_TEAM
+        from wechat_helper.team_workflow import (
+            ACTION_JOIN_TEAM,
+            ACTION_SUMMON_FAST,
+            FAST_SUMMON_DELAY_SCALE,
+        )
 
+        if action == ACTION_SUMMON_FAST:
+            # 「准备完成」阶段铺场用的召唤：连点得快一些（使用者 2026-10-09）。
+            return base * FAST_SUMMON_DELAY_SCALE
         if action != ACTION_JOIN_TEAM:
             return base
         return base * self.join_pace.delay_scale
@@ -1084,7 +1102,7 @@ _HERO_RULE_FLAGS = ("棋盘未满不合成",)
 _HERO_RULE_OPTIONAL = {"出现几星后停合": (0, DEFAULT_MAX_STAR)}
 #: 同样可以不写的**开关**，不写取 false。「需要相连」（使用者 2026-10-08）：打开后这个英雄
 #: 已经相连的个体合成／变身优先级最低——雷神的电弧只在相连时才有。
-_HERO_RULE_OPTIONAL_FLAGS = ("需要相连",)
+_HERO_RULE_OPTIONAL_FLAGS = ("需要相连", "僵局放宽最少保留")
 
 
 def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
@@ -1145,6 +1163,7 @@ def _parse_hero_rule(hero: str, value: object) -> HeroMergeRule:
         merge_only_when_full=value["棋盘未满不合成"],
         stop_after_star=numbers["出现几星后停合"],
         need_connected=bool(value.get("需要相连", False)),
+        relax_keep_when_stuck=bool(value.get("僵局放宽最少保留", False)),
     )
 
 
@@ -1421,7 +1440,7 @@ def _parse_join_pace(coop: dict) -> "JoinPace":
     expected = {"连点几下没进队就歇", "歇多少秒再抢"}
     # 「点击速度」是**后加的、可缺省的**第三项：今天写好的配置只有前两项，
     # 升级后必须照样起得来（与「新加的节一律可缺省」同一条）。
-    if set(section) - {"点击速度"} != expected:
+    if set(section) - {"点击速度", DIFFICULTY_RECHECK_KEY} != expected:
         raise ConfigError(
             "用户设置的「合作模式 → 队员 → 抢队节奏」必须同时含"
             "「连点几下没进队就歇」与「歇多少秒再抢」两项"
@@ -1452,7 +1471,20 @@ def _parse_join_pace(coop: dict) -> "JoinPace":
             f"{'、'.join(JOIN_SPEED_SCALES)} 之一"
         )
 
-    return JoinPace(attempts=attempts, rest_seconds=float(rest), click_speed=speed)
+    recheck = section.get(DIFFICULTY_RECHECK_KEY, DEFAULT_DIFFICULTY_RECHECK_GAMES)
+    低局, 高局 = DIFFICULTY_RECHECK_RANGE
+    if isinstance(recheck, bool) or not isinstance(recheck, int) or not 低局 <= recheck <= 高局:
+        raise ConfigError(
+            f"用户设置的「合作模式 → 队员 → 抢队节奏 → {DIFFICULTY_RECHECK_KEY}」"
+            f"必须是 {低局}~{高局} 的整数（0 = 只在启动后确认一次，1 = 每局都确认）"
+        )
+
+    return JoinPace(
+        attempts=attempts,
+        rest_seconds=float(rest),
+        click_speed=speed,
+        difficulty_recheck_games=recheck,
+    )
 
 
 _ARENA_SECTION = "竞技场"

@@ -235,7 +235,7 @@ class 选卡Tests(unittest.TestCase):
 
     def test_一条标记都没配时行为与从前一模一样(self) -> None:
         """没人用这个功能的话，这套代码在决策上必须是透明的。"""
-        普通 = parse_skill_priorities(["装甲巨熊_安妮", "冰川延滞_雪姬"])
+        普通 = parse_skill_priorities(["冰川延滞_雪姬", "装甲巨熊_安妮"])
 
         表里有 = choose_skill(
             [_卡("冰川延滞", "雪姬", 1)], 普通, refresh_used=False
@@ -246,6 +246,34 @@ class 选卡Tests(unittest.TestCase):
 
         self.assertEqual(("select", 1), (表里有.action, 表里有.card_index))
         self.assertEqual("refresh", 表里没有.action)
+
+
+class 最好一张排在后半段Tests(unittest.TestCase):
+    """使用者 2026-10-09：认得出的最好一张也排在表的后半段，就先刷新。"""
+
+    def test_后半段先刷新_刷过就选(self) -> None:
+        表 = parse_skill_priorities(["甲_乙", "丙_乙", "丁_乙", "戊_乙"])
+        卡 = [_卡("戊", "乙", 1)]
+
+        先 = choose_skill(卡, 表, refresh_used=False)
+        后 = choose_skill(卡, 表, refresh_used=True)
+
+        self.assertEqual("refresh", 先.action)
+        self.assertEqual(("select", 1), (后.action, 后.card_index))
+
+    def test_前半段直接选(self) -> None:
+        表 = parse_skill_priorities(["甲_乙", "丙_乙", "丁_乙", "戊_乙"])
+
+        self.assertEqual(
+            "select", choose_skill([_卡("丙", "乙", 2)], 表, refresh_used=False).action
+        )
+
+    def test_满星面板不刷(self) -> None:
+        表 = parse_skill_priorities(["甲_乙", "丙_乙", "丁_乙", "戊_乙"])
+
+        d = choose_skill([_卡("戊", "乙", 1)], 表, refresh_used=False, can_refresh=False)
+
+        self.assertEqual(("select", 1), (d.action, d.card_index))
 
 
 class 缺卡片模板Tests(unittest.TestCase):

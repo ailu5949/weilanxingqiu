@@ -70,10 +70,12 @@ class 决策Tests(unittest.TestCase):
         底.update(kw)
         return BattleSnapshot(**底)
 
-    def test_准备阶段先点准备完成(self):
+    def test_棋盘招满了就点准备完成(self):
         from wechat_helper.team_workflow import ACTION_BATTLE_READY
 
-        意图 = self._引擎().step("BATTLE", 0.95, battle=self._快照(ready_prompt=True))
+        意图 = self._引擎().step(
+            "BATTLE", 0.95, battle=self._快照(ready_prompt=True, occupied_slots=10)
+        )
 
         self.assertIsNotNone(意图)
         self.assertEqual(ACTION_BATTLE_READY, 意图.action)
@@ -83,10 +85,92 @@ class 决策Tests(unittest.TestCase):
         from wechat_helper.team_workflow import ACTION_BATTLE_READY
 
         意图 = self._引擎().step(
-            "BATTLE", 0.95, battle=self._快照(ready_prompt=True, merge_pair=(0, 1))
+            "BATTLE", 0.95,
+            battle=self._快照(ready_prompt=True, merge_pair=(0, 1), occupied_slots=10),
         )
 
         self.assertEqual(ACTION_BATTLE_READY, 意图.action)
+
+    def test_棋盘没招满且买得起_先铺场再点准备完成(self):
+        """使用者 2026-10-09：一看见就点「准备完成」不友好——这一段里银币已经到手、战斗还没开始，
+        正是把场面铺满的最好时机。"""
+        from wechat_helper.team_workflow import ACTION_SUMMON_FAST
+
+        意图 = self._引擎().step("BATTLE", 0.95, battle=self._快照(ready_prompt=True))
+
+        self.assertEqual(ACTION_SUMMON_FAST, 意图.action)
+
+    def test_买不起召唤就点准备完成(self):
+        from wechat_helper.team_workflow import ACTION_BATTLE_READY
+
+        意图 = self._引擎().step(
+            "BATTLE", 0.95, battle=self._快照(ready_prompt=True, can_afford_summon=False)
+        )
+
+        self.assertEqual(ACTION_BATTLE_READY, 意图.action)
+
+    def test_铺场最多花这么久_到点照点准备完成(self):
+        """倒计时读不出，只能按时间兜底，免得铺场铺到倒计时走完。"""
+        from wechat_helper.config import TeamMode
+        from wechat_helper.runtime import RuntimeController
+        from wechat_helper.team_workflow import (
+            ACTION_BATTLE_READY,
+            ACTION_SUMMON_FAST,
+            READY_SUMMON_MAX_SECONDS,
+            TeamWorkflowEngine,
+        )
+
+        c = RuntimeController()
+        c.start()
+        时钟 = [100.0]
+        引擎 = TeamWorkflowEngine(
+            controller=c, team_mode=TeamMode.CAPTAIN_RECRUIT, min_confidence=0.6,
+            clock=lambda: 时钟[0],
+        )
+        快照 = self._快照(ready_prompt=True)
+
+        self.assertEqual(ACTION_SUMMON_FAST, 引擎.step("BATTLE", 0.95, battle=快照).action)
+        时钟[0] += READY_SUMMON_MAX_SECONDS + 1
+        self.assertEqual(ACTION_BATTLE_READY, 引擎.step("BATTLE", 0.95, battle=快照).action)
+
+    def test_连着召唤英雄数不涨也点准备完成(self):
+        """读到的空位是误读时别一直点召唤（与战斗里那道闸同一个数）。"""
+        from wechat_helper.team_workflow import ACTION_BATTLE_READY, MAX_POINTLESS_SUMMONS
+
+        引擎 = self._引擎()
+        快照 = self._快照(ready_prompt=True)
+        引擎.step("BATTLE", 0.95, battle=快照)  # 先记下场上英雄数
+        引擎.session.pointless_summons = MAX_POINTLESS_SUMMONS
+
+        意图 = 引擎.step("BATTLE", 0.95, battle=快照)
+
+        self.assertEqual(ACTION_BATTLE_READY, 意图.action)
+
+    def test_铺场召唤的点击后等待更短(self):
+        """召唤得快一些：同一份配置下，铺场召唤的等待只有平常的零点几倍。"""
+        from wechat_helper.config import load_runtime_config
+        from wechat_helper.team_workflow import (
+            ACTION_SUMMON,
+            ACTION_SUMMON_FAST,
+            FAST_SUMMON_DELAY_SCALE,
+        )
+
+        config = load_runtime_config()
+        import random
+
+        random.seed(1)
+        平常 = config.next_post_action_delay_seconds(ACTION_SUMMON)
+        random.seed(1)
+        铺场 = config.next_post_action_delay_seconds(ACTION_SUMMON_FAST)
+
+        self.assertAlmostEqual(铺场, 平常 * FAST_SUMMON_DELAY_SCALE)
+
+    def test_铺场召唤与平常召唤点的是同一个位置(self):
+        from wechat_helper.config import load_regions_config
+        from wechat_helper.team_workflow import ACTION_SUMMON, ACTION_SUMMON_FAST
+
+        区域 = load_regions_config()
+        self.assertEqual(区域[ACTION_SUMMON], 区域[ACTION_SUMMON_FAST])
 
     def test_不在准备阶段时不点它(self):
         """**不在准备阶段就一下都不点**：那个位置是战斗画面的上半部分，

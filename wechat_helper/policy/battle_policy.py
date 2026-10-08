@@ -115,6 +115,14 @@ class HeroMergeRule:
     #: 「相连」= 上下左右相邻（`board_geometry`）。程序不会主动挪动英雄去凑相连，
     #: 只管不去拆已经连着的。
     need_connected: bool = False
+    #: 棋盘僵局时，这个英雄的「最少保留」**让位于开格子**（使用者 2026-10-09）。
+    #:
+    #: 不同英雄的取舍不一样：剑仙、强袭是**数量一到就出战斗力**，「留几个」就是它的全部意义，
+    #: 僵局里也不该合掉（宁可这一局卡住等人回来，2026-09-06 拍板）；雷神的优先级则是
+    #: **相连 > 星级 > 数量**，数量不是第一位，棋盘坐满而格子没开满时，为开格子合掉它是值得的
+    #: （实机上雷神配了「最少保留=3」、场上只有 3 个、棋盘只开了 7 格且坐满，整局卡死）。
+    #: 只放宽「最少保留」；最高星级、总星级上限、出现几星后停合仍然守着。默认关。
+    relax_keep_when_stuck: bool = False
 
 
 @dataclass(frozen=True)
@@ -553,8 +561,21 @@ def decide_merge(
         # 走 `default_hero` 的那些不算——出厂默认 `最少保留=1`，而「在场只有 2 个」
         # 在僵局里极其常见，把默认值也当成保护等于把这条通道整个关掉，而那正是
         # 它存在要防的事（坐满 → 召唤不进去 → 格子永远开不到 12 → 整局报废）。
+        #
+        # **「最少保留」可以按英雄选择在僵局里让位于开格子**（使用者 2026-10-09）：僵局只会发生在棋盘
+        # 坐满、而格子还没开满 12 的时候——不合成就再也召唤不了、格子永远开不到 12。
+        # 实机上雷神配了 `最少保留=3`、场上只有 3 个、棋盘只开了 7 格且坐满，三个雷神一个
+        # 都动不了，整局卡死。「留几个」是**偏好**，而「棋盘开不开得了」是**前提**：
+        # 前提没了，偏好再对也没有意义。**但最高星级、总星级上限、出现几星后停合仍然守着**
+        # ——那三条挡的是合出他明确不想要的星级／整体投入，破例合掉不可逆。
         僵局硬拦 = (
-            [w for w in whys if w != "棋盘未满不合成"] if hero in rules.heroes else []
+            [
+                w for w in whys
+                if w != "棋盘未满不合成"
+                and not (rule.relax_keep_when_stuck and w.startswith("最少保留"))
+            ]
+            if hero in rules.heroes
+            else []
         )
         if not 僵局硬拦:
             僵局可破[(hero, star)] = indexes
@@ -628,7 +649,8 @@ def decide_merge(
         if hero in 受保护 or hero not in rules.heroes:
             continue
         rule = rules.for_hero(hero)
-        if count - _MERGE_CONSUMES < rule.min_keep:
+        # 盲拖那一档与破例同一条：开了 `relax_keep_when_stuck` 的英雄，「最少保留」让位。
+        if count - _MERGE_CONSUMES < rule.min_keep and not rule.relax_keep_when_stuck:
             受保护[hero] = f"最少保留={rule.min_keep}，在场只有 {count} 个"
         elif _stopped(hero, rule):
             受保护[hero] = _stopped(hero, rule)

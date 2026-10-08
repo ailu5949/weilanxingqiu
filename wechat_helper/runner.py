@@ -242,6 +242,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
         # 那两个常量，所以配置里没写这一节的人行为一字不变。
         join_attempts=config.join_pace.attempts,
         join_rest_seconds=config.join_pace.rest_seconds,
+        difficulty_recheck_games=config.join_pace.difficulty_recheck_games,
         # 变身术是账号能力（有没有、每局几次）。没开或 0 次时传 0：引擎一下都不点。
         transforms_per_battle=(
             config.transform.per_battle if config.transform.enabled else 0
@@ -612,6 +613,7 @@ class AutomationRunner:
             ACTION_OPEN_UPGRADE,
             ACTION_REFRESH_UPGRADE,
             ACTION_SUMMON,
+            ACTION_SUMMON_FAST,
             ACTION_UPGRADE_CARDS,
             ACTION_RETURN_TO_LOBBY,
             ACTION_RETURN_TO_TERRITORY,
@@ -719,6 +721,7 @@ class AutomationRunner:
             ACTION_CONFIRM_DOUBLE_REWARD,
             ACTION_REFRESH_UPGRADE,
             ACTION_SUMMON,
+            ACTION_SUMMON_FAST,
             ACTION_OPEN_UPGRADE,
             *ACTION_UPGRADE_CARDS,
             # 队员路线。这份清单是手工维护的，漏一个的表现是实机上每帧

@@ -52,6 +52,7 @@ FIELD_ONLY_WHEN_FULL = "棋盘未满不合成"
 FIELD_STOP_AFTER = "出现几星后停合"
 #: 同样可以不写的开关（`config.py:_HERO_RULE_OPTIONAL_FLAGS`），不写取 false。
 FIELD_NEED_CONNECTED = "需要相连"
+FIELD_RELAX_KEEP = "僵局放宽最少保留"
 
 _RANGES = {
     FIELD_MAX_STAR: (1, DEFAULT_MAX_STAR),
@@ -68,14 +69,15 @@ _DEFAULTS = {
     FIELD_ONLY_WHEN_FULL: HeroMergeRule().merge_only_when_full,
     FIELD_STOP_AFTER: HeroMergeRule().stop_after_star,
     FIELD_NEED_CONNECTED: HeroMergeRule().need_connected,
+    FIELD_RELAX_KEEP: HeroMergeRule().relax_keep_when_stuck,
 }
 
 _COLUMNS = (
     "英雄", FIELD_MAX_STAR, FIELD_MIN_KEEP, FIELD_MAX_TOTAL_STAR, "几星后停合",
-    FIELD_ONLY_WHEN_FULL, FIELD_NEED_CONNECTED, "说明", "",
+    FIELD_ONLY_WHEN_FULL, FIELD_NEED_CONNECTED, "僵局放宽保留", "说明", "",
 )
 #: 各列的下标。列多了一项之后，散落的数字字面量最容易错位。
-_COL_SWITCH, _COL_CONNECT, _COL_NOTE, _COL_RESET = 5, 6, 7, 8
+_COL_SWITCH, _COL_CONNECT, _COL_RELAX, _COL_NOTE, _COL_RESET = 5, 6, 7, 8, 9
 
 #: 英雄名单来自公共库（`game_catalog`），界面不自己扫素材——那是业务知识，
 #: 而 `ui/` 不放业务判定。留这个别名只为不改本文件里的默认参数写法。
@@ -104,6 +106,8 @@ def describe_rule(rule: dict) -> str:
         parts.append(f"出现 {stop_after} 星后停合")
     if rule.get(FIELD_NEED_CONNECTED, _DEFAULTS[FIELD_NEED_CONNECTED]):
         parts.append("需要相连（相连的最后才合/变）")
+    if rule.get(FIELD_RELAX_KEEP, _DEFAULTS[FIELD_RELAX_KEEP]):
+        parts.append("僵局时放宽最少保留")
     return " · ".join(parts)
 
 
@@ -187,6 +191,8 @@ class HeroRulesTable(QWidget):
             "「几星后停合」：场上这个英雄只要有一个到了这个星级，它就不再合成（0 = 不限）。"
             "「需要相连」：打开后这个英雄已经上下左右相连的个体，合成与变身的优先级放到最低"
             "（先合、先变不相连的；雷神的电弧只在相连时才有）。"
+            "「僵局放宽保留」：棋盘坐满而格子没开满时，这个英雄的「最少保留」让位于开格子"
+            "（雷神的优先级是相连、星级、数量；剑仙、强袭数量一到就出战斗力，别开）。"
         )
         note.setProperty("role", "dim")
         note.setWordWrap(True)
@@ -262,6 +268,13 @@ class HeroRulesTable(QWidget):
         )
         self._table.setCellWidget(row, _COL_CONNECT, self._center(connect))
 
+        relax = Switch()
+        relax.setChecked(bool(rule[FIELD_RELAX_KEEP]))
+        relax.toggled.connect(
+            lambda on, h=hero: self._on_field_changed(h, FIELD_RELAX_KEEP, on)
+        )
+        self._table.setCellWidget(row, _COL_RELAX, self._center(relax))
+
         note_item = QTableWidgetItem("")
         note_item.setFlags(Qt.ItemIsEnabled)
         self._table.setItem(row, _COL_NOTE, note_item)
@@ -276,6 +289,7 @@ class HeroRulesTable(QWidget):
             "spins": spins,
             "switch": switch,
             "connect": connect,
+            "relax": relax,
             "reset": reset,
         }
         self._refresh_row_view(hero)
@@ -359,6 +373,7 @@ class HeroRulesTable(QWidget):
                     spin.setValue(int(_DEFAULTS[field]))
                 entry["switch"].setChecked(bool(_DEFAULTS[FIELD_ONLY_WHEN_FULL]))
                 entry["connect"].setChecked(bool(_DEFAULTS[FIELD_NEED_CONNECTED]))
+                entry["relax"].setChecked(bool(_DEFAULTS[FIELD_RELAX_KEEP]))
             finally:
                 self._loading = False
         self._refresh_row_view(hero)

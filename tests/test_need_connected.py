@@ -167,5 +167,98 @@ class 界面Tests(unittest.TestCase):
         self.assertTrue(_parse_hero_rule(hero, rules["英雄"][hero]).need_connected)
 
 
+
+class 僵局放宽最少保留Tests(unittest.TestCase):
+    """逐英雄开关「僵局放宽最少保留」（使用者 2026-10-09）。
+
+    剑仙、强袭数量一到就出战斗力，「最少保留」是它们的全部意义，僵局里也不该合掉（宁可卡住，
+    2026-09-06 拍板）；雷神的优先级是相连、星级、数量，棋盘坐满而格子没开满时，为开格子合掉它
+    是值得的——实机上雷神配了「最少保留=3」、场上只有 3 个、棋盘只开了 7 格且坐满，整局卡死。
+    """
+
+    _满 = dict(heroes_on_board=4, unlocked_slots=4)
+
+    def _决策(self, **规则):
+        slots = [("雷神", 1), ("雷神", 1), ("雷神", 1), ("海王", 2)]
+        return decide_merge(
+            slots,
+            MergeRules(
+                heroes={"雷神": HeroMergeRule(min_keep=3, **规则)},
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
+            **self._满,
+        )
+
+    def test_默认关_僵局里最少保留照旧守着(self):
+        d = self._决策()
+        self.assertIsNone(d.pair, d.reason)
+        self.assertIn("最少保留", d.reason)
+
+    def test_打开后僵局里让位于开格子(self):
+        d = self._决策(relax_keep_when_stuck=True)
+        self.assertEqual(d.pair, (0, 1), d.reason)
+        self.assertTrue(d.forced)
+        self.assertIn("破例", d.reason)
+
+    def test_不是僵局时照样守着最少保留(self):
+        """放宽只管僵局：棋盘没坐满时「最少保留」仍然挡着。"""
+        slots = [("雷神", 1), ("雷神", 1), ("雷神", 1), None]
+        d = decide_merge(
+            slots,
+            MergeRules(
+                heroes={"雷神": HeroMergeRule(min_keep=3, relax_keep_when_stuck=True)},
+                default_hero=HeroMergeRule(min_keep=0),
+            ),
+            heroes_on_board=3,
+            unlocked_slots=4,
+        )
+        self.assertIsNone(d.pair, d.reason)
+
+    def test_放宽的只是最少保留_最高星级照样守着(self):
+        slots = [("雷神", 3), ("雷神", 3), ("海王", 2), ("雪姬", 1)]
+        d = decide_merge(
+            slots,
+            MergeRules(
+                heroes={"雷神": HeroMergeRule(max_star=3, min_keep=0, relax_keep_when_stuck=True)},
+            ),
+            **self._满,
+        )
+        self.assertIsNone(d.pair, d.reason)
+
+    def test_盲拖也跟着放宽(self):
+        slots = [("雷神", None), ("雷神", None), ("海王", 4), ("雪姬", 4)]
+        d = decide_merge(
+            slots,
+            MergeRules(heroes={"雷神": HeroMergeRule(min_keep=3, relax_keep_when_stuck=True)}),
+            **self._满,
+        )
+        self.assertEqual(d.pair, (0, 1), d.reason)
+
+    def test_配置里可以不写_写了就读进来(self):
+        from wechat_helper.config import ConfigError, _parse_hero_rule
+
+        base = {"最高星级": 4, "最少保留": 3, "总星级上限": 0, "棋盘未满不合成": False}
+        self.assertFalse(_parse_hero_rule("雷神", dict(base)).relax_keep_when_stuck)
+        self.assertTrue(
+            _parse_hero_rule("雷神", {**base, "僵局放宽最少保留": True}).relax_keep_when_stuck
+        )
+        with self.assertRaises(ConfigError) as ctx:
+            _parse_hero_rule("雷神", {**base, "僵局放宽最少保留": 1})
+        self.assertIn("僵局放宽最少保留", str(ctx.exception))
+
+    def test_界面里有这个开关(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:  # pragma: no cover
+            self.skipTest("没装 PySide6")
+        from wechat_helper.ui.widget_hero_rules import FIELD_RELAX_KEEP, HeroRulesTable
+
+        QApplication.instance() or QApplication([])
+        rules = {"英雄": {}}
+        table = HeroRulesTable(rules)
+        self.addCleanup(table.deleteLater)
+        table._rows["雷神"]["relax"].setChecked(True)  # noqa: SLF001
+        self.assertTrue(rules["英雄"]["雷神"][FIELD_RELAX_KEEP])
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,6 +44,14 @@ _MAX_BORDER = 3
 _TOLERANCE = 4
 #: 壳的颜色要够浅：游戏画面边缘常有大片深色（夜空、墙体），不能把它当成壳。
 _MIN_SHELL_BRIGHTNESS = 200
+#: 右侧工具栏最宽占窗口宽度的这个比例。实测工具栏 44~45 像素（占 6.1%）；再宽就不是工具栏了。
+#:
+#: **2026-10-09 招募频道的一张整窗截图（收起了工具栏）被量出 89 像素的「右侧工具栏」**：
+#: 那一页中间那段高度几乎全是米色的列表卡片，卡片右边框是一条竖线，边框右边到窗口边缘是
+#: 一片均匀的米色（灰度 232）——与工具栏的判据（「从边缘往里一大片同色的浅色」）一模一样。
+#: 照量出来的数裁掉，游戏区右边少了 89 像素、宽高比全乱，识别与点击一起错位。
+#: 加这道上限之后，量出来比它宽的一律不当工具栏。
+_MAX_RIGHT_TOOLBAR_FRACTION = 0.10
 
 
 def top_pad(width: int, height: int, reference: tuple[int, int] = REFERENCE_CLIENT_SIZE) -> int:
@@ -98,6 +106,8 @@ def measure_app_shell(image: Image.Image) -> tuple[int, int, int, int] | None:
     # 先量右侧工具栏（用中间那段高度，避开顶栏与底边）
     col_medians = np.median(gray[h // 10 : h - h // 10], axis=0)
     right = _band(col_medians, from_end=True)
+    if right > w * _MAX_RIGHT_TOOLBAR_FRACTION:
+        right = 0  # 比工具栏宽得多：是页面里一大片浅色，不是壳（见 `_MAX_RIGHT_TOOLBAR_FRACTION`）
     # 再量顶栏（只看工具栏左边那段宽度）
     usable_right = w - max(right, 1)
     row_medians = np.median(gray[:, 10:usable_right - 10], axis=1)

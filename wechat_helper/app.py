@@ -1174,6 +1174,7 @@ def main(argv: list[str] | None = None) -> int:
             f"  棋盘未满{'不合' if rule.merge_only_when_full else '照合'}"
             + (f"  出现{rule.stop_after_star}星后停合" if rule.stop_after_star else "")
             + ("  需要相连（相连的最后才合/变）" if rule.need_connected else "")
+            + ("  僵局放宽保留（数量不是第一位）" if rule.relax_keep_when_stuck else "")
         )
     # **顺序要单独印一行、而且要说清它两处都生效**：它原先叫「僵局合成顺序」、
     # 只在僵局里管用，这一行照旧写在①里的话，改动最大的那件事反而看不出来。

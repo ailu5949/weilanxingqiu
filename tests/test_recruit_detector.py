@@ -342,6 +342,10 @@ class 全部难度层都认得出Tests(unittest.TestCase):
         # 客户端截图的老字模——**跨来源**的独立验证；14~17 只有这一张，没有留出集。
         "手机截图_彩虹13~17层_已按弹框缩放.png": (
             "彩虹13层", "彩虹14层", "彩虹15层", "彩虹16层", "彩虹17层"),
+        # 2026-10-09 真正的 9:16 应用窗口截图（裁壳补边，无需缩放）。15、16、17 三行的字模来自
+        # 上面那张手机截图——在这里读得对，是手机缩放取材的**跨来源留出验证**；18、19 取自这张。
+        "应用窗口_彩虹15~19层.png": (
+            "彩虹15层", "彩虹16层", "彩虹17层", "彩虹18层", "彩虹19层"),
     }
 
     @classmethod
@@ -359,12 +363,12 @@ class 全部难度层都认得出Tests(unittest.TestCase):
             frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
         return frame
 
-    def test_二十九层全部有字模(self):
-        """第1~12层 + 彩虹1~17层。彩虹18、19层游戏里有、字模还没有（清单里置灰）。"""
+    def test_三十一层全部有字模(self):
+        """第1~12层 + 彩虹1~19层，与 `config/难度层清单.json` 一一对应。"""
         from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS
 
         期望 = tuple(f"第{i}层" for i in range(1, 13)) + tuple(
-            f"彩虹{i}层" for i in range(1, 18)
+            f"彩虹{i}层" for i in range(1, 20)
         )
 
         self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(期望))

@@ -143,6 +143,7 @@ def choose_skill(
     出现。一条标记都没配时这套逻辑完全不介入，决策与从前逐字相同。
     """
     card_list = list(cards)
+    priorities = tuple(priorities)
     priority_map = {
         (item.skill_name, item.hero_name): item
         for item in priorities
@@ -173,7 +174,17 @@ def choose_skill(
         名字 = "、".join(f"{item.skill_name}_{item.hero_name}" for item in 必抢)
         return SkillDecision("refresh", None, True, f"必抢技能（{名字}）没出现")
     if ranked_cards:
-        _item, card_index = min(ranked_cards, key=lambda pair: pair[0].rank)
+        best, card_index = min(ranked_cards, key=lambda pair: pair[0].rank)
+        # 本面板还能刷、而认得出的里面最好的也排在表的后半段：刷一次几乎不亏
+        # （面板上每张都有自己的刷新次数），而这三张里没有一张是想要的。
+        # 认不出的那张也是这个理由——选不了它，只能等同于「不是它」。
+        priority_list = list(priorities)
+        位置 = 1 + sum(1 for item in priority_list if item.rank < best.rank)
+        if 刷得起 and (位置 - 1) * 2 >= len(priority_list):
+            return SkillDecision(
+                "refresh", None, True,
+                f"认得出的最好一张排第 {位置}/{len(priority_list)} 条，在表的后半段",
+            )
         return SkillDecision("select", card_index, refresh_used)
     # 认得出至少一张、只是都不在优先级表里，才谈得上刷新。
     if 刷得起:

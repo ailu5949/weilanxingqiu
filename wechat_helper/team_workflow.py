@@ -328,6 +328,15 @@ ACTION_REFRESH_UPGRADE = "刷新按钮"
 ACTION_MERGE = "合成拖动"
 #: 战斗中点击"召唤"，在随机空格位上放置一个新英雄。
 ACTION_SUMMON = "召唤按钮"
+#: 「准备完成」阶段里**铺场用的**召唤（使用者 2026-10-09）：点的是同一颗按钮、坐标同一份，
+#: 单独起一个动作名只为了让点击后的等待短一点——`config.next_post_action_delay_seconds` 按
+#: 动作名缩放（`FAST_SUMMON_DELAY_SCALE`）。
+ACTION_SUMMON_FAST = "召唤按钮_铺场"
+#: 铺场召唤的点击后等待倍率：基本页的「点击后等待」（默认 0.8~1.6 秒）乘它，召唤得快一些。
+FAST_SUMMON_DELAY_SCALE = 0.35
+#: 准备阶段最多花多少秒先铺场再点「准备完成」。倒计时读不出，所以按时间兜底：
+#: 实机上那条倒计时是 00:47 起，留足余量，免得铺场铺到倒计时走完才点。
+READY_SUMMON_MAX_SECONDS = 30.0
 #: 战斗中点击"强化"，打开三选一的强化弹窗（即 `UPGRADE_SELECTION` 页面）。
 #: 注意它只是**打开面板**，选哪张卡由 :meth:`TeamWorkflowEngine._decide_upgrade`
 #: 在下一个页面状态里决定。
@@ -659,6 +668,9 @@ class TeamSessionVariables:
     difficulty_direction: str | None = None
     #: 连续「召唤了但场上英雄数没涨」的次数。
     pointless_summons: int = 0
+    #: 「准备完成」那一段第一次被看见的时刻（`clock()`）。准备阶段先铺场、再点准备，
+    #: 铺场最多花 `READY_SUMMON_MAX_SECONDS` 秒。
+    ready_started_at: float | None = None
     #: 这一局的开局体力**已经记过账了**。
     #:
     #: 一局里的页面在 `BATTLE ↔ 强化选卡 ↔ 宝箱` 之间来回走，光靠「状态变了」
@@ -701,6 +713,7 @@ class TeamSessionVariables:
         self.difficulty_scrolls = 0
         self.difficulty_direction = None
         self.pointless_summons = 0
+        self.ready_started_at = None
         self.stamina_spent = False
         self.transforms_used = 0
         self.transform_pending = False
@@ -749,6 +762,7 @@ class TeamWorkflowEngine:
         difficulty_layers: tuple[str, ...] = (),
         mount_plan: Mapping[str, int] | None = None,
         join_attempts: int = MAX_JOIN_ATTEMPTS,
+        difficulty_recheck_games: int = 1,
         join_rest_seconds: float = JOIN_RETRY_SECONDS,
         transforms_per_battle: int = MAX_TRANSFORMS_PER_BATTLE,
     ) -> None:
@@ -775,6 +789,13 @@ class TeamWorkflowEngine:
         #: 抢队节奏（`config.JoinPace`，由装配层传入）。**默认就是那两个模块
         #: 常量**，所以直接构造引擎的老调用方行为一字不变。
         self._join_attempts_limit = join_attempts
+        #: 难度筛选每隔几局复核一次（`config.JoinPace.difficulty_recheck_games`）。**引擎自己的
+        #: 默认是 1 = 每局都确认**——直接构造引擎的老调用方行为一字不变，装配层才传配置值。
+        self._difficulty_recheck_games = difficulty_recheck_games
+        #: 筛选已经确认过、而且之后没出过岔子（被请离、换角色）。
+        self._difficulty_confirmed = False
+        #: 上次确认之后打完了几局。
+        self._games_since_difficulty = 0
         self._join_rest_seconds = join_rest_seconds
         #: 这个账号每局能变几次（用户设置「变身术 → 每局次数」，0~2）。默认是游戏上限，
         #: 直接构造引擎的老调用方行为一字不变。**用到这个数就不再去点**：没有第二次的
@@ -923,6 +944,7 @@ class TeamWorkflowEngine:
         换了路线自动跟着换——这也正是当初把镜像判据统一到 `team_mode` 的收益。
         """
         self._team_mode = team_mode
+        self._difficulty_confirmed = False  # 换了路线，筛选要重新确认
         self._skill_priorities = tuple(skill_priorities)
         self._mount_plan = dict(mount_plan or {})
         # 换路线等于换了一套打法，上一条会话里的幂等标记（发过招募没有、
@@ -954,6 +976,7 @@ class TeamWorkflowEngine:
         if self._battle_counted:
             return
         self._battle_counted = True
+        self._games_since_difficulty += 1
         if self.daily_progress is None:
             return
         self.daily_progress.record_completed()
@@ -979,6 +1002,15 @@ class TeamWorkflowEngine:
         self._reset_join_budget()
         self._ready_attempts = 0
         self.session.reset()
+        # **筛选是游戏里的持久设置，上一局勾好的这一局还在**：确认过之后沿用，不再每局都
+        # 去打开弹框读一遍；每隔 `difficulty_recheck_games` 局复核一次兜底（0 = 只确认一次）。
+        if self._difficulty_confirmed and (
+            self._difficulty_recheck_games == 0
+            or self._games_since_difficulty < self._difficulty_recheck_games
+        ):
+            self.session.difficulty_filtered = True
+        else:
+            self._difficulty_confirmed = False
         self._waiting_since = None
         self._invite_timed_out = False
         self._invite_rounds = 0
@@ -1022,6 +1054,17 @@ class TeamWorkflowEngine:
             if self._current_state == "BOSS_CHEST":
                 # 离开宝箱页：下一次开箱是新的一轮，等待重新计时。
                 self._chest_attempt_at = None
+            if (
+                self._current_state in UPGRADE_STATES
+                and state not in UPGRADE_STATES
+                and state != UNKNOWN_STATE
+            ):
+                # **每张选卡面板各有一次刷新机会**（使用者 2026-10-09）：面板上写着
+                # 「当局剩余观看次数 1/1」，而实机日志里同一局一连五张面板都是 1/1。
+                # 原先整局只刷一次，于是第一张面板之后，没有必抢技能也不刷、直接选了。
+                # 选完卡面板收起（回到战斗页）就把标记清掉；`UNKNOWN` 不算离开——刷新的
+                # 动画里会经过认不出的画面。
+                self.session.upgrade_refresh_used = False
             if self._current_state in SETTLEMENT_STATES and state not in SETTLEMENT_STATES:
                 # 离开整个结算段落：返回重试计数重新开始。**只认离开**——停在
                 # 这一页的那几帧本来就该继续数。
@@ -1117,6 +1160,7 @@ class TeamWorkflowEngine:
 
         self._member_in_team = False
         self._kicked_rounds += 1
+        self._difficulty_confirmed = False  # 被请离：别赌筛选还在，重新确认
         logger.info(
             "已从等待页掉回 %s，判定为被队长请离，本轮重新找队"
             "（本次运行第 %s 次）。老是被请离通常是战力不够，"
@@ -1762,7 +1806,7 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_REFRESH_UPGRADE:
             # 每局只能刷新一次；与其它幂等标记一样，确认成功后才置位。
             self.session.upgrade_refresh_used = True
-        elif intent.action == ACTION_SUMMON:
+        elif intent.action in (ACTION_SUMMON, ACTION_SUMMON_FAST):
             # 每召唤 5 次随机解锁 1 格；只统计确认成功的召唤，被拒绝的不算。
             self.session.summon_count += 1
             # 先记一笔"召唤过了"；下一帧如果英雄数涨了会被清零。
@@ -1818,6 +1862,8 @@ class TeamWorkflowEngine:
             # 关掉弹框才算这一轮筛完。提前置位的话，关弹框那一下要是被门控拒了，
             # 弹框会一直挡着下面的「加入」按钮，而程序以为已经在抢队了。
             self.session.difficulty_filtered = True
+            self._difficulty_confirmed = True
+            self._games_since_difficulty = 0
 
     def _decide_invite_dialog(
         self,
@@ -2173,20 +2219,15 @@ class TeamWorkflowEngine:
             self._controller.pause("pause_battle_snapshot_missing")
             return None
 
-        if battle.ready_prompt:
-            # **准备阶段：先把「准备完成」点掉，再谈合成与技能**（使用者
-            # 2026-10-06）。和部分队友打时，选完技能会先进这一段，顶上一条倒计时
-            # 加一颗按钮，两边名字下面写着「准备中…」；点了（或倒计时走完）才开打。
-            #
-            # 排在**最前面**：这一段里合成、召唤、强化都还没开始计费，先把开打这件
-            # 事推进去，剩下的时间照常打。点过之后按钮就没了，识别自然不再产生这个
-            # 意图，所以不需要幂等标记——与「雇完就走、不回头看按钮」同一条。
-            return self._make_intent(ACTION_BATTLE_READY, state, confidence)
-
         # 场上英雄数一变，先前那些「白召唤」就不算数了：位置是真的。
+        # （准备阶段的铺场召唤也要靠它判断「召唤了但没涨」，所以排在准备分支前面。）
         if battle.occupied_slots != self._last_occupied_slots:
             self._last_occupied_slots = battle.occupied_slots
             self.session.pointless_summons = 0
+
+        if battle.ready_prompt:
+            return self._decide_ready_phase(state, confidence, battle)
+        self.session.ready_started_at = None
 
         mount = self._decide_mount(state, confidence, battle)
         if mount is not None:
@@ -2212,6 +2253,51 @@ class TeamWorkflowEngine:
             return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
         # "wait"：银币不足，继续攒钱，不产生任何动作。
         return None
+
+    def _decide_ready_phase(
+        self, state: str, confidence: float, battle: BattleSnapshot
+    ) -> ActionIntent:
+        """准备阶段：**先把棋盘招满、或者把召唤的银币用光，再点「准备完成」**。
+
+        和部分队友打时，选完技能会先进这一段，顶上一条倒计时加一颗按钮，点了（或倒计时
+        走完）才开打。2026-10-06 的做法是一看见就点——使用者 2026-10-09 指出不友好：这一段
+        里银币已经到手、而战斗还没开始，正是把场面铺满的最好时机。
+
+        - 还有空的已解锁格、而且买得起召唤 → 点召唤（`ACTION_SUMMON_FAST`，点击后等得短一些）；
+          召唤 5 次会解锁一格，所以会一直招到「棋盘满了」或「银币不够」为止；
+        - 棋盘满了／买不起 → 点「准备完成」；
+        - **时间兜底**：倒计时读不出，铺场最多 `READY_SUMMON_MAX_SECONDS` 秒，到点照点；
+        - 连着召唤、场上英雄数一点没涨（读到的空位其实是误读）也照点——与战斗里那道闸同一个数。
+
+        点过「准备完成」之后按钮就没了，识别自然不再产生这个意图，所以不需要幂等标记。
+        """
+        session = self.session
+        now = self._clock()
+        if session.ready_started_at is None:
+            session.ready_started_at = now
+        waited = now - session.ready_started_at
+        has_empty = battle.unlocked_slots > battle.occupied_slots
+        if (
+            has_empty
+            and battle.can_afford_summon
+            and waited < READY_SUMMON_MAX_SECONDS
+            and session.pointless_summons < MAX_POINTLESS_SUMMONS
+        ):
+            self._log_wait_once(
+                "准备阶段：棋盘还没招满（%d/%d 格）且买得起召唤，先铺场再点「准备完成」"
+                % (battle.occupied_slots, battle.unlocked_slots)
+            )
+            return self._make_intent(ACTION_SUMMON_FAST, state, confidence)
+        if waited >= READY_SUMMON_MAX_SECONDS and has_empty and battle.can_afford_summon:
+            why = f"铺场已花了 {waited:.0f} 秒，不能再等倒计时"
+        elif not has_empty:
+            why = f"棋盘已招满（{battle.occupied_slots}/{battle.unlocked_slots} 格）"
+        elif not battle.can_afford_summon:
+            why = "银币不够再召唤了"
+        else:
+            why = "连着召唤场上英雄数都没变，多半空位是误读"
+        self._log_wait_once(f"准备阶段：{why}，点「准备完成」", important=True)
+        return self._make_intent(ACTION_BATTLE_READY, state, confidence)
 
     def _decide_transform(
         self, state: str, confidence: float, battle: BattleSnapshot

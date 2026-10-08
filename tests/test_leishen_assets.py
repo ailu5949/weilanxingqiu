@@ -145,13 +145,52 @@ class 棋盘与身份Tests(unittest.TestCase):
     def test_雷神单独定了门槛(self):
         from wechat_helper.hero_detector import HERO_MATCH_THRESHOLDS
 
-        self.assertGreaterEqual(HERO_MATCH_THRESHOLDS["雷神"], 0.60)
+        self.assertGreaterEqual(HERO_MATCH_THRESHOLDS["雷神"], 0.62)
 
     def test_星级取材覆盖四个星级(self):
         import json
 
         entries = json.loads((_ROOT / "config" / "星级模板取材.json").read_text(encoding="utf-8"))
         self.assertEqual({e["星级"] for e in entries if e["英雄"] == "雷神"}, {1, 2, 3, 4})
+
+
+class 左侧棋盘Tests(unittest.TestCase):
+    """2026-10-09 使用者：新截图里左侧队友的雷神皮肤与自己的一样，左侧也可以当样本。
+
+    左侧棋盘（当队长时是自己的）朝右，身份模板与星级取材各取了一份（1 星 idx1、2 星 idx8、
+    3 星 idx5；星级取材 3 星另有 idx2、idx4）。**没有留出集**：同一帧里 3 星品字形的 idx2 与
+    idx7 灰度分只有 0.49 / 0.42，识别不出来——只钉「认出来的不读错」。
+    """
+
+    _帧名 = "ScreenShot_2026-10-09_020709_812.png"
+    _格 = {0: 1, 1: 1, 4: 3, 5: 3, 8: 2, 11: 1}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from wechat_helper.board_detector import BoardDetector
+        from wechat_helper.hero_detector import HeroDetector
+        from wechat_helper.star_detector import StarDetector
+
+        cls.frame = Image.open(_DIR / cls._帧名).convert("RGB")
+        board = BoardDetector.build().detect(cls.frame, mirrored=False)
+        cls.ids = HeroDetector.build().identify_board(cls.frame, board, mirrored=False)
+        cls.stars = StarDetector.build().detect_board(cls.frame, board, cls.ids, mirrored=False)
+
+    def test_左侧的雷神格认成雷神_星级不读错(self):
+        for 格, 星 in self._格.items():
+            with self.subTest(格=格):
+                ident = self.ids[格]
+                self.assertIsNotNone(ident)
+                self.assertEqual(ident.hero, "雷神")
+                got = self.stars[格]
+                self.assertTrue(got is None or got.star == 星, got)
+
+    def test_左侧别的英雄不会被认成雷神(self):
+        """3 号位（紫色小狐）、6 号位（深色大形态）、9、10 号位（蓝白）都不是雷神。"""
+        for 格 in (3, 6, 9, 10):
+            with self.subTest(格=格):
+                ident = self.ids[格]
+                self.assertTrue(ident is None or ident.hero != "雷神", ident)
 
 
 if __name__ == "__main__":

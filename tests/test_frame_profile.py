@@ -122,6 +122,39 @@ class 整条换算后认得出Tests(unittest.TestCase):
                 self.assertEqual(期望, self.分类器.classify(帧.resize((598, 1116))).state)
 
 
+
+class 整页浅色不是工具栏Tests(unittest.TestCase):
+    """2026-10-09 招募频道的整窗截图（收起了右侧工具栏）被量出 89 像素的「工具栏」。
+
+    那一页中间那段高度几乎全是米色的列表卡片，卡片右边框之外到窗口边缘是一片均匀的米色，
+    与工具栏的判据（边缘往里一大片同色的浅色）一模一样。照量出来的数裁掉，游戏区右边少 89
+    像素、宽高比全乱，识别与点击一起错位——而这一步每次启动只量一次，首帧停在哪一页纯看运气。
+    """
+
+    _SHOT = "用户游戏截图/9比16/招募频道_无工具栏_彩虹15到19层.png"
+
+    def test_没有工具栏就量不出右侧的壳(self):
+        from PIL import Image
+
+        from wechat_helper.frame_profile import measure_app_shell
+
+        with Image.open(self._SHOT) as image:
+            inset = measure_app_shell(image.convert("RGB"))
+
+        self.assertIsNotNone(inset)
+        self.assertEqual(inset[2], 0, f"把页面里的浅色当成了工具栏：{inset}")
+
+    def test_真有工具栏的截图照样量得出(self):
+        from PIL import Image
+
+        from wechat_helper.frame_profile import measure_app_shell
+
+        with Image.open("用户游戏截图/9比16/合作模式待机.png") as image:
+            inset = measure_app_shell(image.convert("RGB"))
+
+        self.assertGreaterEqual(inset[2], 40)
+        self.assertLessEqual(inset[2], 50)
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -191,6 +191,7 @@ class CoopPage(QWidget):
             )
         )
         box.addLayout(self._build_join_pace_row())
+        box.addLayout(self._build_difficulty_recheck_row())
         box.addLayout(
             self._switch_row(
                 _ACCEPT_INVITE,
@@ -263,6 +264,43 @@ class CoopPage(QWidget):
         row.addStretch(1)
         return row
 
+    def _build_difficulty_recheck_row(self) -> QHBoxLayout:
+        """难度筛选每隔几局复核一次。**只对队员有意义**，画在抢队节奏下面。
+
+        难度筛选是游戏里的持久设置：确认过一次之后，上一局勾好的下一局还在，每局都去打开
+        弹框读一遍是白花时间（使用者 2026-10-09）。被请离、换角色时照样立刻重新确认。
+        """
+        from wechat_helper.config import (
+            DEFAULT_DIFFICULTY_RECHECK_GAMES,
+            DIFFICULTY_RECHECK_KEY,
+            DIFFICULTY_RECHECK_RANGE,
+        )
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        label = QLabel("难度筛选")
+        label.setFixedWidth(110)
+        row.addWidget(label)
+        self._difficulty_recheck = Spin()
+        self._difficulty_recheck.setRange(*DIFFICULTY_RECHECK_RANGE)
+        self._difficulty_recheck.setValue(
+            int(self._pace().get(DIFFICULTY_RECHECK_KEY, DEFAULT_DIFFICULTY_RECHECK_GAMES))
+        )
+        # **接上信号**：漏掉的话这个框看着能编辑，值却只停在屏幕上。
+        self._difficulty_recheck.valueChanged.connect(self._on_pace_changed)
+        row.addWidget(QLabel("每"))
+        row.addWidget(self._difficulty_recheck)
+        row.addWidget(QLabel("局复核一次"))
+        note = QLabel("确认过一次就沿用（游戏里的筛选是持久的）；1 = 每局都确认，0 = 只确认一次；被请离时照样重新确认")
+        note.setProperty("role", "dim")
+        row.addWidget(note)
+        row.addStretch(1)
+        return row
+
+    def difficulty_recheck_spin(self) -> "Spin":
+        """供测试与外部读：难度筛选每几局复核一次。"""
+        return self._difficulty_recheck
+
     def _on_speed_toggled(self, checked: bool) -> None:
         """`toggled` 一次切换会来两下（旧的取消、新的选中），只认选中那一下。"""
         if checked:
@@ -289,6 +327,7 @@ class CoopPage(QWidget):
         section = {
             _PACE_ATTEMPTS: self._join_attempts.value(),
             _PACE_REST: self._join_rest.value(),
+            "难度每几局复核一次": self._difficulty_recheck.value(),
         }
         if 选中 is not None:
             section[_PACE_SPEED] = 选中

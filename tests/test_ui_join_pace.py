@@ -83,6 +83,19 @@ class 抢队节奏Tests(unittest.TestCase):
 
         self.assertEqual(12, self._节()["连点几下没进队就歇"])
 
+    def test_难度复核框默认十局_改了写进配置_并发出changed信号(self) -> None:
+        """使用者 2026-10-09：难度筛选确认过一次就沿用，每隔几局复核一次。"""
+        self.assertEqual(10, self._page.difficulty_recheck_spin().value())
+        收到 = []
+        self._page.changed.connect(lambda: 收到.append(1))
+
+        self._page.difficulty_recheck_spin().setValue(3)
+
+        self.assertEqual(3, self._节()["难度每几局复核一次"])
+        self.assertTrue(收到)
+        # 整节一起写：必填的两项不能因此丢掉
+        self.assertLessEqual({"连点几下没进队就歇", "歇多少秒再抢"}, set(self._节()))
+
     def test_改秒数写进配置(self) -> None:
         self._page.join_rest_spin().setValue(8)
 
@@ -162,7 +175,8 @@ class 点击速度Tests(unittest.TestCase):
         self._page.join_speed_buttons()["快"].setChecked(True)
 
         self.assertEqual(
-            {"连点几下没进队就歇", "歇多少秒再抢", "点击速度"}, set(self._节())
+            {"连点几下没进队就歇", "歇多少秒再抢", "点击速度", "难度每几局复核一次"},
+            set(self._节()),
         )
 
 
