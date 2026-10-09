@@ -126,7 +126,7 @@ class 下载Tests(unittest.TestCase):
         with self.assertRaises(UpdateError):
             updater.download(info, self.root, opener=lambda u, timeout: _响应(data))
         self.assertIsNone(updater.pending_update(self.root, "2.10.8"))
-        self.assertEqual([], list((self.root / "更新").glob("蔚蓝助手-*")))
+        self.assertEqual([], list((self.root / "更新").glob("update-*")))
 
     def test_大小不符或超出都拒绝(self):
         data = _包()
@@ -145,7 +145,7 @@ class 下载Tests(unittest.TestCase):
         data = _包()
         updater.download(_信息(data), self.root, opener=lambda u, timeout: _响应(data))
         self.assertIsNone(updater.pending_update(self.root, "2.11.0"))
-        self.assertEqual([], list((self.root / "更新").glob("蔚蓝助手-*")))
+        self.assertEqual([], list((self.root / "更新").glob("update-*")))
 
     def test_包被改动后待安装失效(self):
         data = _包()
@@ -208,6 +208,22 @@ class 应用Tests(unittest.TestCase):
         with self.assertRaises(UpdateError):
             updater.prepare_apply(self.root, self._待装(空.getvalue()), "2.10.8", pid=1)
 
+    def test_程序改名那一版_新exe文件名不同就删旧的并启动新的(self):
+        新包 = io.BytesIO()
+        with zipfile.ZipFile(新包, "w") as z:
+            顶 = "猫头鹰-蔚蓝助手-2.11.0/"
+            z.writestr(顶 + "猫头鹰-蔚蓝助手.exe", b"EXE")
+            z.writestr(顶 + "_internal/lib.dll", b"DLL")
+        script = updater.prepare_apply(self.root, self._待装(新包.getvalue()), "2.10.8", pid=1)
+        文本 = script.read_text(encoding="utf-8")
+        self.assertIn('"猫头鹰-蔚蓝助手.exe"', 文本)
+        self.assertIn('start "" "猫头鹰-蔚蓝助手.exe"', 文本)
+        self.assertIn(f'del /q "{updater.current_exe_name()}"', 文本)
+
+    def test_exe文件名没变就不删旧的(self):
+        script = updater.prepare_apply(self.root, self._待装(), "2.10.8", pid=1)
+        self.assertNotIn("del /q \"蔚蓝助手.exe\"", script.read_text(encoding="utf-8"))
+
     def test_没有待安装时启动不退出(self):
         self.assertFalse(updater.apply_pending_on_start(self.root, "2.10.8"))
 
@@ -216,6 +232,20 @@ class 应用Tests(unittest.TestCase):
         (self.root / "更新" / 待["zip"]).write_bytes(b"not a zip")  # 破坏它（校验会先挡住）
         self.assertFalse(updater.apply_pending_on_start(self.root, "2.10.8"))
         self.assertIsNone(updater.pending_update(self.root, "2.10.8"))
+
+
+
+class 下载链接编码Tests(unittest.TestCase):
+    def test_中文链接编码成百分号_已编码的不重复编码(self):
+        from wechat_helper.license.download import quote_url
+
+        self.assertEqual(
+            "https://h:9443/download/%E7%8C%AB-2.zip", quote_url("https://h:9443/download/猫-2.zip")
+        )
+        self.assertEqual(
+            "https://h:9443/download/%E7%8C%AB-2.zip", quote_url("https://h:9443/download/%E7%8C%AB-2.zip")
+        )
+        self.assertEqual("https://h/a/b.zip?x=1&y=2", quote_url("https://h/a/b.zip?x=1&y=2"))
 
 
 if __name__ == "__main__":

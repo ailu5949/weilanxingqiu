@@ -44,7 +44,8 @@ PENDING_FILE = "待安装.json"
 STAGING_DIR = "暂存"
 BACKUP_DIR = "配置备份"
 APPLY_SCRIPT = "应用更新.bat"
-EXE_NAME = "蔚蓝助手.exe"
+#: 更新包下载到本地后的文件名（纯 ASCII，免得中文路径在脚本里出岔子）。
+ZIP_PREFIX = "update-"
 #: 这四份是**程序数据**（坐标、签名、取材、层清单），随版本变，必须跟着新版换；
 #: config 里其余一切都是使用者的，不动。
 PROGRAM_DATA_FILES = ("regions.json", "page_signatures.json", "星级模板取材.json", "难度层清单.json")
@@ -138,7 +139,7 @@ def download(info: ReleaseInfo, root: Path, *, progress=None, opener=None, cance
         raise UpdateError("下载链接不是 https，拒绝下载")
     target_dir = _update_dir(root)
     target_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = target_dir / f"蔚蓝助手-{info.version}.zip"
+    zip_path = target_dir / f"{ZIP_PREFIX}{info.version}.zip"
     part = zip_path.with_suffix(".zip.part")
     open_url = opener or default_open
     try:
@@ -205,7 +206,7 @@ def clear_update_files(root: Path) -> None:
     folder = _update_dir(root)
     for name in (PENDING_FILE, APPLY_SCRIPT):
         (folder / name).unlink(missing_ok=True)
-    for zip_file in folder.glob("蔚蓝助手-*.zip*"):
+    for zip_file in list(folder.glob(f"{ZIP_PREFIX}*.zip*")) + list(folder.glob("蔚蓝助手-*.zip*")):
         zip_file.unlink(missing_ok=True)
     shutil.rmtree(folder / STAGING_DIR, ignore_errors=True)
 
@@ -213,7 +214,7 @@ def clear_update_files(root: Path) -> None:
 # ------------------------------------------------------------------ 应用
 
 def _safe_extract(zip_path: Path, dest: Path) -> None:
-    """解压并去掉最外层那个 `蔚蓝助手-版本/` 文件夹；拒绝跳出目标目录的路径。"""
+    """解压并去掉最外层那个 `<程序名>-版本/` 文件夹；拒绝跳出目标目录的路径。"""
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     root_resolved = dest.resolve()
@@ -233,8 +234,23 @@ def _safe_extract(zip_path: Path, dest: Path) -> None:
             out.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info) as src, open(out, "wb") as dst:
                 shutil.copyfileobj(src, dst)
-    if not (dest / EXE_NAME).is_file() or not (dest / "_internal").is_dir():
+    if not _new_exe_name(dest) or not (dest / "_internal").is_dir():
         raise UpdateError("更新包里没有找到程序文件，拒绝安装")
+
+
+def _new_exe_name(staging: Path) -> str | None:
+    """暂存目录最外层那个 exe 的文件名（只认**恰好一个**，不猜）。"""
+    exes = [p.name for p in Path(staging).glob("*.exe") if p.is_file()]
+    return exes[0] if len(exes) == 1 else None
+
+
+def current_exe_name() -> str:
+    """正在运行的 exe 的文件名；源码模式给个默认值（只用于生成脚本）。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).name
+    from wechat_helper.version import EXE_BASENAME
+
+    return f"{EXE_BASENAME}.exe"
 
 
 def backup_config(root: Path, current_version: str, now: dt.datetime | None = None) -> Path | None:
@@ -248,7 +264,7 @@ def backup_config(root: Path, current_version: str, now: dt.datetime | None = No
     return target
 
 
-def _script(root: Path, pid: int) -> str:
+def _script(root: Path, pid: int, old_exe: str, new_exe: str) -> str:
     folder = UPDATE_DIR
     program_data = " ".join(f'"{n}"' for n in PROGRAM_DATA_FILES)
     return "\r\n".join([
@@ -268,13 +284,15 @@ def _script(root: Path, pid: int) -> str:
         ":go",
         'rmdir /s /q "_internal"',
         f'robocopy "{folder}\\{STAGING_DIR}\\_internal" "_internal" /E /NFL /NDL /NJH /NJS /NP >nul',
-        f'copy /y "{folder}\\{STAGING_DIR}\\{EXE_NAME}" "{EXE_NAME}" >nul',
+        f'copy /y "{folder}\\{STAGING_DIR}\\{new_exe}" "{new_exe}" >nul',
+        # 程序改名的那一版：新 exe 与旧 exe 文件名不同，旧的删掉，免得留两个
+        *([f'del /q "{old_exe}" 2>nul'] if old_exe != new_exe else []),
         f"for %%f in ({program_data}) do if exist \"{folder}\\{STAGING_DIR}\\config\\%%f\" "
         f"copy /y \"{folder}\\{STAGING_DIR}\\config\\%%f\" \"config\\%%f\" >nul",
         f'rmdir /s /q "{folder}\\{STAGING_DIR}"',
         f'del /q "{folder}\\蔚蓝助手-*.zip" "{folder}\\{PENDING_FILE}" 2>nul',
         f'echo [%date% %time%] 更新完成 >> "{folder}\\更新日志.txt"',
-        f'start "" "{EXE_NAME}"',
+        f'start "" "{new_exe}"',
         '(goto) 2>nul & del "%~f0"',
         "",
     ])
@@ -289,7 +307,11 @@ def prepare_apply(root: Path, pending: dict, current_version: str, *, pid: int |
         logger.info("升级前的配置已备份到 %s", backup)
     _safe_extract(Path(pending["zip_path"]), _update_dir(root) / STAGING_DIR)
     script = _update_dir(root) / APPLY_SCRIPT
-    script.write_text(_script(root, pid if pid is not None else os.getpid()), encoding="utf-8")
+    new_exe = _new_exe_name(_update_dir(root) / STAGING_DIR)
+    script.write_text(
+        _script(root, pid if pid is not None else os.getpid(), current_exe_name(), new_exe),
+        encoding="utf-8",
+    )
     return script
 
 

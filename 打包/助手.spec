@@ -44,7 +44,7 @@ from tools.asset_manifest import (
 )
 from tools.trial_build import dist_name, hook_source, trial_days_from_env
 from tools.frame_build import build_factory_config, dist_suffix, profile_from_env
-from wechat_helper.version import APP_NAME, AUTHOR, __version__
+from wechat_helper.version import APP_NAME, AUTHOR, EXE_BASENAME, __version__
 
 
 def _version_file() -> str:
@@ -67,7 +67,7 @@ def _version_file() -> str:
         StringStruct('FileDescription', '永远的蔚蓝星球 合作副本辅助'),
         StringStruct('FileVersion', '{__version__}'),
         StringStruct('InternalName', '{APP_NAME}'),
-        StringStruct('OriginalFilename', '{APP_NAME}.exe'),
+        StringStruct('OriginalFilename', '{EXE_BASENAME}.exe'),
         StringStruct('ProductName', '{APP_NAME}'),
         StringStruct('ProductVersion', '{__version__}'),
     ])]),
@@ -207,7 +207,7 @@ exe = EXE(
     pyz,
     a.scripts,
     exclude_binaries=True,
-    name=APP_NAME,
+    name=EXE_BASENAME,
     debug=False,
     strip=False,
     upx=False,  # UPX 压缩会显著提高杀软误报率，而这个程序本来就已经很像被误报的样子

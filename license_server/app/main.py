@@ -21,7 +21,7 @@ from app import api, db, signing
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="蔚蓝助手授权服务")
+    app = FastAPI(title="猫头鹰-蔚蓝助手授权服务")
     app.state.db_path = os.environ.get("LICENSE_DB", "license.db")
     app.state.conn = db.connect(app.state.db_path)
     app.state.key = signing.load_private_key()

@@ -21,6 +21,8 @@ import os
 import shlex
 import sys
 
+import urllib.parse
+
 from app import db, releases
 
 
@@ -52,6 +54,8 @@ def main(argv=None) -> int:
     p.add_argument("--notes", default="")
     a = p.parse_args(argv)
 
+    # 链接里的中文先编码成 %XX 再登记（已经编码的原样保留），客户端与浏览器都能直接用
+    a.url = urllib.parse.quote(a.url, safe=":/?&=%#+@~!$'()*,;-._")
     sha, size = a.sha256, a.size
     if a.zip:
         sha, size = _算(a.zip)

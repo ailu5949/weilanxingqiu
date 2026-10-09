@@ -12,6 +12,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 新目录先启动生成配置；迁移用户设置、runtime、方案、授权与好友资料时保留新版
   `regions.json` 等程序坐标数据，避免旧版文件覆盖新动作坐标。
 
+### 2026-10-10 · 2.10.11 改名「猫头鹰-蔚蓝助手」
+
+- `version.APP_NAME` 改成「猫头鹰-蔚蓝助手」（界面标题、文件夹名、文件属性、文档）。**`EXE_BASENAME` 这一版故意仍是
+  「蔚蓝助手」**：2.10.10 及更早版本里的更新脚本只认 `蔚蓝助手.exe`，包里换名字会报「没有找到程序文件」。
+  新的 `updater` 能处理 exe 改名（找暂存里唯一的 exe、名字不同就删旧的、启动新的），**下一个版本把 `EXE_BASENAME` 改成
+  与 `APP_NAME` 相同即可**。兼容性用真实 2.10.10 安装目录实测过：旧 updater 把它更新到 2.10.11，配置保留、备份生成。
+- 本地下载的更新包改名为 `update-<版本>.zip`（纯 ASCII）。链接里的汉字由 `license/download.quote_url` 与
+  `publish_release` 编码成 `%XX`（`urlopen` 遇到汉字会直接抛 `UnicodeEncodeError`）。服务器上的 zip 仍建议用英文名。
+
 ### 2026-10-10 · 2.10.9 版本检查与一键更新
 
 - **服务端**（`license_server`）：表 `releases`、`GET /api/latest`（整份载荷带服务器签名，客户端用内置公钥验）、

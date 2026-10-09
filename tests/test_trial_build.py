@@ -133,7 +133,7 @@ class 接线Tests(unittest.TestCase):
         但 `name=` 那一行里必须经过 `dist_name(`。"""
         # 两处 `name=`：EXE 那一处是固定的 exe 名，COLLECT 那一处才是文件夹名。
         名字行 = [行 for 行 in self.source.splitlines()
-                 if 行.strip().startswith("name=") and "APP_NAME," not in 行.split("name=")[1][:9]]
+                 if 行.strip().startswith("name=") and "EXE_BASENAME" not in 行]
         self.assertEqual(1, len(名字行), 名字行)
         self.assertIn("dist_name(APP_NAME, __version__, TRIAL_DAYS)", 名字行[0])
 
