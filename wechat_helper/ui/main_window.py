@@ -1244,7 +1244,7 @@ class MainWindow(QMainWindow):
         choice = QMessageBox.question(
             self, "下载新版本",
             f"发现新版本 {info.version}（当前 {APP_VERSION}），约 {info.size // 1048576} MB。"
-            f"\n下载完成后重启即可生效，原来的配置与方案会保留（并另备份一份）。{notes}"
+            f"\n下载完成后重启即可生效，配置会合并——你调过的值保留，新版新增的参数自动补上，并另备份一份。{notes}"
             "\n\n现在下载吗？",
             QMessageBox.Yes | QMessageBox.No,
         )

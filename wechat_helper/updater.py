@@ -266,7 +266,6 @@ def backup_config(root: Path, current_version: str, now: dt.datetime | None = No
 
 def _script(root: Path, pid: int, old_exe: str, new_exe: str) -> str:
     folder = UPDATE_DIR
-    program_data = " ".join(f'"{n}"' for n in PROGRAM_DATA_FILES)
     return "\r\n".join([
         "@echo off",
         "chcp 65001 >nul",
@@ -287,10 +286,11 @@ def _script(root: Path, pid: int, old_exe: str, new_exe: str) -> str:
         f'copy /y "{folder}\\{STAGING_DIR}\\{new_exe}" "{new_exe}" >nul',
         # 程序改名的那一版：新 exe 与旧 exe 文件名不同，旧的删掉，免得留两个
         *([f'del /q "{old_exe}" 2>nul'] if old_exe != new_exe else []),
-        f"for %%f in ({program_data}) do if exist \"{folder}\\{STAGING_DIR}\\config\\%%f\" "
-        f"copy /y \"{folder}\\{STAGING_DIR}\\config\\%%f\" \"config\\%%f\" >nul",
+        # 暂存里的 config 已经是「新版为底 + 旧值填回」合并过的（见 `config_merge`），整份盖上去；
+        # 授权.json、每日进度这些暂存里没有的文件不会被碰。
+        f'robocopy "{folder}\\{STAGING_DIR}\\config" "config" /E /NFL /NDL /NJH /NJS /NP >nul',
         f'rmdir /s /q "{folder}\\{STAGING_DIR}"',
-        f'del /q "{folder}\\蔚蓝助手-*.zip" "{folder}\\{PENDING_FILE}" 2>nul',
+        f'del /q "{folder}\\{ZIP_PREFIX}*.zip" "{folder}\\蔚蓝助手-*.zip" "{folder}\\{PENDING_FILE}" 2>nul',
         f'echo [%date% %time%] 更新完成 >> "{folder}\\更新日志.txt"',
         f'start "" "{new_exe}"',
         '(goto) 2>nul & del "%~f0"',
@@ -305,7 +305,21 @@ def prepare_apply(root: Path, pending: dict, current_version: str, *, pid: int |
     backup = backup_config(root, current_version, now)
     if backup is not None:
         logger.info("升级前的配置已备份到 %s", backup)
-    _safe_extract(Path(pending["zip_path"]), _update_dir(root) / STAGING_DIR)
+    staging = _update_dir(root) / STAGING_DIR
+    _safe_extract(Path(pending["zip_path"]), staging)
+    # 新版配置做底、旧值填回去（新参数自动补齐，使用者调过的值不丢）。合并失败不挡更新：
+    # 暂存里除程序数据外的 config 全部丢掉，更新后沿用旧配置，并记一条日志。
+    try:
+        from wechat_helper.config_merge import merge_config_dir
+
+        for line in merge_config_dir(root / "config", staging / "config"):
+            logger.info("配置合并：%s", line)
+    except Exception:  # noqa: BLE001
+        logger.exception("配置合并失败，更新后沿用旧配置（只更新程序数据）")
+        for item in list((staging / "config").iterdir()):
+            if item.name in PROGRAM_DATA_FILES:
+                continue
+            shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
     script = _update_dir(root) / APPLY_SCRIPT
     new_exe = _new_exe_name(_update_dir(root) / STAGING_DIR)
     script.write_text(

@@ -184,16 +184,35 @@ class 应用Tests(unittest.TestCase):
         文本 = script.read_text(encoding="utf-8")
         self.assertIn('PID eq 4321', 文本)
         self.assertIn("robocopy", 文本)
-        self.assertIn("regions.json", 文本)
+        self.assertIn('robocopy "更新\暂存\config" "config"', 文本)
         self.assertIn('start "" "蔚蓝助手.exe"', 文本)
 
-    def test_脚本只覆盖四份程序数据_不碰用户设置与授权(self):
-        script = updater.prepare_apply(self.root, self._待装(), "2.10.8", pid=1)
-        文本 = script.read_text(encoding="utf-8")
-        for 名 in updater.PROGRAM_DATA_FILES:
-            self.assertIn(名, 文本)
-        for 名 in ("用户设置.json", "授权.json", "方案"):
-            self.assertNotIn(名, 文本)
+    def test_暂存里的配置是新版为底_旧值填回(self):
+        """使用者 2026-10-10：不能只留旧配置，新版加的参数要补上；但他调过的值不能丢。"""
+        (self.root / "config" / "用户设置.json").write_text(
+            json.dumps({"说明": ["旧说明"], "演练模式": False, "我自己的": 1}, ensure_ascii=False), encoding="utf-8")
+        新 = _包(extra={"蔚蓝助手-2.11.0/config/用户设置.json": json.dumps(
+            {"说明": ["新说明"], "演练模式": True, "新参数": 5}, ensure_ascii=False).encode()})
+        # 同名条目：后写的那个覆盖——zip 里有两个同名会取到后一个，这里直接换掉默认的
+        updater.prepare_apply(self.root, self._待装(新), "2.10.8", pid=1)
+        合并 = json.loads((self.root / "更新" / "暂存" / "config" / "用户设置.json").read_text(encoding="utf-8"))
+        self.assertEqual(False, 合并["演练模式"])      # 旧值保留
+        self.assertEqual(5, 合并["新参数"])            # 新参数补上
+        self.assertEqual(1, 合并["我自己的"])          # 旧版独有的留着
+        self.assertEqual(["新说明"], 合并["说明"])      # 说明用新版的
+        # 授权等暂存里没有的文件不会进暂存，所以也不会被覆盖
+        self.assertFalse((self.root / "更新" / "暂存" / "config" / "授权.json").exists())
+        # 现有配置在备份之外、更新之前一个字没动
+        self.assertEqual({"说明": ["旧说明"], "演练模式": False, "我自己的": 1},
+                         json.loads((self.root / "config" / "用户设置.json").read_text(encoding="utf-8")))
+
+    def test_合并失败不挡更新_只更新程序数据(self):
+        from unittest import mock
+
+        with mock.patch("wechat_helper.config_merge.merge_config_dir", side_effect=RuntimeError("炸了")):
+            updater.prepare_apply(self.root, self._待装(), "2.10.8", pid=1)
+        暂存配置 = self.root / "更新" / "暂存" / "config"
+        self.assertEqual(["regions.json"], sorted(p.name for p in 暂存配置.iterdir()))
 
     def test_越界路径的包拒绝(self):
         坏 = _包(extra={"蔚蓝助手-2.11.0/../../evil.txt": b"x"})
