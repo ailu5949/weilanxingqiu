@@ -44,6 +44,7 @@ from wechat_helper.daily_workflow import (
     DAILY_STATES,
     ESCAPE_ACTIONS as _DAILY_ESCAPES,
 )
+from wechat_helper.relogin_workflow import RELOGIN_ACTIONS, RELOGIN_STATES
 from wechat_helper.invite_workflow import (
     ACTION_ACCEPT_INVITE,
     ACTION_CLOSE_BATTLE_INVITE,
@@ -81,6 +82,7 @@ _CLAIMED_STATES = {
     "daily": DAILY_STATES,
     "misc": MISC_STATES,
     "invite": INVITE_STATES,
+    "relogin": RELOGIN_STATES,
 }
 
 #: 孤儿页面里能自己走出去的那一类：杂项任务引擎知道这几页各自怎么退
@@ -136,6 +138,7 @@ class EngineRouter:
         play_as_captain: bool = False,
         misc_engine=None,
         misc_active: bool = False,
+        relogin_engine=None,
         controller=None,
         today=date.today,
     ) -> None:
@@ -150,6 +153,8 @@ class EngineRouter:
         #: 「杂项任务（图腾洗炼）」那台引擎。没接就是没这个功能。
         self._misc = misc_engine
         self._misc_active = misc_active
+        #: 被顶号之后重新登录的那台引擎。没接就是没这个功能（登录相关页面落到孤儿处理）。
+        self._relogin = relogin_engine
         #: 暂停用。**只在孤儿页面上用得到**——其余暂停都由各引擎自己发起。
         #: 允许为 `None`（不少测试直接拼装 router），那时孤儿只记日志不暂停。
         self._controller = controller
@@ -395,6 +400,15 @@ class EngineRouter:
         # 每帧从头算：交接标识只对产生它的那一帧有效，留到下一帧就成了旧标签。
         self._handoff = None
 
+        # 被顶号／登录页排在**最前面**：那时游戏根本不在游戏里，别的引擎都没有意义。
+        if self._relogin is not None:
+            self._relogin.idle(state)
+            if state in RELOGIN_STATES:
+                intent = self._relogin.step(state, confidence)
+                if intent is not None:
+                    self._handoff = (intent.state, intent.state_version)
+                return intent
+
         intent = self._step_invite(state, confidence, invite)
         if intent is not None:
             return intent
@@ -492,6 +506,8 @@ class EngineRouter:
             running.append("team")
         if self._daily_enabled:
             running.append("daily")
+        if self._relogin is not None:
+            running.append("relogin")
         if self._invite is not None and invites_apply(
             accept_enabled=self._accept_battle_invite,
             coop_enabled=self._coop_running,
@@ -802,6 +818,9 @@ class EngineRouter:
         """
         if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
             self._active.notify_result(intent, outcome)
+            return
+        if self._relogin is not None and intent.action in RELOGIN_ACTIONS:
+            self._relogin.notify_result(intent, outcome)
             return
         if self._invite is not None and intent.action in _INVITE_ACTIONS:
             self._invite.notify_result(intent, outcome)

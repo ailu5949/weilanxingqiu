@@ -197,7 +197,13 @@ class MineHireDialogReader:
         h, w = self._zero.shape
         a = cv2.resize(mask.astype("uint8"), (w, h), interpolation=cv2.INTER_NEAREST).astype(bool)
         union = np.logical_or(a, self._zero).sum()
-        return bool(union and np.logical_and(a, self._zero).sum() / union >= _ZERO_MIN_IOU)
+        if not (union and np.logical_and(a, self._zero).sum() / union >= _ZERO_MIN_IOU):
+            return False
+        # 只看形状重合分不开 0 和 9（同一帧上 9 能拿到 0.87）。0 的**正中间是空的**，
+        # 6/8/9/3/7 的中间都有一笔：实测 0 恒为 0 个亮点，别的数字至少 7 个。
+        height, width = mask.shape
+        centre = mask[int(height * 0.35):int(height * 0.65) + 1, int(width * 0.3):int(width * 0.7) + 1]
+        return bool(centre.sum() == 0)
 
     def read(self, frame: Image.Image) -> MineSnapshot:
         return MineSnapshot(

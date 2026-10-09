@@ -125,6 +125,9 @@ _EXPECTED_STATE_FILES = (
     ),
     ("MINE_HOME", "矿鼠之家/有没有收的矿，需要一键收矿.png"),
     ("MINE_HIRE_DIALOG", "矿鼠之家/ScreenShot_2026-07-29_021217_704.png"),
+    ("KICKED_OFFLINE", "顶号重连/被顶号提示.png"),
+    ("LOGIN_ANNOUNCEMENT", "顶号重连/登录页公告.png"),
+    ("LOGIN_PAGE", "顶号重连/登录页进入游戏.png"),
     ("MINE_NO_COMPASS", "矿鼠之家/没有任何罗盘.png"),
     # 兑换黄金罗盘那条支线的两页，都是盖在矿区页之上的弹框。
     (

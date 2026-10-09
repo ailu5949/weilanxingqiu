@@ -34,6 +34,7 @@ from wechat_helper.policy.battle_policy import (
     MergeRules,
 )
 from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorities
+from wechat_helper.policy.relogin_policy import MAX_WAIT_MINUTES, ReloginSettings
 from wechat_helper.policy.transform_policy import MAX_TRANSFORMS_PER_BATTLE, TransformSettings
 from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.policy.guild_policy import MAX_BARGAIN_HOUR
@@ -583,6 +584,8 @@ class RuntimeConfig:
     misc_tasks: MiscTaskSettings = MiscTaskSettings()
     #: 「变身术」一节（账号能力：有没有、每局几次、能变几星）。可缺省 = 原来的行为。
     transform: TransformSettings = TransformSettings()
+    #: 顶号重连（用户设置「顶号重连」一节）。整节可缺 = 关。
+    relogin: ReloginSettings = ReloginSettings()
     #: 画面规格：「小程序窗口」（默认）或「9:16应用窗口」（`frame_profile`）。
     frame_profile: str = "小程序窗口"
     #: 竞技场对战（用户设置「竞技场」一节）。整节可缺 = 关。
@@ -1554,6 +1557,27 @@ def _parse_frame_profile(value: object) -> str:
     return value
 
 
+_RELOGIN_SECTION = "顶号重连"
+
+
+def _parse_relogin(value: object) -> ReloginSettings:
+    """「顶号重连」。**整节可缺 = 关**；写了就要写全「启用」与「等待分钟」。"""
+    if value is None:
+        return ReloginSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_RELOGIN_SECTION}」必须是对象")
+    if set(value) != {"启用", "等待分钟"}:
+        raise ConfigError(f"用户设置的「{_RELOGIN_SECTION}」必须同时含「启用」「等待分钟」两项")
+    if not isinstance(value["启用"], bool):
+        raise ConfigError(f"用户设置的「{_RELOGIN_SECTION} → 启用」必须是 true 或 false")
+    minutes = value["等待分钟"]
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 0 <= minutes <= MAX_WAIT_MINUTES:
+        raise ConfigError(
+            f"用户设置的「{_RELOGIN_SECTION} → 等待分钟」必须是 0~{MAX_WAIT_MINUTES} 之间的整数"
+        )
+    return ReloginSettings(enabled=value["启用"], wait_minutes=minutes)
+
+
 _TRANSFORM_SECTION = "变身术"
 _TRANSFORM_KEYS = ("启用", "每局次数", "最高可变星级", "从几星开始变")
 
@@ -1751,6 +1775,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "daily_tasks": daily_tasks,
         "misc_tasks": misc_tasks,
         "transform": _parse_transform(data.get(_TRANSFORM_SECTION)),
+        "relogin": _parse_relogin(data.get(_RELOGIN_SECTION)),
         "frame_profile": _parse_frame_profile(data.get("画面规格")),
         "arena": _parse_arena(data.get(_ARENA_SECTION)),
     }
@@ -1900,6 +1925,7 @@ def load_runtime_config(
         daily_tasks=user["daily_tasks"],
         misc_tasks=user["misc_tasks"],
         transform=user["transform"],
+        relogin=user["relogin"],
         frame_profile=user["frame_profile"],
         arena=user["arena"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],

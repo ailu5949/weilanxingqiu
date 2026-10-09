@@ -38,6 +38,9 @@ _DELAY_KEY = "点击后等待毫秒"
 #: 与 `TransformSettings()` 是同一组数，界面不另写一份规则（校验仍只在 config.py）。
 _TRANSFORM_KEY = "变身术"
 _TRANSFORM_DEFAULTS = {"启用": True, "每局次数": 2, "最高可变星级": 3, "从几星开始变": 3}
+#: 「顶号重连」一节（`config._parse_relogin`）。整节可缺 = 关；缺了按这组默认值显示。
+_RELOGIN_KEY = "顶号重连"
+_RELOGIN_DEFAULTS = {"启用": False, "等待分钟": 10}
 _DELAY_MIN = "最短"
 _DELAY_MAX = "最长"
 
@@ -71,6 +74,9 @@ class BasicPage(QWidget):
         outer.addWidget(self._build_separator())
         outer.addWidget(self._build_group_title("变身术（按你这个号的实际情况填）"))
         outer.addLayout(self._build_transform_group())
+        outer.addWidget(self._build_separator())
+        outer.addWidget(self._build_group_title("顶号重连（被别处登录顶下线之后）"))
+        outer.addLayout(self._build_relogin_group())
         outer.addStretch(1)
         outer.addWidget(self._build_separator())
         outer.addWidget(self._build_system_params())
@@ -320,6 +326,9 @@ class BasicPage(QWidget):
             self._transform_per_battle.setValue(int(t["每局次数"]))
             self._transform_max_star.setValue(int(t["最高可变星级"]))
             self._transform_min_star.setValue(int(t["从几星开始变"]))
+            r = {**_RELOGIN_DEFAULTS, **(data.get(_RELOGIN_KEY) or {})}
+            self._relogin_enabled.setChecked(bool(r["启用"]))
+            self._relogin_minutes.setValue(int(r["等待分钟"]))
         finally:
             self._loading = False
         self._refresh_delay_error()
@@ -413,6 +422,50 @@ class BasicPage(QWidget):
         self._transform_error.setProperty("role", "error")
         grid.addWidget(self._transform_error, 4, 1, 1, 2)
         return grid
+
+    def _build_relogin_group(self) -> QGridLayout:
+        """被别处登录顶下线（提示框「当前角色已经在别处登录」）之后，等一阵再自己登回去。"""
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+
+        self._relogin_enabled = Switch()
+        self._relogin_enabled.toggled.connect(lambda on: self._set_relogin("启用", on))
+        self._row(
+            grid, 0, "被顶号后自动重新登录", self._relogin_enabled,
+            "关着时被顶号会暂停并说明原因；开着时等够下面的分钟数，点「确定」、关公告、点「进入游戏」",
+        )
+
+        self._relogin_minutes = Spin()
+        self._relogin_minutes.setRange(0, 1440)
+        self._relogin_minutes.setSuffix(" 分钟")
+        self._relogin_minutes.valueChanged.connect(lambda v: self._set_relogin("等待分钟", v))
+        self._row(
+            grid, 1, "被顶号后等待", self._relogin_minutes,
+            "给别人用号留的时间；0 = 看到被顶号立刻顶回去",
+        )
+        return grid
+
+    def _set_relogin(self, key: str, value) -> None:
+        """写了就得写全：拨任何一项都把整节两项一起写。"""
+        if self._loading:
+            return
+        section = self._doc.data.setdefault(_RELOGIN_KEY, {})
+        section["启用"] = self._relogin_enabled.isChecked()
+        section["等待分钟"] = self._relogin_minutes.value()
+        section[key] = value
+        self.changed.emit()
+
+    def relogin_values(self) -> tuple:
+        return (self._relogin_enabled.isChecked(), self._relogin_minutes.value())
+
+    def set_relogin_enabled(self, on: bool) -> None:
+        self._relogin_enabled.setChecked(on)
+
+    def set_relogin_minutes(self, n: int) -> None:
+        self._relogin_minutes.setValue(n)
 
     def _set_transform(self, key: str, value) -> None:
         """拨任何一项都把整节四项写全——写了就得写全，只写一项会被保存时的试解析挡下，

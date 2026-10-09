@@ -30,6 +30,9 @@ PAUSE_REASONS: dict[str, str] = {
     # ——一个补页面签名，一个补引擎接线（或者干脆是「你把某个功能关掉了，而现在
     # 正停在只有它管得着的页面上」）。
     "pause_orphan_state": "认出了当前页面，但没有任何正在跑的功能管它（详见日志）",
+    # ——掉线与重新登录——
+    "pause_relogin_off": "被别处登录顶下线了，而「顶号重连」没开",
+    "pause_relogin_failed": "点了「进入游戏」几下仍停在登录页",
     "pause_low_confidence": "页面识别的置信度低于阈值，不敢按它下判断",
     # ——窗口——
     "pause_game_window_not_found": "找不到游戏窗口",

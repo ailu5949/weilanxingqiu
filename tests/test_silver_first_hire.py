@@ -98,3 +98,51 @@ class 配置Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 新版弹框与六八九Tests(unittest.TestCase):
+    """2026-10-09 新版弹框（按钮写「雇佣」）；那几张里有 396、398、39，含 6、8、9、3。"""
+
+    _目录 = _矿 / "雇佣弹框_新版"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.reader = MineHireDialogReader()
+
+    def test_彩虹是零_白银黄金都不是零(self):
+        for 名 in ("雇佣弹框_选中黄金_396_39_0.png", "雇佣弹框_选中白银_398_39_0.png"):
+            帧 = Image.open(self._目录 / 名).convert("RGB")
+            with self.subTest(名):
+                self.assertEqual(
+                    (False, False, True),
+                    tuple(self.reader._is_zero(帧, n) for n in ("白银", "黄金", "彩虹")),
+                )
+
+    def test_单个九八六三七都不会被当成零(self):
+        """逐个字形抠出来拿去比：只看形状重合 9 能拿到 0.87，靠中间有没有一笔才分得开。"""
+        import numpy as np
+
+        from wechat_helper.mine_detector import _count_mask
+
+        for 名 in ("雇佣弹框_选中黄金_396_39_0.png", "雇佣弹框_选中白银_398_39_0.png"):
+            帧 = Image.open(self._目录 / 名).convert("RGB")
+            for 牌 in ("白银", "黄金"):
+                掩 = _count_mask(帧, 牌)
+                列 = 掩.any(axis=0)
+                段, 起 = [], None
+                for i, v in enumerate(列):
+                    if v and 起 is None:
+                        起 = i
+                    if not v and 起 is not None:
+                        段.append((起, i))
+                        起 = None
+                if 起 is not None:
+                    段.append((起, len(列)))
+                for a, b in 段:
+                    字 = 掩[:, a:b]
+                    ys = np.nonzero(字.any(axis=1))[0]
+                    字 = 字[ys.min():ys.max() + 1]
+                    h, w = 字.shape
+                    中 = 字[int(h * 0.35):int(h * 0.65) + 1, int(w * 0.3):int(w * 0.7) + 1]
+                    with self.subTest(名=名, 牌=牌, 宽=w):
+                        self.assertGreater(int(中.sum()), 0)

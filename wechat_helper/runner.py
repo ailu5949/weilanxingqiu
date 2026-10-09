@@ -212,6 +212,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
     from wechat_helper.daily_workflow import DailyTaskEngine
     from wechat_helper.engine_router import EngineRouter
     from wechat_helper.invite_workflow import InviteEngine
+    from wechat_helper.relogin_workflow import ReloginEngine
     from wechat_helper.misc_workflow import MiscTaskEngine
     from wechat_helper.daily_progress import CombinedProgress, DailyProgress, role_progress_path
 
@@ -338,6 +339,9 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
         # 杂项任务（图腾洗炼）引擎。**恒接上，走不走由 `misc_active` 决定**——
         # 条件性装配会长出「两种装配方式」，而那正是最容易漂移的东西（同邀请
         # 引擎那条注释）。
+        relogin_engine=ReloginEngine(
+            controller=controller, settings=config.relogin,
+        ),
         misc_engine=MiscTaskEngine(
             controller=controller,
             settings=config.misc_tasks,
@@ -645,6 +649,7 @@ class AutomationRunner:
             ACTION_ENTER_MINE,
             ACTION_OPEN_MINE_SHOP,
         )
+        from wechat_helper.relogin_workflow import RELOGIN_ACTIONS
         from wechat_helper.mine_detector import (
             MainCityBadgeDetector,
             MineDetector,
@@ -747,6 +752,8 @@ class AutomationRunner:
             ACTION_CONFIRM_HIRE,
             ACTION_PICK_SILVER,
             ACTION_PICK_GOLD,
+            # 被顶号之后重新登录：三个都是固定坐标（进入游戏的图案会变，位置不变）。
+            *RELOGIN_ACTIONS,
             ACTION_BACK_ARROW,
             # 日常任务顺手领的那两样。它们全是固定坐标——这两条支线上没有任何
             # 识别，页面认出来之后点的位置是死的。

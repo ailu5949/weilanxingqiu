@@ -49,6 +49,7 @@ from wechat_helper.team_workflow import (
 )
 from wechat_helper.engine_router import EngineRouter
 from wechat_helper.invite_workflow import INVITE_STATES
+from wechat_helper.relogin_workflow import RELOGIN_STATES
 from wechat_helper.misc_workflow import MISC_STATES
 from wechat_helper.page_signatures import load_page_signatures
 from wechat_helper.runtime import RuntimeState
@@ -62,7 +63,7 @@ class 每个签名页面都必须有主人Tests(unittest.TestCase):
 
     def test_签名表里没有无人认领的页面(self):
         无主 = set(load_page_signatures()) - (
-            TEAM_STATES | DAILY_STATES | MISC_STATES | INVITE_STATES
+            TEAM_STATES | DAILY_STATES | MISC_STATES | INVITE_STATES | RELOGIN_STATES
         )
 
         self.assertEqual(
