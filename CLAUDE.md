@@ -12,6 +12,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 新目录先启动生成配置；迁移用户设置、runtime、方案、授权与好友资料时保留新版
   `regions.json` 等程序坐标数据，避免旧版文件覆盖新动作坐标。
 
+### 2026-10-10 · 2.10.9 版本检查与一键更新
+
+- **服务端**（`license_server`）：表 `releases`、`GET /api/latest`（整份载荷带服务器签名，客户端用内置公钥验）、
+  `python -m tools.publish_release`（`--zip` 算 sha256 与大小；不带 `--db` 只打印可贴到服务器的命令）。
+  **每次打完包、传完文件服务器后登记一次**；链接必须 https 直链。另有 `tools.list_active`（有效期内的卡与到期日）、
+  `gen_cards` 追加 CSV 不覆盖、**季卡**（`licenses.months`，到期 = 激活日往后 3 个月的同一天，北京时间日历、月末夹到月末；
+  老库启动时自动补列）。**服务端要先更新代码**（客户端问不到 `/api/latest` 就只是不显示更新，不会报错）。
+- **客户端**（`wechat_helper/updater.py`，界面 `ui/update_controller.py`，只在打包版联网）：下载到 `更新/`，校验后写
+  `待安装.json`；**重启时**（`打包/启动.py`，不带参数才做，`--check`/`--version` 不动）`apply_pending_on_start` 备份 config →
+  解压到 `更新/暂存` → 写 `应用更新.bat` 并脱离启动 → 本进程退出。bat 等 PID 退出后：删 `_internal`、robocopy 新的、
+  换 exe、只覆盖四份程序数据（`PROGRAM_DATA_FILES`）、清暂存、重新打开、自删。**用户设置/方案/授权一个字不碰**。
+- **踩到的**：`DETACHED_PROCESS` 会让 cmd 没控制台直接退出（脚本一行没跑），只能 `NEW_PROCESS_GROUP|NO_WINDOW`；
+  Git 装过的电脑 PATH 里的 `find` 是 unix 那个，脚本用 `findstr`；`wechat_helper/` 下只有 `license/` 子包能 import 网络栈
+  （有扫源码的测试），下载的连接放在 `license/download.py`。**端到端用真 bat 在临时目录跑通过**（旧文件被换、config 保留、
+  备份生成、脚本自删），但没在真实安装目录里换过 exe——第一次升级请留意 `更新/更新日志.txt`。
+- 旧版本没有这个功能，第一次要手动装。
+
 ### 2026-10-09 · 2.10.8 顶号重连
 
 - 用户设置顶层「顶号重连」（`启用`／`等待分钟`，整节可缺 = 关；基本页有开关与分钟数）。三个新页面签名：

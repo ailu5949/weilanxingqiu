@@ -120,3 +120,41 @@ docker compose stop app && cp data/license.db 备份/license-$(date +%F).db && d
 
 **同一台机器反复被判成新机器** —— 看 `machines` 表是不是有多行指纹相近的记录，
 服务端日志里会有「同一份指纹同时命中 N 台机器」的告警。
+
+## 查看有效期内的激活码与到期日
+
+```
+docker compose exec app python -m tools.list_active --db /data/license.db
+docker compose exec app python -m tools.list_active --db /data/license.db --tier 月卡
+docker compose exec app python -m tools.list_active --db /data/license.db --soon 7   # 7 天内到期的
+```
+
+只列已激活、没到期、没作废／没换掉的卡，按到期日从近到远排（最快到期的在最前），
+带档位、剩余天数、最近校验时间、IP、批次与备注。只读。
+
+## 登记新版本（给客户端的「检查更新／一键下载」）
+
+每次打完包、把 zip 传到文件服务器之后：
+
+```
+# 1. 在你的电脑上算校验值，得到一条能直接贴到服务器的命令（不带 --db 不写库）
+python -m tools.publish_release --zip 蔚蓝助手-2.10.9.zip --version 2.10.9 --url "https://文件服务器的直链" --notes "更新说明"
+
+# 2. 在服务器上执行它打印出来的那条命令
+docker compose exec app python -m tools.publish_release --db /data/license.db --version 2.10.9 --url ... --sha256 ... --size ... --notes "..."
+```
+
+客户端打开软件时会问 `/api/latest`（整份带服务器签名），发现更新就在标题栏出现「一键下载」。
+链接必须是 **https 直链**（filebrowser 的分享链接要用 `/api/public/dl/<hash>` 那种能直接下载的）。
+下载后客户端核对 sha256 与大小，不对就丢弃。
+
+## 发卡：追加到 CSV、季卡
+
+```
+# 季卡：到期日 = 激活那天往后 3 个月的同一天（北京时间日历；目标月没有那天就取月末）
+python -m tools.gen_cards --db data/license.db --tier 季卡 --count 10 --batch 10月 --out 卡密.csv
+# 也可以显式写 --months 3；按天的卡照旧 --days 30
+```
+
+**同一个 `--out` 反复发卡是追加**，不会覆盖前面几批（文件已有内容时不重复写表头）。
+老数据库第一次启动会自动补一个 `months` 列（默认 0＝按天，老卡行为不变）；**服务端要先更新代码再发季卡**。

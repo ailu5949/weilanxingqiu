@@ -41,7 +41,7 @@ import secrets
 from fastapi import APIRouter, Request
 
 from license_protocol import PROTOCOL_VERSION, errors
-from app import codes, licensing, machines, signing
+from app import codes, licensing, machines, releases, signing
 
 router = APIRouter()
 UTC = dt.timezone.utc
@@ -111,7 +111,7 @@ async def activate(request: Request) -> dict:
     扣 = 0
     with conn:
         if act is None:
-            到期 = licensing.first_activation(lic["days"], now)
+            到期 = licensing.first_activation(lic["days"], now, lic["months"])
             conn.execute(
                 "INSERT INTO activations(code,machine_id,first_activated_at,expires_at)"
                 " VALUES(?,?,?,?)",
@@ -169,3 +169,26 @@ async def check(request: Request) -> dict:
             (now.isoformat(), _来源ip(request), code),
         )
     return _ok(request, _授权载荷(request, code, lic, act))
+
+
+@router.get("/api/latest")
+async def latest(request: Request) -> dict:
+    """最新发布的版本（版本号、下载链接、sha256、大小、更新说明），整份带签名。
+
+    签名是为了**客户端敢照着下载**：链接与 sha256 都在被签的载荷里，中间人或被换掉的
+    文件服务器都改不了它们。不需要卡密——版本号不是秘密，没激活的人也该知道有新版。
+    """
+    row = releases.latest(request.app.state.conn)
+    if row is None:
+        return _fail(errors.NO_RELEASE)
+    return _ok(request, {
+        "protocol": PROTOCOL_VERSION,
+        "version": row["version"],
+        "url": row["url"],
+        "sha256": row["sha256"],
+        "size": row["size"],
+        "notes": row["notes"],
+        "published_at": row["published_at"],
+        "issued_at": dt.datetime.now(UTC).isoformat(),
+        "nonce": secrets.token_hex(8),
+    })

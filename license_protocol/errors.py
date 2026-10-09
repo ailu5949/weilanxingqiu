@@ -18,6 +18,7 @@ CODE_IN_USE = "code_in_use"
 EXPIRED = "expired"
 KICKED = "kicked"
 FINGERPRINT_TOO_WEAK = "fingerprint_too_weak"
+NO_RELEASE = "no_release"
 
 _说明 = {
     INVALID_CODE: "激活码格式不对，请检查有没有输错（区分不了的字符已经从卡密里去掉了）",
@@ -28,6 +29,7 @@ _说明 = {
     EXPIRED: "授权已到期，续费后可继续使用",
     KICKED: "这张卡已经在别的电脑上激活了，本机的绑定已解除",
     FINGERPRINT_TOO_WEAK: "读不出这台电脑的硬件标识，无法绑定，请联系卖家手工处理",
+    NO_RELEASE: "服务器上还没有登记过发布的版本",
 }
 
 

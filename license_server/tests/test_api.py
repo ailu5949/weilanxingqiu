@@ -372,3 +372,59 @@ def test_模块层没有现成的_app_对象():
     的机器上那是直接崩在 import 上，报错点与真正的原因隔着十万八千里。
     """
     assert not hasattr(main, "app"), "模块层不许有现成的 app（见 R1）"
+
+
+# ---------------------------------------------------------------- 最新版本
+
+def _登记(client, version="2.10.8", url="https://f.example/x.zip"):
+    from app import releases
+
+    releases.publish(_库(client), version=version, url=url, sha256="a" * 64, size=123, notes="说明")
+
+
+def test_没登记过版本报_no_release(client):
+    r = client.get("/api/latest").json()
+    assert r["ok"] is False and r["error"] == "no_release"
+
+
+def test_最新版本按数字比且客户端验得过签名(client):
+    from wechat_helper.license import verify
+
+    _登记(client, "2.9.9")
+    _登记(client, "2.10.8")
+    r = client.get("/api/latest").json()
+    assert r["ok"] and r["payload"]["version"] == "2.10.8"
+    key = client.app.state.key.public_key()
+    assert verify.verify_payload(r["payload"], r["sig"], public_key=key)
+
+
+def test_登记校验输入():
+    import pytest
+
+    from app import db, releases
+
+    conn = db.connect(":memory:")
+    ok = dict(version="1.2.3", url="https://x/y.zip", sha256="b" * 64, size=1)
+    for bad in (dict(version="1.2"), dict(url="http://x/y.zip"), dict(sha256="zz"), dict(size=0)):
+        with pytest.raises(ValueError):
+            releases.publish(conn, **{**ok, **bad})
+    releases.publish(conn, **ok)
+    releases.publish(conn, **{**ok, "size": 2})
+    assert releases.latest(conn)["size"] == 2
+
+
+
+def test_季卡激活后到期日是三个月后的同一天(client):
+    conn = _库(client)
+    code = codes.make_code()
+    conn.execute(
+        "INSERT INTO licenses(code,tier,days,months,batch,status,created_at) VALUES(?,?,?,?,?,?,?)",
+        (code, "季卡", 90, 3, "t", "unused", dt.datetime.now(UTC).isoformat()),
+    )
+    conn.commit()
+    r = _激活(client, code).json()
+    assert r["ok"]
+    到期 = dt.datetime.fromisoformat(r["payload"]["expires_at"])
+    现在 = dt.datetime.now(UTC)
+    assert 到期.astimezone(dt.timezone(dt.timedelta(hours=8))).day in (现在.astimezone(dt.timezone(dt.timedelta(hours=8))).day, 28, 29, 30)
+    assert 89 <= (到期 - 现在).days <= 93

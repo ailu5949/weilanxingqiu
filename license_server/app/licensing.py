@@ -21,7 +21,11 @@ offset-aware datetimes`，而**加减法不会抛**——`first_activation` 与 
 """
 from __future__ import annotations
 
+import calendar
 import datetime as dt
+
+#: 「往后 N 个月的同一天」按**北京时间**的日历算：卖家和买家说的「几号」都是这个。
+_北京 = dt.timezone(dt.timedelta(hours=8))
 
 
 def _要带时区(值: dt.datetime, 参数名: str) -> None:
@@ -41,14 +45,33 @@ def _要正天数(天数: int, 参数名: str) -> None:
         raise ValueError(f"{参数名} 必须是正整数天数，收到 {天数!r}")
 
 
-def first_activation(days: int, now: dt.datetime) -> dt.datetime:
-    """首次激活：从**这一刻**起算 N 天。
+def add_months(t: dt.datetime, months: int) -> dt.datetime:
+    """往后 N 个月的**同一天**（北京时间日历，时分秒不变）。
+
+    目标月没有那一天时取该月最后一天：1 月 31 日 +3 个月 = 4 月 30 日，
+    11 月 30 日 +3 个月 = 2 月 28 日（闰年 29 日）。
+    """
+    _要带时区(t, "t")
+    本地 = t.astimezone(_北京)
+    序 = 本地.month - 1 + months
+    年, 月 = 本地.year + 序 // 12, 序 % 12 + 1
+    日 = min(本地.day, calendar.monthrange(年, 月)[1])
+    return 本地.replace(year=年, month=月, day=日).astimezone(t.tzinfo)
+
+
+def first_activation(days: int, now: dt.datetime, months: int = 0) -> dt.datetime:
+    """首次激活：从**这一刻**起算。`months > 0`（季卡）按「N 个月后的同一天」，否则 N 天。
 
     spec 明确「以首次激活日期当天为起始日」——不是购买日，也不是发货日。
-    卡在仓库里躺三个月不消耗任何东西。
+    卡在仓库里躺三个月不消耗任何东西。**按月的卡 `days` 只是显示用的约数**，
+    到期日以 `months` 为准。
     """
     _要正天数(days, "days")
     _要带时区(now, "now")
+    if months < 0:
+        raise ValueError(f"months 不能是负数，收到 {months!r}")
+    if months > 0:
+        return add_months(now, months)
     return now + dt.timedelta(days=days)
 
 

@@ -51,6 +51,17 @@ def main() -> int:
             return shipcheck.notify_console()
         return shipcheck.notify_gui()
 
+    # **有已经下载好的新版本就先换上**（使用者 2026-10-10：下载完提示重启生效，重启时替换）。
+    # 只在不带参数时做——`--version`／`--check` 是自检，不该顺手把软件换掉。替换要等本进程
+    # 退出之后才进得了文件，所以这里只是备份配置、解压暂存、启动脚本，然后立刻退出。
+    if len(sys.argv) == 1:
+        from wechat_helper import updater
+        from wechat_helper.paths import runtime_root
+        from wechat_helper.version import __version__
+
+        if updater.apply_pending_on_start(runtime_root(), __version__):
+            return 0
+
     # **带参数时转交命令行入口**，最要紧的是 `--check`：
     #
     #     蔚蓝助手.exe --check

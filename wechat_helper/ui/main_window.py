@@ -63,7 +63,9 @@ from wechat_helper.config_presets import delete_preset as remove_preset
 from wechat_helper.config_presets import load_preset as read_preset
 from wechat_helper.config_presets import save_preset as write_preset
 from wechat_helper.version import credit_line
+from wechat_helper import updater
 from wechat_helper.ui.log_bridge import LogBridge
+from wechat_helper.ui.update_controller import UpdateController
 from wechat_helper.ui.page_basic import BasicPage
 from wechat_helper.ui.page_coop import CoopPage
 from wechat_helper.ui.page_daily import DailyPage
@@ -132,6 +134,11 @@ class MainWindow(QMainWindow):
         #: 调用方以为授权系统在跑而它什么都不做，那种「看着有、其实没有」正是本
         #: 项目反复吃亏的形态。
         self._license_gate = license_gate.build_default(APP_VERSION)
+        #: 版本检查与一键下载（`updater`）。**只在打包版联网查**：源码模式和全套界面
+        #: 测试都不该每次起窗口就去敲授权服务。
+        self._update_info = None
+        self._update_ready = False
+        self._update_checked = False
         self._license_page = None
         #: 心跳线程。**挂在「正在跑」上**：要防的是两台机器同时在跑，不是同时
         #: 开着窗口；顺带把外联频率降到最低。
@@ -438,6 +445,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(path_label)
 
         layout.addStretch(1)
+
+        self._update_button = QPushButton()
+        self._update_button.setVisible(False)
+        self._update_button.clicked.connect(self._on_update_clicked)
+        layout.addWidget(self._update_button)
 
         self._theme_button = QPushButton()
         self._theme_button.clicked.connect(self._toggle_theme)
@@ -1188,6 +1200,105 @@ class MainWindow(QMainWindow):
         widget.style().polish(widget)
         widget.update()
 
+    # ---------- 版本更新 ----------
+
+    def _start_update_check(self) -> None:
+        if self._update_checked or not updater.can_self_update():
+            return
+        self._update_checked = True
+        from wechat_helper.license.client import LicenseClient
+        from wechat_helper.paths import runtime_root
+
+        self._updates = UpdateController(
+            self, client=LicenseClient(license_gate.SERVER_URL),
+            current_version=APP_VERSION, root=runtime_root(),
+        )
+        self._updates.found.connect(self._on_update_found)
+        self._updates.progress.connect(self._on_update_progress)
+        self._updates.downloaded.connect(self._on_update_downloaded)
+        self._updates.start_check()
+
+    def _on_update_found(self, info) -> None:
+        from wechat_helper.paths import runtime_root
+
+        self._update_info = info
+        # 上次已经下好、还没重启的：直接显示成「重启生效」，别让人再下一遍。
+        if updater.pending_update(runtime_root(), APP_VERSION) is not None:
+            self._update_ready = True
+            self._update_button.setText(f"新版本 {info.version} 已下载 · 点此重启更新")
+        else:
+            self._update_button.setText(f"有新版本 {info.version} · 一键下载")
+        self._update_button.setToolTip(info.notes or "")
+        self._update_button.setVisible(True)
+
+    def _on_update_clicked(self) -> None:
+        info = self._update_info
+        if info is None:
+            return
+        if self._update_ready:
+            self._restart_to_update()
+            return
+        if self._updates.busy:
+            return
+        notes = f"\n\n更新内容：\n{info.notes}" if info.notes else ""
+        choice = QMessageBox.question(
+            self, "下载新版本",
+            f"发现新版本 {info.version}（当前 {APP_VERSION}），约 {info.size // 1048576} MB。"
+            f"\n下载完成后重启即可生效，原来的配置与方案会保留（并另备份一份）。{notes}"
+            "\n\n现在下载吗？",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if choice != QMessageBox.Yes:
+            return
+        self._update_button.setEnabled(False)
+        self._update_button.setText("下载中 0%")
+        self._updates.start_download(info)
+
+    def _on_update_progress(self, done: int, total: int) -> None:
+        if total:
+            self._update_button.setText(f"下载中 {done * 100 // total}%")
+
+    def _on_update_downloaded(self, error: str) -> None:
+        self._update_button.setEnabled(True)
+        info = self._update_info
+        if error:
+            self._update_button.setText(f"有新版本 {info.version} · 重试下载")
+            QMessageBox.warning(self, "下载失败", error)
+            return
+        self._update_ready = True
+        self._update_button.setText(f"新版本 {info.version} 已下载 · 点此重启更新")
+        choice = QMessageBox.question(
+            self, "下载完成", "新版本已下载，重启后生效。现在重启吗？",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if choice == QMessageBox.Yes:
+            self._restart_to_update()
+
+    def _restart_to_update(self) -> None:
+        from wechat_helper.paths import runtime_root
+
+        if self._controller.state is not RuntimeState.STOPPED:
+            QMessageBox.warning(self, "先停止脚本", "脚本还在运行，请先按 F9 停止，再重启更新。")
+            return
+        root = runtime_root()
+        pending = updater.pending_update(root, APP_VERSION)
+        if pending is None:
+            QMessageBox.warning(self, "更新包不见了", "待安装的更新包找不到或校验不对，请重新下载。")
+            self._update_ready = False
+            self._update_button.setText(f"有新版本 {self._update_info.version} · 一键下载")
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            script = updater.prepare_apply(root, pending, APP_VERSION)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("准备更新失败")
+            QMessageBox.warning(self, "更新失败", f"{exc}\n当前版本不受影响，可以继续使用。")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        updater.launch(script)
+        self._quit_from_tray()
+
     def showEvent(self, event) -> None:
         """窗口显示后注册全局热键。
 
@@ -1198,6 +1309,7 @@ class MainWindow(QMainWindow):
         # 打开软件先查一次（spec 6.1 的 `open`）。放在热键那段前面，
         # 免得注册失败提前 return 时把它整个跳过。
         self._check_license("open")
+        self._start_update_check()
         if self._hotkeys_registered:
             return
         self._hotkeys_registered = True

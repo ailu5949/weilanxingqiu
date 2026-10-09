@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS licenses (
     code               TEXT PRIMARY KEY,
     tier               TEXT NOT NULL,
     days               INTEGER NOT NULL,
+    months             INTEGER NOT NULL DEFAULT 0,
     batch              TEXT,
     status             TEXT NOT NULL DEFAULT 'unused',
     note               TEXT,
@@ -50,6 +51,14 @@ CREATE TABLE IF NOT EXISTS bind_history (
     mac_list      TEXT,
     app_version   TEXT
 );
+CREATE TABLE IF NOT EXISTS releases (
+    version       TEXT PRIMARY KEY,
+    url           TEXT NOT NULL,
+    sha256        TEXT NOT NULL,
+    size          INTEGER NOT NULL,
+    notes         TEXT NOT NULL DEFAULT '',
+    published_at  TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_licenses_batch  ON licenses(batch);
 CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
 CREATE INDEX IF NOT EXISTS idx_hist_code       ON bind_history(code);
@@ -59,6 +68,9 @@ CREATE INDEX IF NOT EXISTS idx_hist_code       ON bind_history(code);
 def init_schema(conn: sqlite3.Connection) -> None:
     """建表。**可重复执行**——容器每次重启都会跑一次。"""
     conn.executescript(SCHEMA)
+    # 老库没有 months 列（季卡之前建的）：补上，默认 0 = 按天，老卡的行为一个字不变。
+    if "months" not in {r[1] for r in conn.execute("PRAGMA table_info(licenses)")}:
+        conn.execute("ALTER TABLE licenses ADD COLUMN months INTEGER NOT NULL DEFAULT 0")
     conn.commit()
 
 

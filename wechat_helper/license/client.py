@@ -28,6 +28,7 @@ DEFAULT_TIMEOUT = 8.0
 
 ACTIVATE_PATH = "/api/activate"
 CHECK_PATH = "/api/check"
+LATEST_PATH = "/api/latest"
 
 
 class LicenseClient:
@@ -51,6 +52,17 @@ class LicenseClient:
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception:  # noqa: BLE001 - 见模块说明，这里绝不抛
             logger.debug("授权服务联不上：%s", path, exc_info=True)
+            return None
+        return data if isinstance(data, dict) else None
+
+    def latest(self) -> dict | None:
+        """最新发布的版本记录（整份带服务器签名，验签在 `updater`）。联不上返回 None。"""
+        req = urllib.request.Request(f"{self._base}{LATEST_PATH}", method="GET")
+        try:
+            with self._opener(req, timeout=self._timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001 - 与 `_post` 同一条：绝不抛
+            logger.debug("版本信息联不上", exc_info=True)
             return None
         return data if isinstance(data, dict) else None
 
