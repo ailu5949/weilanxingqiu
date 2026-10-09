@@ -224,6 +224,37 @@ class 应用Tests(unittest.TestCase):
         script = updater.prepare_apply(self.root, self._待装(), "2.10.8", pid=1)
         self.assertNotIn("del /q \"蔚蓝助手.exe\"", script.read_text(encoding="utf-8"))
 
+    def test_启动时选否就跳过_且之后不再问_按钮仍可用(self):
+        from unittest import mock
+
+        self._待装()
+        问过 = []
+        with mock.patch.object(updater, "launch") as 启动:
+            self.assertFalse(updater.apply_pending_on_start(
+                self.root, "2.10.8", confirm=lambda p: 问过.append(p["version"]) or False))
+            self.assertFalse(updater.apply_pending_on_start(
+                self.root, "2.10.8", confirm=lambda p: 问过.append(p["version"]) or True))
+        self.assertEqual(["2.11.0"], 问过)          # 第二次启动没有再问
+        启动.assert_not_called()
+        pending = updater.pending_update(self.root, "2.10.8")
+        self.assertIsNotNone(pending)               # 包还在，界面按钮仍可用它
+        self.assertTrue(pending["skip_prompt"])
+
+    def test_启动时选是就更新并退出(self):
+        from unittest import mock
+
+        self._待装()
+        with mock.patch.object(updater, "launch") as 启动:
+            self.assertTrue(updater.apply_pending_on_start(self.root, "2.10.8", confirm=lambda p: True))
+        启动.assert_called_once()
+
+    def test_重新下载会清掉跳过标记(self):
+        self._待装()
+        updater._mark_skip(self.root)
+        data = _包()
+        updater.download(_信息(data), self.root, opener=lambda u, timeout: _响应(data))
+        self.assertNotIn("skip_prompt", updater.pending_update(self.root, "2.10.8"))
+
     def test_没有待安装时启动不退出(self):
         self.assertFalse(updater.apply_pending_on_start(self.root, "2.10.8"))
 

@@ -59,7 +59,10 @@ def main() -> int:
         from wechat_helper.paths import runtime_root
         from wechat_helper.version import __version__
 
-        if updater.apply_pending_on_start(runtime_root(), __version__):
+        if updater.apply_pending_on_start(
+            runtime_root(), __version__,
+            confirm=lambda pending: updater.ask_apply_native(pending, __version__),
+        ):
             return 0
 
     # **带参数时转交命令行入口**，最要紧的是 `--check`：

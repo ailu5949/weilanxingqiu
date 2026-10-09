@@ -323,14 +323,55 @@ def launch(script: Path) -> None:
                      cwd=str(script.parent.parent))
 
 
-def apply_pending_on_start(root: Path, current_version: str) -> bool:
+def ask_apply_native(pending: dict, current_version: str) -> bool:
+    """启动时问一句「现在更新吗」。用 Windows 自带的消息框（`MessageBoxW`），不起 Qt：
+    这一刻界面进程还没建，建一个 `QApplication` 再丢掉会让后面真正的界面起不来。
+
+    弹不出来（非 Windows、被禁用）一律当作「否」——**宁可不更新，也不替人做决定**。"""
+    try:
+        import ctypes
+
+        notes = f"\n\n更新内容：{pending['notes']}" if pending.get("notes") else ""
+        flags = 0x4 | 0x20 | 0x10000 | 0x40000  # YESNO | QUESTION | SETFOREGROUND | TOPMOST
+        answer = ctypes.windll.user32.MessageBoxW(
+            None,
+            f"已下载新版本 {pending['version']}（当前 {current_version}）。{notes}"
+            "\n\n现在更新吗？\n选「否」本次不更新，之后可以点标题栏的「重启更新」按钮。",
+            "更新",
+            flags,
+        )
+        return answer == 6  # IDYES
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mark_skip(root: Path) -> None:
+    """记下「启动时问过、选了否」：之后启动不再问（界面上的按钮还在，想更新随时点）。"""
+    record = _update_dir(root) / PENDING_FILE
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["skip_prompt"] = True
+        record.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        logger.debug("记录跳过更新失败", exc_info=True)
+
+
+def apply_pending_on_start(root: Path, current_version: str, confirm=None) -> bool:
     """启动时调用：有待安装的包就准备并启动替换脚本，返回 True＝本进程应当立刻退出。
+
+    `confirm(pending) -> bool`：先问一句要不要现在更新（使用者 2026-10-10：下载后启动时
+    也确认，选否就跳过）。选否记一笔、之后启动不再问；没传（测试、老调用）就直接更新。
 
     出任何错都只记日志、清掉残留、返回 False——**更新失败不能让软件起不来**。
     """
     try:
         pending = pending_update(root, current_version)
         if pending is None:
+            return False
+        if pending.get("skip_prompt"):
+            return False
+        if confirm is not None and not confirm(pending):
+            _mark_skip(root)
             return False
         logger.info("发现已下载的新版本 %s，重启更新", pending["version"])
         launch(prepare_apply(root, pending, current_version))
