@@ -132,6 +132,10 @@ class ComposeTests(unittest.TestCase):
 class CaddyTests(unittest.TestCase):
     def test_转给应用容器(self):
         self.assertIn("reverse_proxy app:8000", _读("Caddyfile"))
+        # 更新包下载目录：只读挂进 caddy，Caddyfile 里用 file_server 提供（不开目录列表）
+        self.assertIn("./downloads:/srv/download:ro", _读("docker-compose.yml"))
+        self.assertIn("file_server", _读("Caddyfile"))
+        self.assertNotIn("browse", _读("Caddyfile"))
 
     def test_域名从环境变量来(self):
         """写死域名的话，这个文件就成了「只能给一个人用」的。"""

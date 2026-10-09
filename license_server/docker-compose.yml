@@ -32,6 +32,8 @@ services:
     ports: ["80:80", "${LICENSE_HTTPS_PORT:-443}:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
+      # 更新包放这里（只读）：license_server/downloads/ → https://域名:端口/download/
+      - ./downloads:/srv/download:ro
       - caddy_data:/data
     depends_on: [app]
     restart: unless-stopped

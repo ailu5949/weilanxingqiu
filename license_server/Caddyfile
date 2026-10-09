@@ -1,3 +1,9 @@
 {$LICENSE_DOMAIN} {
+    # 更新包下载：服务器上 license_server/downloads/ 里的文件，
+    # 直链 https://域名:端口/download/文件名。只读挂载、不开目录列表（猜不到文件名就看不到）。
+    handle_path /download/* {
+        root * /srv/download
+        file_server
+    }
     reverse_proxy app:8000
 }
