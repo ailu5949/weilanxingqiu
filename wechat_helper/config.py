@@ -127,6 +127,10 @@ class MineSettings:
     #: **可缺省，默认关**——这一项是后加的，设成必填会让升级前写好的配置起不来，
     #: 与「坐骑技能波次可以整节缺」同一条。
     feed_friends: bool = False
+    #: 雇佣时白银罗盘优先：弹框默认选中数量非 0 的最高一档（彩虹＞黄金＞白银），白银每天
+    #: 免费刷新、不用就浪费。开着时先点白银，白银是 0 再点黄金。**可缺省，默认关**
+    #: （＝游戏默认的从高到低，行为与从前逐字相同）。
+    silver_first: bool = False
 
 
 @dataclass(frozen=True)
@@ -1033,6 +1037,12 @@ def _parse_daily_tasks(value: object, *, guild: object = None) -> "DailyTaskSett
             "用户设置的「日常任务 → 矿鼠之家 → 好友喂养」必须是 true 或 false"
         )
 
+    silver_first = mine.get("白银罗盘优先", False)
+    if not isinstance(silver_first, bool):
+        raise ConfigError(
+            "用户设置的「日常任务 → 矿鼠之家 → 白银罗盘优先」必须是 true 或 false"
+        )
+
     floor = mine["钻石保留下限"]
     if not isinstance(floor, int) or isinstance(floor, bool) or floor < 0:
         raise ConfigError(
@@ -1061,6 +1071,7 @@ def _parse_daily_tasks(value: object, *, guild: object = None) -> "DailyTaskSett
             daily_buy_quantity=buys,
             gem_floor=floor,
             feed_friends=feed,
+            silver_first=silver_first,
         ),
     )
 

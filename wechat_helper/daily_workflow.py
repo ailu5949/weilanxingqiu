@@ -74,6 +74,9 @@ ACTION_COLLECT_ORE = "一键收矿"
 ACTION_OPEN_HIRE = "一键雇佣"
 #: 弹框里那颗大按钮——真正执行雇佣的是它。
 ACTION_CONFIRM_HIRE = "弹框一键雇佣"
+#: 「白银罗盘优先」开着时，在弹框里先点白银／黄金那一块（固定坐标，登记在 regions.json）。
+ACTION_PICK_SILVER = "雇佣选白银罗盘"
+ACTION_PICK_GOLD = "雇佣选黄金罗盘"
 #: 左下角那个返回箭头。
 #:
 #: **合作模式待机页、组队大厅、矿区页三处的它在完全相同的相对位置**（实测三张截图
@@ -467,6 +470,7 @@ class DailyTaskEngine:
         #: 这一轮还要不要去矿区。`自动采矿` 关着就是不去，与另外两样互不隶属。
         #: **日常任务总开关关着时一样都不做**——只开竞技场时这台引擎也会跑。
         daily_on = bool(self._settings.enabled)
+        self._compass_picked = False
         self._mine_pending = daily_on and self._settings.mine.auto_mine
         # **好友喂养自己撑起一趟矿区行程**：它不看气泡（气泡说的是自己的矿收没收），
         # 所以只开喂养、不开采矿时照样要进矿区。
@@ -625,7 +629,7 @@ class DailyTaskEngine:
         if state == "IDLE_REWARD":
             return self._decide_idle_reward(state, confidence)
         if state == "MINE_HIRE_DIALOG":
-            return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
+            return self._decide_hire_dialog(state, confidence, mine)
         if state == "MINE_NO_COMPASS":
             return self._decide_no_compass(state, confidence)
         if state == "MINE_EXCHANGE_SHOP":
@@ -641,6 +645,31 @@ class DailyTaskEngine:
             # 落点按「这一趟是谁点出来的」选，见 `_reward_origin`。
             return self._make_intent(self._reward_close_action(), state, confidence)
         return self._decide_mine_home(state, confidence, mine)
+
+    def _decide_hire_dialog(self, state: str, confidence: float, mine) -> ActionIntent | None:
+        """雇佣弹框：「白银罗盘优先」开着时先选白银（0 个就选黄金），再点一键雇佣。
+
+        游戏默认选中数量非 0 的最高一档，白银每天免费刷新、放着不用就浪费。**每次开
+        弹框只选一次**（`_compass_picked`，点一键雇佣时清掉）；读不出数量就照默认走。
+        点了没反应也不会死循环：选过一次就只剩确认。
+        """
+        if (
+            self._settings.mine.silver_first
+            and not self._compass_picked
+            and mine is not None
+            and mine.silver_empty is not None
+        ):
+            pick = None
+            if not mine.silver_empty:
+                pick = ACTION_PICK_SILVER
+            elif mine.gold_empty is False:
+                pick = ACTION_PICK_GOLD
+            if pick is not None:
+                self._compass_picked = True
+                logger.info("白银罗盘优先：先选%s", "白银" if pick == ACTION_PICK_SILVER else "黄金（白银是 0）")
+                return self._make_intent(pick, state, confidence)
+        self._compass_picked = False
+        return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
 
     def _unknown_fallback(self, state: str, confidence: float) -> ActionIntent | None:
         """未知页连续四帧后点上边缘，两次成功后等宽限暂停，不取消排队任务。"""

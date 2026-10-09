@@ -63,6 +63,9 @@ class MineSnapshot:
 
     button: MineAction | None
     button_point: tuple[int, int] | None = None
+    #: 「雇佣矿鼠」弹框里两种罗盘是不是 0 个（只在弹框上读，别处恒为 None＝没读）。
+    silver_empty: bool | None = None
+    gold_empty: bool | None = None
 
 
 def next_mine_action(snapshot: MineSnapshot) -> MineAction:

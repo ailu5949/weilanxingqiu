@@ -382,6 +382,7 @@ class AutomationRunner:
         stamina_detector=None,
         stamina=None,
         mine_detector=None,
+        hire_reader=None,
         badge_detector=None,
         shop_detector=None,
         executor: ActionExecutor,
@@ -436,6 +437,7 @@ class AutomationRunner:
         #: 日常任务·矿鼠之家的两个识别器。缺省为 None——直接构造 runner 的测试
         #: 大多与采矿无关，强求它们提供只会让每个测试都多背两行样板。
         self._mine_detector = mine_detector
+        self._hire_reader = hire_reader
         self._badge_detector = badge_detector
         #: 兑换商店两页的识别器（钻石、价格、落点）。
         self._shop_detector = shop_detector
@@ -635,6 +637,8 @@ class AutomationRunner:
             ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_UNKNOWN_EDGE_BLANK,
             ACTION_CONFIRM_HIRE,
+            ACTION_PICK_SILVER,
+            ACTION_PICK_GOLD,
             ACTION_ENTER_ARENA,
             ACTION_PICK_ARENA_MODE,
             ACTION_ENTER_IDLE_REWARD,
@@ -644,6 +648,7 @@ class AutomationRunner:
         from wechat_helper.mine_detector import (
             MainCityBadgeDetector,
             MineDetector,
+            MineHireDialogReader,
             MineShopDetector,
         )
         from wechat_helper.misc_workflow import (
@@ -740,6 +745,8 @@ class AutomationRunner:
             ACTION_OPEN_MINE_SHOP,
             ACTION_CLOSE_PURCHASE_REWARD,
             ACTION_CONFIRM_HIRE,
+            ACTION_PICK_SILVER,
+            ACTION_PICK_GOLD,
             ACTION_BACK_ARROW,
             # 日常任务顺手领的那两样。它们全是固定坐标——这两条支线上没有任何
             # 识别，页面认出来之后点的位置是死的。
@@ -929,6 +936,7 @@ class AutomationRunner:
                 )
             ),
             mine_detector=MineDetector(),
+            hire_reader=MineHireDialogReader(),
             shop_detector=MineShopDetector(),
             badge_detector=MainCityBadgeDetector(),
             unknown_capture_dir=Path(config.cache_dir) / "未识别页面",
@@ -1204,6 +1212,8 @@ class AutomationRunner:
             if state == MINE_HOME_STATE and self._mine_detector is not None
             else None
         )
+        if state == "MINE_HIRE_DIALOG" and self._hire_reader is not None:
+            mine = self._hire_reader.read(frame)
         # 兑换黄金罗盘那两页。**坐标同样要换算回实际客户区**——弹框上点偏一下
         # 可能落在「−」上，把数量减没。
         shop = None

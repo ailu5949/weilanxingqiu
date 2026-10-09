@@ -260,6 +260,15 @@ class DailyPage(QWidget):
             "萝卜用光才停；有人被喂满了就换下一个。**它自己撑得起一趟**——"
             "关掉「自动采矿」也照样会进矿区去喂",
         )
+
+        self._silver_first = Switch()
+        self._silver_first.toggled.connect(
+            lambda on: self._set_mine("白银罗盘优先", on)
+        )
+        self._row(
+            grid, 4, "白银罗盘优先", self._silver_first,
+            "雇佣时先用白银罗盘（每天免费刷新），白银用完再用黄金；关掉＝游戏默认的从高到低",
+        )
         return grid
 
     def _build_compass_group(self) -> QWidget:
@@ -345,6 +354,7 @@ class DailyPage(QWidget):
             self._every_games.setValue(int(mine.get("每打完几局检查一次", 0)))
             # 可缺省、默认关：升级前写好的配置里没有这一项。
             self._feed_friends.setChecked(bool(mine.get("好友喂养", False)))
+            self._silver_first.setChecked(bool(mine.get("白银罗盘优先", False)))
             self._auto_buy.setChecked(bool(mine.get("自动兑换黄金罗盘", False)))
             self._buy_quantity.setValue(int(mine.get("每天兑换个数", 0)))
             self._gem_floor.setValue(int(mine.get("钻石保留下限", 0)))
@@ -441,6 +451,9 @@ class DailyPage(QWidget):
 
     def set_startup_first(self, on: bool) -> None:
         self._startup_first.setChecked(on)
+
+    def set_silver_first(self, on: bool) -> None:
+        self._silver_first.setChecked(on)
 
     def set_auto_buy_compass(self, on: bool) -> None:
         self._auto_buy.setChecked(on)

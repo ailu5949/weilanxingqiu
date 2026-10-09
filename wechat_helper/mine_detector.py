@@ -62,6 +62,9 @@ _BADGE_MIN_SCORE = 0.85
 #: 搜索余量。两种窗口尺寸（561×1040 与 598×1116）宽高比差 0.7%，靠它吸收。
 _PADDING = 0.02
 
+#: 气泡图标按参考尺度比对（运行时早已缩放到这个尺度）。
+REFERENCE_SIZE = (598, 1116)
+
 #: `{模板名: 取材截图}`。按钮两张脸。
 _BUTTON_SOURCES = {
     MineAction.COLLECT: "有没有收的矿，需要一键收矿.png",
@@ -138,6 +141,72 @@ class MineDetector:
         return MineSnapshot(button=best, button_point=point)
 
 
+#: 矿石气泡里那颗**水晶图标**（x、y、宽、高，占整帧比例）。整块气泡模板带着「x1000」
+#: 这类**会变的数字**，而且气泡会弹跳放大：实机 2026-10-09 的「x310」气泡比取材大 1.45
+#: 倍，整块模板只有 0.606，被判成没有气泡，矿里有东西却整轮跳过。图标不带数字，多尺度找。
+_ORE_ICON_REGION = Region(0.168, 0.478, 0.032, 0.0224)
+#: 图标搜索带（含气泡弹跳时的位移）与尺度。正例 0.873~0.933，596 张全库负例最高 0.655。
+_ORE_ICON_SEARCH = (0.06, 0.42, 0.34, 0.54)
+_ORE_ICON_SCALES = tuple(round(0.9 + 0.05 * i, 2) for i in range(15))
+_ORE_ICON_MIN_SCORE = 0.80
+
+
+#: 「雇佣矿鼠」弹框里三块罗盘卡的中心横坐标与数量标签所在的横带（占整帧比例）。
+#: 数量是白字黑描边、靠右下；**只判「是不是 0」**，不读具体数字（那要多一套字模）：
+#: 单个数字且形状与取材里那个「0」重合才算 0，其余一律按「有」——判错 0 的后果只是
+#: 多点一下白银（点了没反应）或绕过白银，不会误耗别的东西。
+_HIRE_TILE_CENTRES = {"白银": 0.285, "黄金": 0.501, "彩虹": 0.717}
+_HIRE_COUNT_BAND = (0.468, 0.512)
+_ZERO_SOURCE = ("一键雇佣，有黄金罗盘没有彩虹探测仪.png", "彩虹")
+_ZERO_MIN_IOU = 0.70
+#: 一个数字字形约 12 像素宽（参考尺度）；超过它就是两位以上，一定不是 0。
+_SINGLE_GLYPH_MAX_WIDTH = 15
+
+
+def _count_mask(frame: Image.Image, name: str):
+    import numpy as np
+
+    rgb = np.array(frame.convert("RGB").resize(REFERENCE_SIZE)).astype(int)
+    centre = _HIRE_TILE_CENTRES[name]
+    x0, x1 = int((centre - 0.01) * 598), int((centre + 0.095) * 598)
+    y0, y1 = int(_HIRE_COUNT_BAND[0] * 1116), int(_HIRE_COUNT_BAND[1] * 1116)
+    mask = rgb[y0:y1, x0:x1].min(axis=2) > 225
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    return mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+class MineHireDialogReader:
+    """「雇佣矿鼠」弹框：白银／黄金罗盘是不是 0 个。"""
+
+    def __init__(self, *, shot_root: Path | None = None) -> None:
+        root = shot_root or DEFAULT_SHOT_ROOT
+        with Image.open(root / _ZERO_SOURCE[0]) as image:
+            self._zero = _count_mask(image, _ZERO_SOURCE[1])
+
+    def _is_zero(self, frame: Image.Image, name: str) -> bool | None:
+        import cv2
+        import numpy as np
+
+        mask = _count_mask(frame, name)
+        if mask is None:
+            return None
+        if mask.shape[1] > _SINGLE_GLYPH_MAX_WIDTH:
+            return False
+        h, w = self._zero.shape
+        a = cv2.resize(mask.astype("uint8"), (w, h), interpolation=cv2.INTER_NEAREST).astype(bool)
+        union = np.logical_or(a, self._zero).sum()
+        return bool(union and np.logical_and(a, self._zero).sum() / union >= _ZERO_MIN_IOU)
+
+    def read(self, frame: Image.Image) -> MineSnapshot:
+        return MineSnapshot(
+            button=None,
+            silver_empty=self._is_zero(frame, "白银"),
+            gold_empty=self._is_zero(frame, "黄金"),
+        )
+
+
 class MainCityBadgeDetector:
     """认主城「矿鼠之家」图标上那个气泡：矿石 / 罗盘 / 没有。
 
@@ -157,6 +226,7 @@ class MainCityBadgeDetector:
             key = f"气泡_{name}"
             self._matcher.register(key, _crop(root, filename, BADGE_REGION))
             self._badges.append((badge, key))
+        self._ore_icons = self._build_ore_icons(root)
 
     def detect(self, frame: Image.Image) -> MineBadge:
         best_badge = MineBadge.NONE
@@ -168,7 +238,39 @@ class MainCityBadgeDetector:
             score = detection.score if detection is not None else 0.0
             if score >= best_score:
                 best_badge, best_score = badge, score
+        if best_badge is MineBadge.NONE and self._ore_icon_score(frame) >= _ORE_ICON_MIN_SCORE:
+            return MineBadge.ORE
         return best_badge
+
+    @staticmethod
+    def _build_ore_icons(root: Path):
+        import cv2
+        import numpy as np
+
+        icon = _crop(root, "有矿已经采集完了.png", _ORE_ICON_REGION).convert("L")
+        gray = np.array(icon)
+        return tuple(
+            cv2.resize(
+                gray, None, fx=scale, fy=scale,
+                interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC,
+            )
+            for scale in _ORE_ICON_SCALES
+        )
+
+    def _ore_icon_score(self, frame: Image.Image) -> float:
+        import cv2
+        import numpy as np
+
+        gray = np.array(frame.convert("L").resize(REFERENCE_SIZE))
+        width, height = REFERENCE_SIZE
+        left, top, right, bottom = _ORE_ICON_SEARCH
+        band = gray[int(top * height):int(bottom * height), int(left * width):int(right * width)]
+        best = 0.0
+        for template in self._ore_icons:
+            if template.shape[0] > band.shape[0] or template.shape[1] > band.shape[1]:
+                continue
+            best = max(best, float(cv2.matchTemplate(band, template, cv2.TM_CCOEFF_NORMED).max()))
+        return best
 
 
 #: 兑换商店 / 道具购买两页上的区域。全部量自 561×1040 的实机截图。
