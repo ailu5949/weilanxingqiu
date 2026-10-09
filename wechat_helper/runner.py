@@ -643,6 +643,8 @@ class AutomationRunner:
             ACTION_CONFIRM_HIRE,
             ACTION_PICK_SILVER,
             ACTION_PICK_GOLD,
+            ACTION_CLOSE_MINE_DETAIL,
+            ACTION_CLOSE_MINE_DETAIL_CROSS,
             ACTION_ENTER_ARENA,
             ACTION_PICK_ARENA_MODE,
             ACTION_ENTER_IDLE_REWARD,
@@ -754,6 +756,8 @@ class AutomationRunner:
             ACTION_PICK_GOLD,
             # 被顶号之后重新登录：三个都是固定坐标（进入游戏的图案会变，位置不变）。
             *RELOGIN_ACTIONS,
+            ACTION_CLOSE_MINE_DETAIL,
+            ACTION_CLOSE_MINE_DETAIL_CROSS,
             ACTION_BACK_ARROW,
             # 日常任务顺手领的那两样。它们全是固定坐标——这两条支线上没有任何
             # 识别，页面认出来之后点的位置是死的。

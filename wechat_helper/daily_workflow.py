@@ -74,6 +74,15 @@ ACTION_COLLECT_ORE = "一键收矿"
 ACTION_OPEN_HIRE = "一键雇佣"
 #: 弹框里那颗大按钮——真正执行雇佣的是它。
 ACTION_CONFIRM_HIRE = "弹框一键雇佣"
+#: 「挖矿详情」框（点到单个矿弹出的）：点顶部空白处关掉；点不掉时换右上红叉。两个都是固定坐标。
+ACTION_CLOSE_MINE_DETAIL = "挖矿详情关闭空白处"
+ACTION_CLOSE_MINE_DETAIL_CROSS = "挖矿详情红叉"
+#: 点进矿鼠之家之后等多久再判断有没有矿可收。电脑卡的时候矿区动画还没加载完，
+#: 这时截图读底部那颗按钮会读不出来（实机 2026-10-10），白白放弃这一轮。
+MINE_ENTER_SETTLE_SECONDS = 3.0
+#: 「挖矿详情」框最多关几下（前一半点空白处、后一半点红叉），点不掉就暂停说明原因，
+#: 不能让它成为一个「认得出却没人管」的静默黑洞。
+MAX_DETAIL_CLOSES = 6
 #: 「白银罗盘优先」开着时，在弹框里先点白银／黄金那一块（固定坐标，登记在 regions.json）。
 ACTION_PICK_SILVER = "雇佣选白银罗盘"
 ACTION_PICK_GOLD = "雇佣选黄金罗盘"
@@ -271,6 +280,8 @@ DAILY_STATES = frozenset(
         "MAIN_CITY",
         "MINE_HOME",
         "MINE_HIRE_DIALOG",
+        # 误点到单个矿弹出的「挖矿详情」框，点顶部空白处关掉。
+        "MINE_DETAIL",
         # 身上一个罗盘都没有时，「一键雇佣」弹出来的「获取途径」框。
         "MINE_NO_COMPASS",
         "MINE_EXCHANGE_SHOP",
@@ -321,6 +332,7 @@ DAILY_STATES = frozenset(
 ESCAPE_ACTIONS = {
     "MINE_HOME": ACTION_BACK_ARROW,
     "MINE_NO_COMPASS": ACTION_BACK_ARROW,
+    "MINE_DETAIL": ACTION_CLOSE_MINE_DETAIL,
     "ARENA": ACTION_BACK_ARROW,
     # 关掉它就回到领地页。合作模式那个版本登记在 `team_workflow.ESCAPE_ACTIONS`。
     "MODE_SELECT_ARENA": ACTION_CLOSE_MODE_SELECT,
@@ -464,6 +476,10 @@ class DailyTaskEngine:
         self._unknown_frames = 0
         #: 主城上连着几帧没看见气泡。见 `MISSING_BADGE_FRAMES`。
         self._missing_badge_frames = 0
+        #: 「挖矿详情」框已经点了几下关闭。离开那一页就清零（见 `step`）。
+        self._detail_closes = 0
+        #: 点进矿鼠之家之后，在这个时刻之前不判断矿区内容（`MINE_ENTER_SETTLE_SECONDS`）。
+        self._mine_settle_until = 0.0
         #: 这一轮收工后有没有已经回过首页「停靠」（见 `park_when_finished`）。
         self._parked = False
         #: 这一轮点过几次矿鼠之家入口。见 `MAX_ENTER_ATTEMPTS`。
@@ -578,6 +594,8 @@ class DailyTaskEngine:
         if state != self._state:
             self._state = state
             self._state_version += 1
+        if state != "MINE_DETAIL":
+            self._detail_closes = 0
 
         if state not in DAILY_STATES:
             if state == "UNKNOWN" and self._unknown_grace_seconds > 0:
@@ -635,6 +653,8 @@ class DailyTaskEngine:
             return self._decide_idle_reward(state, confidence)
         if state == "MINE_HIRE_DIALOG":
             return self._decide_hire_dialog(state, confidence, mine)
+        if state == "MINE_DETAIL":
+            return self._decide_mine_detail(state, confidence)
         if state == "MINE_NO_COMPASS":
             return self._decide_no_compass(state, confidence)
         if state == "MINE_EXCHANGE_SHOP":
@@ -996,6 +1016,27 @@ class DailyTaskEngine:
             return None
         return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
+    def _decide_mine_detail(self, state: str, confidence: float) -> ActionIntent | None:
+        """「挖矿详情」框：点顶部空白处关掉；点不掉就换右上红叉；都不行就暂停。
+
+        这个框是电脑卡了、点歪了才会弹出来的，**不是任何流程要去的地方**，所以不记进任何
+        预算，也不能在这里干别的。点了几下仍在，说明坐标不对或者游戏改版——暂停并说明，
+        比一直点要好（每一下都可能点在别的东西上）。
+        """
+        if self._detail_closes >= MAX_DETAIL_CLOSES:
+            logger.warning("「挖矿详情」框点了 %s 下关不掉，暂停（空白处与红叉坐标可能要重新量）", self._detail_closes)
+            if self._controller is not None:
+                self._controller.pause("pause_unknown_state")
+            return None
+        name = (
+            ACTION_CLOSE_MINE_DETAIL
+            if self._detail_closes < MAX_DETAIL_CLOSES // 2
+            else ACTION_CLOSE_MINE_DETAIL_CROSS
+        )
+        if not self._detail_closes:
+            logger.warning("误点开了「挖矿详情」框（多半是电脑卡了点歪了），点顶部空白处关掉")
+        return self._make_intent(name, state, confidence)
+
     def _decide_no_compass(self, state: str, confidence: float) -> ActionIntent | None:
         """「获取途径」框：身上一个罗盘都没有，`一键雇佣` 点出来的就是它。
 
@@ -1030,6 +1071,9 @@ class DailyTaskEngine:
     def _decide_mine_home(
         self, state: str, confidence: float, mine: MineSnapshot | None
     ) -> ActionIntent | None:
+        if self._clock() < self._mine_settle_until:
+            # 刚点进矿区：动画还在加载，现在读底部那颗按钮会读不出来。等够再看。
+            return None
         if self._shop_due():
             # **先买后雇**：罗盘正是「一键雇佣」要消耗的东西，买完再雇才用得上。
             # 反过来的话这一轮买的罗盘要等下一轮才派上用场。
@@ -1200,6 +1244,10 @@ class DailyTaskEngine:
 
         **但「永久拒绝」是另一回事，见 `_PERMANENT_REJECTIONS`。**
         """
+        if intent.action in (ACTION_CLOSE_MINE_DETAIL, ACTION_CLOSE_MINE_DETAIL_CROSS):
+            if outcome in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
+                self._detail_closes += 1
+            return
         if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
             self._edge_recovery.notify(outcome)
             return
@@ -1319,6 +1367,7 @@ class DailyTaskEngine:
             return
         if intent.action == ACTION_ENTER_MINE:
             self._enter_attempts += 1
+            self._mine_settle_until = self._clock() + MINE_ENTER_SETTLE_SECONDS
         if intent.action == ACTION_CONFIRM_HIRE:
             self._hired = True
         elif intent.action == ACTION_BACK_ARROW:

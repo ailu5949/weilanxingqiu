@@ -40,6 +40,12 @@ from wechat_helper.daily_workflow import (
 from wechat_helper.policy.mine_policy import MineAction, MineBadge, MineSnapshot
 from wechat_helper.runtime import RuntimeController, RuntimeState
 
+import wechat_helper.daily_workflow as _dw
+
+#: 点进矿区后的等待（`MINE_ENTER_SETTLE_SECONDS`，实机 3 秒）在这份测试里关掉：这里的整轮流程
+#: 用的是真实时钟，不关的话每个进矿区的用例都得真等 3 秒。专门测它的那条用例自己把它拨回 3 秒。
+_dw.MINE_ENTER_SETTLE_SECONDS = 0.0
+
 
 def _settings(**kwargs) -> DailyTaskSettings:
     mine = dict(
@@ -669,3 +675,55 @@ class 一个罗盘都没有Tests(unittest.TestCase):
             ActionOutcome.EXECUTED,
         )
         self.assertFalse(engine.no_compass)
+
+
+class 矿区卡顿保护Tests(unittest.TestCase):
+    """使用者 2026-10-10：电脑卡，进矿区后动画没加载完；还可能误点出「挖矿详情」框。"""
+
+    def test_点进矿区后等3秒再判断矿区内容(self):
+        from unittest import mock
+
+        MINE_ENTER_SETTLE_SECONDS = 3.0
+        补丁 = mock.patch.object(_dw, "MINE_ENTER_SETTLE_SECONDS", MINE_ENTER_SETTLE_SECONDS)
+        补丁.start()
+        self.addCleanup(补丁.stop)
+        时钟 = [100.0]
+        控 = RuntimeController()
+        控.start()
+        engine = DailyTaskEngine(controller=控, settings=_settings(), clock=lambda: 时钟[0])
+        _run(engine, "MAIN_CITY", badge=MineBadge.ORE)               # 点了入口
+        self.assertIsNone(engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT)))
+        时钟[0] += MINE_ENTER_SETTLE_SECONDS - 0.1
+        self.assertIsNone(engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT)))
+        时钟[0] += 0.2
+        self.assertEqual(
+            engine.step("MINE_HOME", 0.95, mine=_snapshot(MineAction.COLLECT)).action, ACTION_COLLECT_ORE
+        )
+
+    def test_挖矿详情框先点空白处_点不掉换红叉_再不行就暂停(self):
+        from wechat_helper.daily_workflow import (
+            ACTION_CLOSE_MINE_DETAIL,
+            ACTION_CLOSE_MINE_DETAIL_CROSS,
+            MAX_DETAIL_CLOSES,
+        )
+        from wechat_helper.runtime import RuntimeState
+
+        控 = RuntimeController()
+        控.start()
+        engine = DailyTaskEngine(controller=控, settings=_settings())
+        动作 = [_run(engine, "MINE_DETAIL").action for _ in range(MAX_DETAIL_CLOSES)]
+        self.assertEqual(
+            [ACTION_CLOSE_MINE_DETAIL] * (MAX_DETAIL_CLOSES // 2)
+            + [ACTION_CLOSE_MINE_DETAIL_CROSS] * (MAX_DETAIL_CLOSES - MAX_DETAIL_CLOSES // 2),
+            动作,
+        )
+        self.assertIsNone(engine.step("MINE_DETAIL", 0.95))
+        self.assertIs(RuntimeState.PAUSED, 控.state)
+
+    def test_关掉之后计数清零(self):
+        from wechat_helper.daily_workflow import ACTION_CLOSE_MINE_DETAIL
+
+        engine = _engine()
+        _run(engine, "MINE_DETAIL")
+        engine.step("MINE_HOME", 0.95, mine=_snapshot(None))
+        self.assertEqual(ACTION_CLOSE_MINE_DETAIL, _run(engine, "MINE_DETAIL").action)
