@@ -476,24 +476,16 @@ class DetourLifecycleTests(unittest.TestCase):
 
         self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
 
-    def test_没气泡那一趟也算数(self):
-        """白跑一趟同样要重新计时，否则每一帧都会再想去看一眼。
-
-        **要连着几帧都没看见气泡才算白跑**（`MISSING_BADGE_FRAMES`）：刚落到主城
-        的那一帧页面还在过渡，气泡往往还没画出来，拿一帧下结论会把整轮日常白跳过。
-        """
-        from wechat_helper.daily_workflow import MISSING_BADGE_FRAMES
-
+    def test_没气泡也进去看一眼(self):
+        """使用者 2026-10-10：气泡停久了不会刷新，到点就进矿鼠之家，不再看气泡。"""
         router, clock = _router()
         clock.now = 31 * 60
         router.step("TEAM_LOBBY_EMPTY", 0.95)
-        for _ in range(MISSING_BADGE_FRAMES):
-            router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+        self.assertTrue(router.detouring)
 
-        self.assertFalse(router.detouring)
-        self.assertEqual(
-            router.step("TEAM_LOBBY_EMPTY", 0.95).action, ACTION_OPEN_INVITE_LIST
-        )
+        intent = router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+
+        self.assertEqual(intent.action, ACTION_ENTER_MINE)
 
 
 class GameCountTriggerTests(unittest.TestCase):
@@ -709,3 +701,14 @@ class 邀请支路优先级Tests(unittest.TestCase):
         router.notify_result(intent, ActionOutcome.EXECUTED)
 
         self.assertEqual(router.invite_engine.attempts, 1)
+
+
+class 收工回首页停靠Tests(unittest.TestCase):
+    """使用者 2026-10-10：只跑日常任务时，收工后回首页等；合作模式开着时不这么做。"""
+
+    def test_只跑日常时打开停靠开关_合作开着时关闭(self):
+        for coop, 期望 in ((False, True), (True, False)):
+            with self.subTest(coop=coop):
+                router, _ = _router(coop_enabled=coop)
+                router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+                self.assertEqual(期望, router._daily.park_when_finished)

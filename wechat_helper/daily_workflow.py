@@ -443,6 +443,9 @@ class DailyTaskEngine:
 
     # ------------------------------------------------------------------ 状态
 
+    #: 收工后要不要回首页停着。由路由器按「只跑日常任务」设置，默认关（行为与从前相同）。
+    park_when_finished = False
+
     def reset_round(self) -> None:
         """开一轮新的。调用方在决定「该去看一眼了」时调它。"""
         today = self._today()
@@ -461,6 +464,8 @@ class DailyTaskEngine:
         self._unknown_frames = 0
         #: 主城上连着几帧没看见气泡。见 `MISSING_BADGE_FRAMES`。
         self._missing_badge_frames = 0
+        #: 这一轮收工后有没有已经回过首页「停靠」（见 `park_when_finished`）。
+        self._parked = False
         #: 这一轮点过几次矿鼠之家入口。见 `MAX_ENTER_ATTEMPTS`。
         self._enter_attempts = 0
         #: 这一轮去过商店没有。**去过就不再去**，哪怕配额还没买满——买不起时
@@ -749,6 +754,14 @@ class DailyTaskEngine:
         if self._finished:
             # 走完那一轮之后落在主城，而气泡可能还没消（收矿动画、缓存）。
             # 没这道闸就会当场再进去一轮，无限循环。
+            #
+            # **只跑日常任务时回首页停着等**（使用者 2026-10-10 方案二）：领地页停久了画面不刷新，
+            # 下一轮到点从首页再进领地页，页面是新画的。合作模式开着时不做——那边收工后要接着
+            # 点「合作模式」入口，把人带去首页反而打断它。
+            if self.park_when_finished and not self._parked:
+                self._parked = True
+                logger.info("这一轮做完了，回首页等着，到点再进领地页")
+                return self._make_intent(ACTION_NAV_TERRITORY, state, confidence)
             return None
 
         if self._arena_pending or self._battle_pending:
@@ -965,36 +978,18 @@ class DailyTaskEngine:
                 return None
             return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
-        if not should_visit_mine(badge=badge, auto_mine=True):
-            # **别拿一帧下结论。** 刚落到主城的那一帧页面还在过渡，气泡常常还没画
-            # 出来；就此收工的话整轮日常白跳过，而下一次要等满一个检查间隔。
-            self._missing_badge_frames += 1
-            if self._missing_badge_frames < MISSING_BADGE_FRAMES:
-                return None
-            self._mine_pending = False
-            # 说出来，而且要说对是哪一种。这两种情况要采取的行动完全相反：
-            # 一个要补气泡模板，另一个要改点击坐标。
-            if self._enter_attempts:
-                logger.warning(
-                    "点了 %s 次矿鼠之家入口，人还站在主城——多半是那个坐标点不中"
-                    "（气泡上一帧还认得出来，所以不是没矿可做）",
-                    self._enter_attempts,
-                )
-            else:
-                logger.info(
-                    "主城连着 %s 帧没看见矿鼠之家的气泡，这一轮不进矿区"
-                    "（矿里确实有东西的话，多半是气泡没认出来）",
-                    self._missing_badge_frames,
-                )
-            return None
-
+        # **不再看气泡（使用者 2026-10-10 方案一）**：到点了、手头没有别的任务，不管有没有气泡
+        # 都进矿鼠之家去看——气泡在一个页面上停久了不会自己刷新（实机：一直停在领地页，矿采完了
+        # 也没有气泡，于是永远进不去），而进去之后底部那颗按钮才是权威（收矿／雇佣／没有就走）。
+        # 代价是每轮多点几下进出，值得。没看见气泡时说一声，免得日志上看不出为什么进去。
+        if badge is MineBadge.NONE and not self._enter_attempts:
+            logger.info("领地页上没看见矿鼠之家的气泡，仍然进去看一眼（气泡停久了不会自己刷新）")
         self._missing_badge_frames = 0
         if self._enter_attempts >= MAX_ENTER_ATTEMPTS:
-            # 气泡还在、入口却进不去。**必须收手**：主城这一支没有别的上限，
+            # 入口点了几次都没进去。**必须收手**：主城这一支没有别的上限，
             # 不收手的话绕道永远结束不了，副本一局也打不成。
             logger.warning(
-                "矿鼠之家入口点了 %s 次仍没进去，这一轮放弃——气泡认得出来，"
-                "所以矿里多半确实有东西，是那个坐标点不中",
+                "矿鼠之家入口点了 %s 次仍没进去，这一轮放弃——多半是那个坐标点不中",
                 self._enter_attempts,
             )
             self._mine_pending = False

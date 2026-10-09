@@ -694,6 +694,8 @@ class EngineRouter:
 
     def _step_daily(self, state, confidence, *, mine, badge, shop=None, arena=None) -> ActionIntent | None:
         """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""
+        # 只跑日常任务（合作模式没在跑）时，收工后回首页停着等下一轮，领地页停久了不刷新。
+        self._daily.park_when_finished = self._daily_only and not self._misc_only
         if self._daily.finished and self._detour_due():
             self._reset_budget()
             self._start_daily_round()

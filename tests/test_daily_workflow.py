@@ -20,6 +20,7 @@ import unittest
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 from wechat_helper.config import DailyTaskSettings, MineSettings
 from wechat_helper.daily_workflow import (
+    ACTION_NAV_TERRITORY,
     ACTION_BUY_GOLD_COMPASS,
     ACTION_CLOSE_MINE_SHOP,
     ACTION_CLOSE_PURCHASE_REWARD,
@@ -84,26 +85,16 @@ class MainCityBranchTests(unittest.TestCase):
 
         self.assertEqual(intent.action, ACTION_ENTER_MINE)
 
-    def test_没有气泡要连着几帧才算数(self):
-        """**一帧看不见气泡不能算数。**
-
-        刚点完返回箭头落到主城的那一帧，页面还在过渡，气泡往往还没画出来。拿这一帧
-        下结论，这一轮就当场结束——而且此前它是**一声不响**结束的，日志上只留下
-        「这一趟做完了」。使用者的原话：「显示做了一遍，实际根本就没做，因为我现在
-        矿鼠的状态就是有矿已经采完了但是没有收」。
-
-        代价不对称：多等两帧不过两秒，而少等一帧就是整轮日常白跳过、下一次要等满
-        一个检查间隔（默认 30 分钟）。
-        """
+    def test_没有气泡也照样进去看一眼(self):
+        """使用者 2026-10-10：气泡在一个页面上停久了不会自己刷新（一直停在领地页，矿采完了
+        也没有气泡）。所以到点了不管有没有气泡都进去，进去后看底部那颗按钮。"""
         engine = _engine()
 
-        for _ in range(MISSING_BADGE_FRAMES - 1):
-            self.assertIsNone(engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE))
-            self.assertFalse(engine.finished, "还没连够帧数就收工了")
+        with self.assertLogs("wechat_helper.daily_workflow", level="INFO") as logs:
+            intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
 
-        engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
-
-        self.assertTrue(engine.finished)
+        self.assertEqual(intent.action, ACTION_ENTER_MINE)
+        self.assertIn("仍然进去看一眼", "\n".join(logs.output))
 
     def test_中途看见气泡就照常进去(self):
         """过渡帧看不见、下一帧看见了——必须进去，而不是接着数。"""
@@ -147,25 +138,35 @@ class MainCityBranchTests(unittest.TestCase):
         self.assertEqual(attempts, MAX_ENTER_ATTEMPTS)
         self.assertTrue(engine.finished, "点满上限还不收工，绕道就永远结束不了")
 
-    def test_点了入口却还在主城_不能说成没看见气泡(self):
-        """**「气泡没认出来」与「点了入口没进去」要采取的行动完全相反。**
-
-        一个要补气泡模板，另一个要改点击坐标。实机日志里出现过后者却印着前者：
-        气泡明明在上一帧认出来了、入口也点了，收工时却说「连着 3 帧没看见气泡」，
-        把排查整个引向错误方向。
-        """
+    def test_点满入口上限还在主城就收手_日志说的是入口(self):
         engine = _engine()
-        self.assertEqual(
-            _run(engine, "MAIN_CITY", badge=MineBadge.ORE).action, ACTION_ENTER_MINE
-        )
+        for _ in range(MAX_ENTER_ATTEMPTS):
+            self.assertEqual(
+                _run(engine, "MAIN_CITY", badge=MineBadge.NONE).action, ACTION_ENTER_MINE
+            )
 
-        with self.assertLogs("wechat_helper.daily_workflow", level="INFO") as logs:
-            for _ in range(MISSING_BADGE_FRAMES):
-                engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+        with self.assertLogs("wechat_helper.daily_workflow", level="WARNING") as logs:
+            intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
 
-        message = "\n".join(logs.output)
-        self.assertIn("入口", message)
-        self.assertNotIn("没看见矿鼠之家的气泡", message)
+        self.assertIsNone(intent)
+        self.assertIn("入口", "\n".join(logs.output))
+        self.assertTrue(engine.finished)
+
+    def test_只跑日常时收工后回首页停着等_下一轮再从首页进领地页(self):
+        """使用者 2026-10-10 方案二：领地页停久了画面不刷新，所以收工后回首页等。"""
+        engine = _engine()
+        engine.park_when_finished = True
+        engine._finished = True
+        self.assertEqual(ACTION_NAV_TERRITORY, _run(engine, "MAIN_CITY", badge=MineBadge.NONE).action)
+        self.assertIsNone(engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE))   # 只回一次
+        self.assertIsNone(engine.step("HOME", 0.95))                              # 停在首页不动
+        engine.reset_round()
+        self.assertEqual(ACTION_NAV_TERRITORY, engine.step("HOME", 0.95).action)  # 新一轮从首页进领地页
+
+    def test_合作模式开着时收工不回首页(self):
+        engine = _engine()
+        engine._finished = True
+        self.assertIsNone(engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE))
 
     def test_自动采矿关掉时主城什么都不做(self):
         """这一条是**配置**决定的，不是看不看得见气泡，所以一帧就够、不必连帧确认。"""
