@@ -143,7 +143,7 @@ class LicensePage(QWidget):
         说明 = QLabel(
             "换电脑时直接在新机器上输入同一张卡密即可，旧机器会自动解绑并扣 1 天。\n"
             "指纹全部变了（换主板 + 重装 + 换硬盘）而卡还没到期时，把上面这串机器码"
-            "发给卖家手工处理。"
+            "发给提供激活码的人手工处理。"
         )
         说明.setProperty("role", "dim")
         说明.setWordWrap(True)
