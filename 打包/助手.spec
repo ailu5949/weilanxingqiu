@@ -173,6 +173,34 @@ a = Analysis(
     ],
     noarchive=False,
 )
+
+# ---- 压体积：只去掉**确认用不到**的大块，素材与方案一个都不动 ----
+# 界面只用 QtWidgets，没有 QML／Quick／Pdf／虚拟键盘；opencv 只读图不读视频
+# （ffmpeg 后端 28 MB）；opengl32sw 是 Qt 无显卡时的软件 GL（20 MB），Widgets 不走 GL。
+# 按**文件名**滤，不动 PySide6 的 Python 模块，所以不会出现「界面起不来」的静默失效
+# ——打完包要跑一遍 --check 与界面冒烟（见发行流程）。
+_DROP_BINARIES = (
+    "opencv_videoio_ffmpeg",
+    "opengl32sw",
+    "qt6quick", "qt6qml", "qt6pdf", "qt6virtualkeyboard",
+)
+_DROP_PATH_PARTS = (
+    "pyside6/translations",
+    "pyside6/plugins/platforminputcontexts",
+    "pyside6/qml",
+)
+
+
+def _keep(entry):
+    dest = entry[0].replace("\\", "/").lower()
+    name = dest.rsplit("/", 1)[-1]
+    if any(name.startswith(prefix) for prefix in _DROP_BINARIES):
+        return False
+    return not any(part in dest for part in _DROP_PATH_PARTS)
+
+
+a.binaries = [entry for entry in a.binaries if _keep(entry)]
+a.datas = [entry for entry in a.datas if _keep(entry)]
 pyz = PYZ(a.pure)
 
 exe = EXE(
