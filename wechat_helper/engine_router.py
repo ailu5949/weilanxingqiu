@@ -56,7 +56,11 @@ from wechat_helper.misc_workflow import MISC_STATES
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.invite_policy import invites_apply
 from wechat_helper.policy.mine_policy import MineBadge, MineSnapshot, detour_due
-from wechat_helper.team_workflow import ESCAPE_ACTIONS as _TEAM_ESCAPES, TEAM_STATES
+from wechat_helper.team_workflow import (
+    ESCAPE_ACTIONS as _TEAM_ESCAPES,
+    FINISH_IN_PLACE_STATES,
+    TEAM_STATES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -417,7 +421,10 @@ class EngineRouter:
             # **这一帧的页面没有主人**——不处理的话就是静默永久卡死，见
             # `_step_orphan` 的说明。排在邀请之后：邀请挂件能浮在任意页面上，
             # 有邀请可接时先把它接了，那本来就是走出去的一条路。
-            return self._step_orphan(state, confidence)
+            return self._step_orphan(
+                state, confidence,
+                (lobby, cards, battle, recruit, member_waiting, result, invite_dialog),
+            )
         self._orphan_escapes = 0
         self._orphan_noted = ""
 
@@ -530,7 +537,9 @@ class EngineRouter:
                 return False
         return True
 
-    def _step_orphan(self, state: str, confidence: float) -> ActionIntent | None:
+    def _step_orphan(
+        self, state: str, confidence: float, team_args: tuple = (None,) * 7
+    ) -> ActionIntent | None:
         """页面认得出、却没有任何在跑的引擎会处理它。
 
         **这是最难查的一类故障**：不产生动作（没有被拒记录）、没有任何日志，而且
@@ -548,8 +557,12 @@ class EngineRouter:
         - 洗炼那四页交给杂项引擎按 `leave()` 走（它本来就知道每一页怎么退），
           自愈回领地页之后合作模式的循环自己接上。挂机的前提是人不在电脑前，
           能自己走出来就别停；
-        - 其余一律**暂停**。那些页面上没人量过任何坐标，随便点一下可能落在任何
-          东西上——盲点是这个项目一贯禁止的事，而暂停至少让人知道程序为什么不动。
+        - 各页自己登记了退法的（`ESCAPE_ACTIONS`），照那一下退一层；
+        - **人在一局副本里**（`FINISH_IN_PLACE_STATES`）：交给合作模式引擎把这一局
+          走完，不吃预算、不暂停。客户反复报停在 `BOSS_CHEST`——暂停同样走不出这一局；
+        - 其余没有退路的，**先轮流点「未知页边缘空白」与「左下返回箭头」**，点满
+          `MAX_ORPHAN_ESCAPES` 还在原地才暂停（使用者 2026-10-12 授权，与 2.9.6
+          未知页边缘保底同一套落点）。登录那三页除外，它们有「顶号重连没开」那套。
         """
         # **孤儿这一帧绕开了所有引擎，所以状态得由 router 自己报。** 不报的话
         # `current_state` 会落到 `_active` 上，而那台引擎这一帧根本没看过这个
@@ -558,10 +571,46 @@ class EngineRouter:
         # 的那一份），这里给的是暂停那一支的兜底。
         self._handoff = (state, self._active.state_version)
 
+        if state in FINISH_IN_PLACE_STATES:
+            # 闩不带页名：一局里 BATTLE ↔ 宝箱 ↔ 选卡来回走，每换一页说一遍会刷屏。
+            self._note_orphan(
+                "副本|打完",
+                "停在「%s」——人在一局副本里，而合作模式这次没在跑。票已经扣了、"
+                "中途退不出去，交给合作模式引擎把这一局打完，回到大厅后再自己退回"
+                "领地页" % state,
+            )
+            intent = self._team_step(state, confidence, *team_args)
+            self._handoff = (
+                (intent.state, intent.state_version)
+                if intent is not None
+                else (state, self._team.state_version)
+            )
+            return intent
+
         走杂项 = state in _MISC_ONLY_STATES and self._misc is not None
         退路 = None if 走杂项 else _ESCAPE_ACTIONS.get(state)
+        保底 = 退路 is None and not 走杂项 and state not in RELOGIN_STATES
+        if 保底:
+            # 轮流点：空白处关得掉浮层与弹框，返回箭头退得出一层页面。
+            退路 = (
+                ACTION_UNKNOWN_EDGE_BLANK
+                if self._orphan_escapes % 2 == 0
+                else ACTION_BACK_ARROW
+            )
         可自愈 = 走杂项 or 退路 is not None
         预算还有 = self._orphan_escapes < MAX_ORPHAN_ESCAPES
+
+        if 保底 and 预算还有:
+            self._note_orphan(
+                f"{state}|保底",
+                "停在「%s」，没有任何正在跑的引擎认得这一页，也没有量过的退路——"
+                "先轮流点空白处与返回试着走出去（最多 %d 下），走不出去再停"
+                % (state, MAX_ORPHAN_ESCAPES),
+            )
+            self._orphan_escapes += 1
+            return self._escape(
+                state, confidence, 退路, reason="没有引擎认领这一页，点空白处／返回试着走出去"
+            )
 
         if 走杂项 and 预算还有:
             self._note_orphan(
@@ -597,7 +646,14 @@ class EngineRouter:
             self._controller.pause("pause_orphan_state")
         return None
 
-    def _escape(self, state: str, confidence: float, action: str) -> ActionIntent:
+    def _escape(
+        self,
+        state: str,
+        confidence: float,
+        action: str,
+        *,
+        reason: str = "没有引擎认领这一页，按它自己的退法退回领地页",
+    ) -> ActionIntent:
         """孤儿页面上「照那一页自己登记的退法退一步」。
 
         与 `_back_arrow` 一样要记 `_handoff`：这一帧绕开了所有引擎，状态得由
@@ -612,7 +668,7 @@ class EngineRouter:
             state=state,
             state_version=self._active.state_version,
             confidence=confidence,
-            reason="没有引擎认领这一页，按它自己的退法退回领地页",
+            reason=reason,
         )
 
     def _note_orphan(self, 闩: str, 话: str) -> None:
@@ -818,6 +874,17 @@ class EngineRouter:
         产生，落到哪台引擎名下都不对。次数只能按执行结果计——门控拒绝时那一下
         根本没发出去，照它计数的话窗口失焦几秒就把重试次数耗光。
         """
+        孤儿 = intent.state != UNKNOWN_STATE and self._is_orphan(intent.state)
+        if 孤儿 and intent.state in FINISH_IN_PLACE_STATES:
+            # 那一下是合作模式引擎产出的（`_step_orphan` 交给它打完这一局）。只开
+            # 日常时 `_detouring_now` 恒为真、而这几页不在日常那份名单里，按下面的
+            # 归属分派会落空——合作模式引擎永远不知道宝箱点过了。
+            self._team.notify_result(intent, outcome)
+            return
+        if 孤儿 and intent.action == ACTION_UNKNOWN_EDGE_BLANK:
+            # router 自己发的保底，预算在发出那一刻就记过了。交给 `_active` 的话，
+            # 它会记进自己那份「未知页边缘保底」预算（给 UNKNOWN 用的）。
+            return
         if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
             self._active.notify_result(intent, outcome)
             return

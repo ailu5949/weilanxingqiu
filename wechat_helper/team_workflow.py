@@ -596,6 +596,32 @@ ESCAPE_ACTIONS = {
     "INVITE_DIALOG_FRIENDS": ACTION_CLOSE_INVITE_DIALOG,
 }
 
+#: 「人在一局副本里」的那几页——**只给 `engine_router` 的孤儿处理用**。
+#:
+#: 它们刻意不在 `ESCAPE_ACTIONS` 里（票已经扣了、中途退不出去），原先成了孤儿
+#: 就当场暂停。客户反复报 `停在「BOSS_CHEST」，没有任何正在跑的引擎认得这一页`：
+#: 暂停同样走不出这一局，只是让挂机停在那儿。使用者 2026-10-12 拍板不马上中断——
+#: 合作模式这一刻没在跑时，router 把这几页照样交给本引擎，**把这一局走完**（关宝箱、
+#: 选卡、点返回），回到大厅之后再按 `ESCAPE_ACTIONS` 一层层退回领地页。
+#:
+#: 等队友那两页（`TEAM_READY`/`MEMBER_WAITING`）不在这里：那时还没开局，交给本引擎
+#: 会去点「挑战」「准备」——合作模式没在跑，不该替人开一局。
+FINISH_IN_PLACE_STATES = (
+    frozenset(
+        {
+            "BATTLE",
+            "BOSS_CHEST",
+            "SINGLE_CARD_POPUP",
+            "HERO_DETAIL",
+            "VICTORY_RESULT",
+            "FAILURE_RESULT",
+            "DOUBLE_REWARD_CONFIRM",
+            "DOUBLE_REWARD_CLAIMED",
+        }
+    )
+    | frozenset(UPGRADE_STATES)
+)
+
 #: 未知页面的默认宽限时长（秒）。
 #:
 #: 页面切换必然经过认不出的画面——加载页、过场动画、弹窗淡入。当帧就暂停

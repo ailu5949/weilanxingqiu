@@ -73,7 +73,7 @@ class PreflightTests(unittest.TestCase):
         # 见 `tests/test_three_new_heroes_board.py` 的模块说明。
         _已知缺口: set[tuple[str, int]] = {
             ("天使", 4), ("孙悟空", 4),
-            ("妲己", 3), ("妲己", 4), ("强袭", 4), ("死亡骑士", 4),
+            ("妲己", 4), ("强袭", 4), ("死亡骑士", 4),
         }
         self.assertEqual(
             report["star_class_covered"],

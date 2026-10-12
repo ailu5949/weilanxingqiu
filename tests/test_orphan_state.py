@@ -124,6 +124,7 @@ class _假引擎:
         self.left = False
         self.resumed = False
         self.看过 = []
+        self.回填 = []
 
     def step(self, state, confidence, *args, **kwargs):
         self.current_state = state
@@ -144,7 +145,7 @@ class _假引擎:
         )
 
     def notify_result(self, intent, outcome):
-        pass
+        self.回填.append(intent.action)
 
     def reset_round(self):
         pass
@@ -199,8 +200,9 @@ def _孤儿页(*, 有退路: bool) -> str:
     实机 2026-08-16 01:23:40 的场面（开着图腾洗炼、游戏停在招募频道）。
     """
     from wechat_helper.engine_router import _ESCAPE_ACTIONS
+    from wechat_helper.team_workflow import FINISH_IN_PLACE_STATES
 
-    无主 = TEAM_STATES - MISC_STATES - DAILY_STATES - INVITE_STATES
+    无主 = TEAM_STATES - MISC_STATES - DAILY_STATES - INVITE_STATES - FINISH_IN_PLACE_STATES
     有 = 无主 & set(_ESCAPE_ACTIONS)
     没有 = 无主 - set(_ESCAPE_ACTIONS)
     候选 = sorted(有 if 有退路 else 没有)
@@ -398,38 +400,124 @@ class 量过退路的孤儿页面要自己退回领地页Tests(unittest.TestCase
         self.assertEqual("pause_orphan_state", controller.last_action)
 
 
-class 没人认得就暂停Tests(unittest.TestCase):
-    """孤儿页面里，有退路的自己走；**没退路的照旧暂停**。
+class 战斗那一族交给合作模式引擎打完Tests(unittest.TestCase):
+    """客户反复报：`停在「BOSS_CHEST」，没有任何正在跑的引擎认得这一页`，随即暂停。
 
-    盲点是这个项目反复禁止的事：这些页面上没人量过任何坐标，随便点一下可能落在
-    任何东西上。暂停至少让人知道程序为什么不动了。
+    原先这几页是「没退路就暂停」——票在开局时已经扣了，中途走人白赔一张。但
+    暂停同样走不出这一局，只是让挂机停在那儿。使用者 2026-10-12 拍板：**不要马上
+    中断**。这几页本来就有一台会处理它们的引擎（合作模式），只是这一刻没在跑；
+    交给它把这一局走完（关宝箱、选卡、点返回），回到大厅之后既有的退路表会把人
+    一层层退回领地页。
     """
 
-    def test_战斗中不许自己走人(self):
-        """**票在开局时就扣掉了，中途离开等于白赔一张。** 这几页宁可停下。"""
-        for state in (
-            "BATTLE",
-            "BOSS_CHEST",
-            "UPGRADE_SELECTION",
-            "TEAM_READY",
-            "MEMBER_WAITING",
-            "VICTORY_RESULT",
-            "DOUBLE_REWARD_CLAIMED",
-        ):
-            with self.subTest(state=state):
-                router, _t, _d, _m, controller = _路由(misc_active=True)
-                intent = router.step(state, 0.95)
-                self.assertIsNone(intent)
-                self.assertIs(RuntimeState.PAUSED, controller.state)
-                self.assertEqual("pause_orphan_state", controller.last_action)
+    def test_战斗那几页不再暂停_交给合作模式引擎(self):
+        from wechat_helper.team_workflow import FINISH_IN_PLACE_STATES
 
-    def test_暂停之前要说清楚是哪一页(self):
+        for state in sorted(FINISH_IN_PLACE_STATES):
+            with self.subTest(state=state):
+                router, team, _d, _m, controller = _路由(misc_active=True)
+                for _ in range(30):
+                    intent = router.step(state, 0.95)
+                self.assertIsNotNone(intent)
+                self.assertEqual("队伍的动作", intent.action)
+                self.assertIs(RuntimeState.RUNNING, controller.state)
+
+    def test_只开日常时停在宝箱页也一样(self):
+        """客户那份配置多半是这样：合作模式关着，只跑日常／竞技场。"""
+        router, team, _d, _m, controller = _路由(coop_enabled=False)
+
+        intent = router.step("BOSS_CHEST", 0.95)
+
+        self.assertEqual("队伍的动作", intent.action)
+        self.assertIs(RuntimeState.RUNNING, controller.state)
+
+    def test_意图与本帧报的状态对得上(self):
+        router, *_ = _路由(coop_enabled=False)
+
+        intent = router.step("BOSS_CHEST", 0.95)
+
+        self.assertEqual(
+            (intent.state, intent.state_version), (router.current_state, router.state_version)
+        )
+
+    def test_结果回填给合作模式引擎(self):
+        """只开日常时 `_detouring_now` 恒为真，而宝箱页不在日常那份名单里——
+        不单独接的话这一下回填会落空，合作模式引擎永远不知道宝箱点过了。"""
+        from wechat_helper.actions import ActionOutcome
+
+        for kwargs in ({"coop_enabled": False}, {"misc_active": True}):
+            with self.subTest(**kwargs):
+                router, team, daily, misc, _c = _路由(**kwargs)
+                intent = router.step("BOSS_CHEST", 0.95)
+                router.notify_result(intent, ActionOutcome.EXECUTED)
+                self.assertEqual(["队伍的动作"], team.回填)
+                self.assertEqual([], daily.回填)
+                self.assertEqual([], misc.回填)
+
+    def test_交接要说清楚是哪一页(self):
         router, *_ = _路由(misc_active=True)
 
         with self.assertLogs("wechat_helper.engine_router", level="WARNING") as logs:
             router.step("BATTLE", 0.95)
 
         self.assertIn("BATTLE", "\n".join(logs.output))
+
+    def test_一局里来回换页只说一次(self):
+        router, *_ = _路由(misc_active=True)
+        router.step("BATTLE", 0.95)
+
+        with self.assertNoLogs("wechat_helper.engine_router", level="WARNING"):
+            for state in ("BOSS_CHEST", "BATTLE", "UPGRADE_SELECTION", "BATTLE"):
+                router.step(state, 0.95)
+
+
+class 没退路的孤儿页先点空白处与返回Tests(unittest.TestCase):
+    """使用者 2026-10-12 授权：没有量过退路的孤儿页，先点空白处／返回试着走出去，
+    点满 `MAX_ORPHAN_ESCAPES` 还在原地才暂停。与 2.9.6「未知页边缘保底」同一套
+    落点：「未知页边缘空白」（顶部正中）与「左下返回箭头」。"""
+
+    def test_轮流点空白处与返回(self):
+        from wechat_helper.actions import ACTION_UNKNOWN_EDGE_BLANK
+
+        router, _t, _d, _m, controller = _路由(misc_active=True)
+        页 = _孤儿页(有退路=False)
+
+        动作 = [router.step(页, 0.95).action for _ in range(4)]
+
+        self.assertEqual(
+            [ACTION_UNKNOWN_EDGE_BLANK, ACTION_BACK_ARROW] * 2, 动作
+        )
+        self.assertIs(RuntimeState.RUNNING, controller.state)
+
+    def test_意图与本帧报的状态对得上(self):
+        router, *_ = _路由(misc_active=True)
+
+        intent = router.step(_孤儿页(有退路=False), 0.95)
+
+        self.assertEqual(
+            (intent.state, intent.state_version), (router.current_state, router.state_version)
+        )
+
+    def test_空白处那一下不回填给任何引擎(self):
+        """预算在发出那一刻就记过了。交给 `_active` 的话，它会把这一下记进自己的
+        「未知页边缘保底」预算（那份是给 UNKNOWN 用的），白白吃掉两次机会。"""
+        from wechat_helper.actions import ActionOutcome
+
+        router, team, daily, misc, _c = _路由(misc_active=True)
+        intent = router.step(_孤儿页(有退路=False), 0.95)
+        router.notify_result(intent, ActionOutcome.EXECUTED)
+
+        self.assertEqual([], team.回填 + daily.回填 + misc.回填)
+
+    def test_暂停之前要说清楚是哪一页(self):
+        router, *_ = _路由(misc_active=True)
+        页 = _孤儿页(有退路=False)
+
+        with self.assertLogs("wechat_helper.engine_router", level="WARNING") as logs:
+            for _ in range(20):
+                router.step(页, 0.95)
+
+        self.assertIn(页, "\n".join(logs.output))
 
 
 class 正常配置下不许误判Tests(unittest.TestCase):

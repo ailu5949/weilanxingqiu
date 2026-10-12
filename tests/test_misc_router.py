@@ -126,10 +126,11 @@ class 兜底状态Tests(unittest.TestCase):
         router.step("MINE_HOME", 0.95)      # 日常做完，交回杂项
         self.assertFalse(router.detouring)
 
-        # 绕道结束后，杂项引擎这一帧认不出页面（常态），返回 None。
-        intent = router.step("UNKNOWN_PAGE", 0.95)
+        # 绕道结束后，杂项引擎这一帧认不出页面（常态），返回 None。用真正的 UNKNOWN：
+        # 原先这里是个签名表里没有的假状态，它被当成孤儿暂停才「碰巧」返回 None。
+        intent = router.step("UNKNOWN", 0.95)
         self.assertIsNone(intent)
-        self.assertEqual(router.current_state, "UNKNOWN_PAGE")
+        self.assertEqual(router.current_state, "UNKNOWN")
         self.assertNotEqual(router.current_state, "MINE_HOME")
 
     def test_绕道进行中状态报的仍然是日常引擎那份(self):

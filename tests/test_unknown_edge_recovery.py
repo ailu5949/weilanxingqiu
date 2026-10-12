@@ -105,3 +105,41 @@ class 边缘落点登记Tests(unittest.TestCase):
         self.assertGreater(y, 0.055)
         self.assertLess(y + h, 0.12)
         self.assertGreaterEqual(x, 0.3)
+
+
+class 只开日常时停在宝箱页Tests(unittest.TestCase):
+    """客户反复报 `停在「BOSS_CHEST」，没有任何正在跑的引擎认得这一页` 然后暂停。
+
+    用真引擎、真执行器走一遍：合作模式关着、只开日常，停在宝箱页上——要由合作模式
+    引擎点「宝箱关闭空白区」，执行器要真的点出去，程序不许暂停。
+    """
+
+    def test_真引擎关掉宝箱_不暂停(self):
+        from wechat_helper.engine_router import EngineRouter
+        from wechat_helper.runtime import RuntimeState
+        from wechat_helper.team_workflow import ACTION_CLOSE_CHEST
+
+        controller = RuntimeController()
+        controller.start()
+        clock = _Clock()
+        team = TeamWorkflowEngine(controller=controller, clock=clock)
+        daily = DailyTaskEngine(controller=controller, settings=_settings(), clock=clock)
+        router = EngineRouter(team_engine=team, daily_engine=daily, settings=_settings(),
+                              coop_enabled=False, clock=clock, controller=controller)
+        clicker = _FakeClicker()
+        executor, _ = _build_executor(controller, clicker=clicker, window=_FakeWindow(),
+                                      click_points={ACTION_CLOSE_CHEST: (300, 900)},
+                                      cooldown_seconds=0)
+        outcomes = []
+        for _ in range(6):
+            intent = router.step('BOSS_CHEST', 0.95)
+            executor.confirm_state(router.current_state, version=router.state_version)
+            if intent is not None:
+                self.assertEqual(ACTION_CLOSE_CHEST, intent.action)
+                outcome = executor.execute(intent)
+                outcomes.append(outcome)
+                router.notify_result(intent, outcome)
+            clock.now += 3
+        self.assertIn(ActionOutcome.EXECUTED, outcomes)
+        self.assertTrue(clicker.calls)
+        self.assertIs(RuntimeState.RUNNING, controller.state)
