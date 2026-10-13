@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from datetime import date
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
@@ -110,6 +111,31 @@ _ESCAPE_ACTIONS = {
 #: 正是触发逃生的原因之一，见 `misc_workflow._is_budgeted`），所以这份只能由
 #: router 来管——否则坐标点不中时会永远点下去，那正是这次要修的病本身。
 MAX_ORPHAN_ESCAPES = 8
+
+# ------------------------------------------------ 同一页连点、画面不变（2.10.19）
+#: 各条支线的点击上限各写各的、覆盖不全——2.10.18 的雇佣弹框就是漏掉的一处，
+#: 「选白银 ↔ 一键雇佣」无限循环。使用者 2026-10-13：「很多功能都是如此」，要一道
+#: **不依赖各支线自己记得写上限**的保险。判据：同一个认得出的页面上，这么长时间内
+#: **真正点出去**这么多下（任何动作都算，卡死常常是两颗按钮来回点）。
+#:
+#: 门槛要高过所有正常的连点：招募频道「加入」5 下一歇 20 秒，两分钟约 20 下；
+#: 别的支线单页上限最多十几下。卡死时每 1.5~2.5 秒一下，一分钟左右就到。
+STUCK_WINDOW_SECONDS = 120.0
+STUCK_CLICKS = 30
+#: 同一页救了这么多轮还在原地才暂停。救一轮 = 空白处 + 退法各一下。
+MAX_STUCK_RESCUES = 3
+#: 上一轮救援隔了这么久，轮次重新算（那是另一次卡住，不是同一次没救回来）。
+STUCK_RESCUE_RESET_SECONDS = 600.0
+#: 这些页面上连点是正常的，或者走开有代价：战斗那一族（召唤／强化本来就连点，
+#: 票已经扣了）、竞技场战斗、登录那几页（有自己那套）、等队友那两页（人已经在队里），
+#: 以及认不出的页面（有未知页宽限与边缘保底）。
+_STUCK_EXEMPT_STATES = (
+    frozenset(FINISH_IN_PLACE_STATES)
+    | frozenset(RELOGIN_STATES)
+    | frozenset({UNKNOWN_STATE, "ARENA_BATTLE", "TEAM_READY", "MEMBER_WAITING"})
+)
+#: router 自己发的救援那两下靠这句理由认出来——它们不回填、也不计数。
+_STUCK_RESCUE_REASON = "同一页连点画面不变，router 换条路：点空白处／退一步"
 
 #: 绕道途中，这些页面归日常任务引擎管。
 #:
@@ -186,6 +212,13 @@ class EngineRouter:
         #: 让第一次判定碰巧成立，语义上仍是「上次检查是很久以前」——一旦有人把间隔
         #: 调长，拨的量就又不够了。这里要表达的是「开机这一趟必须做」，与间隔无关。
         self._startup_round_pending = settings.startup_first
+        #: 「同一页连点」那道兜底：每个页面最近真正点出去的时刻。
+        self._clicks_on: dict[str, deque] = {}
+        #: 判了卡住之后待发的救援动作，以及是在哪一页判的。离开那一页就作废。
+        self._rescue_state: str | None = None
+        self._rescue_plan: list[str] = []
+        #: 每个页面救了几轮、上一轮是什么时候。
+        self._rescue_rounds: dict[str, tuple[int, float]] = {}
 
     # ------------------------------------------------------------------ 状态
 
@@ -356,7 +389,14 @@ class EngineRouter:
 
     # ------------------------------------------------------------------ 分派
 
-    def step(
+    def step(self, state: str, confidence: float, *args, **kwargs) -> ActionIntent | None:
+        """一帧的分派。判过「同一页连点、画面不变」的话，先由 router 自己换条路。"""
+        rescue = self._stuck_rescue(state, confidence)
+        if rescue is not None:
+            return rescue
+        return self._dispatch(state, confidence, *args, **kwargs)
+
+    def _dispatch(
         self,
         state: str,
         confidence: float,
@@ -493,6 +533,71 @@ class EngineRouter:
         return self._team_step(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
             invite_dialog,
+        )
+
+    # ------------------------------------------------- 同一页连点、画面不变
+
+    def _stuck_rescue(self, state: str, confidence: float) -> ActionIntent | None:
+        """判过卡住的那一页上，按计划发 router 自己的救援动作。"""
+        if self._rescue_state is None:
+            return None
+        if state != self._rescue_state:
+            # 认不出的那几帧是页面切换的常态，不算离开；换到别的页就是走出去了。
+            if state != UNKNOWN_STATE:
+                self._rescue_state = None
+                self._rescue_plan = []
+            return None
+        if not self._rescue_plan:
+            self._rescue_state = None
+            return None
+        self._handoff = None
+        return self._escape(state, confidence, self._rescue_plan.pop(0),
+                            reason=_STUCK_RESCUE_REASON)
+
+    def _count_click(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
+        """记一下真正点出去的点击；同一页点得太密就判卡住、排好救援。
+
+        只算 `EXECUTED` 的 `CLICK`：门控拒绝的那一下根本没发出去（窗口失焦几秒就会
+        攒满），拖动是难度列表／好友列表的正常翻页（难度列表一轮能拖三十多下）。
+        """
+        state = intent.state
+        if (
+            outcome is not ActionOutcome.EXECUTED
+            or intent.kind is not ActionKind.CLICK
+            or state in _STUCK_EXEMPT_STATES
+        ):
+            return
+        now = self._clock()
+        clicks = self._clicks_on.setdefault(state, deque())
+        clicks.append(now)
+        while clicks and now - clicks[0] > STUCK_WINDOW_SECONDS:
+            clicks.popleft()
+        if len(clicks) < STUCK_CLICKS:
+            return
+        clicks.clear()
+
+        rounds, last = self._rescue_rounds.get(state, (0, now))
+        if now - last > STUCK_RESCUE_RESET_SECONDS:
+            rounds = 0
+        rounds += 1
+        self._rescue_rounds[state] = (rounds, now)
+        if rounds > MAX_STUCK_RESCUES:
+            self._rescue_rounds.pop(state, None)
+            logger.warning(
+                "在「%s」上换了 %d 轮路（点空白处、退一步）还是回到这里连点，先停下来"
+                "——这一页多半需要补识别或坐标，日志往上翻能看到一直在点的是哪一下",
+                state, MAX_STUCK_RESCUES,
+            )
+            if self._controller is not None:
+                self._controller.pause("pause_stuck_loop")
+            return
+        self._rescue_state = state
+        self._rescue_plan = [ACTION_UNKNOWN_EDGE_BLANK, _stuck_exit_action(state)]
+        logger.warning(
+            "在「%s」上 %.0f 秒内点了 %d 下（最后一下「%s」），画面一直没变——"
+            "多半是点空了或卡在弹框里。先点空白处、再退一步换条路（第 %d/%d 轮）",
+            state, STUCK_WINDOW_SECONDS, STUCK_CLICKS, intent.action,
+            rounds, MAX_STUCK_RESCUES,
         )
 
     # ------------------------------------------------------- 没有主人的页面
@@ -874,6 +979,10 @@ class EngineRouter:
         产生，落到哪台引擎名下都不对。次数只能按执行结果计——门控拒绝时那一下
         根本没发出去，照它计数的话窗口失焦几秒就把重试次数耗光。
         """
+        if intent.reason == _STUCK_RESCUE_REASON:
+            # router 自己换路的那两下：不计数，也不回填给任何引擎（它们没发过这一下）。
+            return
+        self._count_click(intent, outcome)
         孤儿 = intent.state != UNKNOWN_STATE and self._is_orphan(intent.state)
         if 孤儿 and intent.state in FINISH_IN_PLACE_STATES:
             # 那一下是合作模式引擎产出的（`_step_orphan` 交给它打完这一局）。只开
@@ -932,6 +1041,14 @@ class EngineRouter:
             return
         if not self._detouring_now:
             self._team.notify_result(intent, outcome)
+
+
+def _stuck_exit_action(state: str) -> str:
+    """卡住时「退一步」点哪一下：这一页登记过退法就用它，否则左下返回箭头。
+
+    国王页的左下角是底栏「商城」——盲点返回箭头会走进商城，所以有登记的一律优先。
+    """
+    return _ESCAPE_ACTIONS.get(state, ACTION_BACK_ARROW)
 
 
 def _any_common(common) -> bool:

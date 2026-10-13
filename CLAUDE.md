@@ -12,6 +12,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 新目录先启动生成配置；迁移用户设置、runtime、方案、授权与好友资料时保留新版
   `regions.json` 等程序坐标数据，避免旧版文件覆盖新动作坐标。
 
+### 2026-10-13 · 2.10.19 router 统一的「同一页连点」兜底
+
+- 使用者「很多功能都是如此」之后拍板：不再逐条支线补上限，在 `EngineRouter` 加一道**不依赖各支线记得写上限**
+  的保险。`notify_result` 记每个页面**真正点出去**（`EXECUTED` 的 `CLICK`）的时刻，`STUCK_WINDOW_SECONDS`（120）内
+  满 `STUCK_CLICKS`（30）下就判卡住——**按页面数、不按动作数**，雇佣弹框那种两颗按钮来回点也算。
+- 判卡住后 router 自己发两下：「未知页边缘空白」、这一页登记的退法（`_stuck_exit_action`，没有才左下返回箭头——
+  国王页左下是商城）。这两下靠 `_STUCK_RESCUE_REASON` 认出来，**不计数、不回填**。离开那一页（UNKNOWN 不算）救援作废。
+  同一页救满 `MAX_STUCK_RESCUES`（3）轮才 `pause_stuck_loop`；隔 `STUCK_RESCUE_RESET_SECONDS`（10 分钟）重新算轮次。
+- 不管的页面（`_STUCK_EXEMPT_STATES`）：战斗那一族、`ARENA_BATTLE`、登录三页、`TEAM_READY`/`MEMBER_WAITING`、UNKNOWN。
+  拖动不算（难度列表一轮能拖 32 下）、门控拒绝不算。门槛按「正常连点最多的」定：招募频道「加入」5 下一歇 20 秒，
+  两分钟约 20 下。**新加连点很多的页面时要回头看这个门槛**。各支线自己的上限照旧是第一道，这道是兜底。
+- `step` 现在是薄包装（先问救援，再 `_dispatch`），测试 `tests/test_stuck_loop.py`。
+
 ### 2026-10-13 · 2.10.18 雇佣弹框的退路梯子
 
 - 客户：开「白银罗盘优先」、白银用完后页面卡死。`_decide_hire_dialog` 原先**没有点击上限、也不看「点过一键雇佣
