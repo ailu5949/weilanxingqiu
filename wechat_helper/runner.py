@@ -643,6 +643,7 @@ class AutomationRunner:
             ACTION_CONFIRM_HIRE,
             ACTION_PICK_SILVER,
             ACTION_PICK_GOLD,
+            ACTION_CLOSE_HIRE_DIALOG,
             ACTION_CLOSE_MINE_DETAIL,
             ACTION_CLOSE_MINE_DETAIL_CROSS,
             ACTION_ENTER_ARENA,
@@ -754,6 +755,7 @@ class AutomationRunner:
             ACTION_CONFIRM_HIRE,
             ACTION_PICK_SILVER,
             ACTION_PICK_GOLD,
+            ACTION_CLOSE_HIRE_DIALOG,
             # 被顶号之后重新登录：三个都是固定坐标（进入游戏的图案会变，位置不变）。
             *RELOGIN_ACTIONS,
             ACTION_CLOSE_MINE_DETAIL,

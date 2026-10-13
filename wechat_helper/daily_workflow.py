@@ -86,6 +86,15 @@ MAX_DETAIL_CLOSES = 6
 #: 「白银罗盘优先」开着时，在弹框里先点白银／黄金那一块（固定坐标，登记在 regions.json）。
 ACTION_PICK_SILVER = "雇佣选白银罗盘"
 ACTION_PICK_GOLD = "雇佣选黄金罗盘"
+#: 雇佣弹框右上角的红叉。**只在退路梯子走到底时才点**（见 `_decide_hire_dialog`）——
+#: 平常这个弹框必须点自己那颗一键雇佣，关掉它会开→关→再开。坐标取签名锚点「右上红叉」的中心。
+ACTION_CLOSE_HIRE_DIALOG = "雇佣弹框红叉"
+#: 雇佣弹框里最多点几下（选卡 + 一键雇佣都算）。客户 2026-10-13：白银用完之后这一页
+#: 「选白银 → 一键雇佣」无限循环——这一支原先没有任何上限。
+MAX_HIRE_DIALOG_CLICKS = 6
+#: 点了一键雇佣之后，弹框还要再停多久才算「这一档没雇上」。弹框淡出时还会被认出一两帧，
+#: 马上判失败的话会改选黄金再雇一次，白花黄金。测试里置 0。
+HIRE_CONFIRM_SETTLE_SECONDS = 3.0
 #: 左下角那个返回箭头。
 #:
 #: **合作模式待机页、组队大厅、矿区页三处的它在完全相同的相对位置**（实测三张截图
@@ -492,6 +501,15 @@ class DailyTaskEngine:
         #: **日常任务总开关关着时一样都不做**——只开竞技场时这台引擎也会跑。
         daily_on = bool(self._settings.enabled)
         self._compass_picked = False
+        #: 雇佣弹框的退路梯子（见 `_decide_hire_dialog`）。按轮清：白银每天免费刷新，
+        #: 下一轮值得再试一次白银。
+        self._last_pick: str | None = None
+        self._hire_failed: set[str] = set()
+        self._hire_clicks = 0
+        self._hire_given_up = False
+        self._hire_confirmed_at = 0.0
+        #: 「获取途径」框是换档时退出来的——那一下返回箭头**不算**矿区这一趟走完。
+        self._retry_hire = False
         self._mine_pending = daily_on and self._settings.mine.auto_mine
         # **好友喂养自己撑起一趟矿区行程**：它不看气泡（气泡说的是自己的矿收没收），
         # 所以只开喂养、不开采矿时照样要进矿区。
@@ -674,27 +692,73 @@ class DailyTaskEngine:
     def _decide_hire_dialog(self, state: str, confidence: float, mine) -> ActionIntent | None:
         """雇佣弹框：「白银罗盘优先」开着时先选白银（0 个就选黄金），再点一键雇佣。
 
-        游戏默认选中数量非 0 的最高一档，白银每天免费刷新、放着不用就浪费。**每次开
-        弹框只选一次**（`_compass_picked`，点一键雇佣时清掉）；读不出数量就照默认走。
-        点了没反应也不会死循环：选过一次就只剩确认。
+        游戏默认选中数量非 0 的最高一档，白银每天免费刷新、放着不用就浪费。读不出数量
+        就照默认走。
+
+        **退路梯子**（客户 2026-10-13：白银用完后这一页「选白银 → 一键雇佣」无限循环）。
+        点过一键雇佣、等够 `HIRE_CONFIRM_SETTLE_SECONDS` 弹框还在，或者弹出了「获取途径」，
+        就说明刚才那一档没雇上，换下一档：白银 → 黄金 → 不选、按游戏默认直接雇 → 点红叉
+        关掉、这一轮不雇（收矿照常）。总共最多点 `MAX_HIRE_DIALOG_CLICKS` 下。**不暂停**：
+        少雇一轮的代价远小于整条挂机停掉。
         """
+        if self._hired:
+            if self._clock() - self._hire_confirmed_at < HIRE_CONFIRM_SETTLE_SECONDS:
+                return None  # 弹框可能正在淡出，等一等再下结论
+            self._mark_hire_failed("点了一键雇佣，弹框还在")
         if (
-            self._settings.mine.silver_first
-            and not self._compass_picked
-            and mine is not None
-            and mine.silver_empty is not None
+            self._no_compass
+            or self._hire_given_up
+            or "默认" in self._hire_failed
+            or self._hire_clicks >= MAX_HIRE_DIALOG_CLICKS
         ):
-            pick = None
-            if not mine.silver_empty:
-                pick = ACTION_PICK_SILVER
-            elif mine.gold_empty is False:
-                pick = ACTION_PICK_GOLD
-            if pick is not None:
-                self._compass_picked = True
-                logger.info("白银罗盘优先：先选%s", "白银" if pick == ACTION_PICK_SILVER else "黄金（白银是 0）")
-                return self._make_intent(pick, state, confidence)
-        self._compass_picked = False
+            return self._give_up_hire(state, confidence)
+        if self._compass_picked:
+            self._compass_picked = False
+            return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
+        pick = self._choose_compass(mine)
+        self._last_pick = pick
+        if pick is not None:
+            self._compass_picked = True
+            logger.info(
+                "白银罗盘优先：先选%s", "白银" if pick == ACTION_PICK_SILVER else "黄金"
+            )
+            return self._make_intent(pick, state, confidence)
         return self._make_intent(ACTION_CONFIRM_HIRE, state, confidence)
+
+    def _choose_compass(self, mine) -> str | None:
+        """这一次选哪一档。``None`` = 不选、按游戏默认雇。
+
+        只在**读得出、而且不是 0** 时才主动选：读不出就交给游戏默认（它本来就会选
+        数量非 0 的最高一档），不拿猜的数去点。
+        """
+        if not self._settings.mine.silver_first or mine is None:
+            return None
+        if "白银" not in self._hire_failed and mine.silver_empty is False:
+            return ACTION_PICK_SILVER
+        白银走不通 = "白银" in self._hire_failed or mine.silver_empty is True
+        if 白银走不通 and "黄金" not in self._hire_failed and mine.gold_empty is False:
+            return ACTION_PICK_GOLD
+        return None
+
+    def _mark_hire_failed(self, why: str) -> None:
+        档 = {ACTION_PICK_SILVER: "白银", ACTION_PICK_GOLD: "黄金"}.get(self._last_pick, "默认")
+        self._hire_failed.add(档)
+        self._hired = False
+        self._compass_picked = False
+        下一档 = "按游戏默认直接雇" if 档 != "默认" else "关掉弹框，这一轮不雇"
+        logger.warning("雇佣：选「%s」那一档没雇上（%s），改为%s", 档, why, 下一档)
+
+    def _give_up_hire(self, state: str, confidence: float) -> ActionIntent:
+        if not self._hire_given_up:
+            self._hire_given_up = True
+            if self._no_compass:
+                logger.warning("雇佣弹框：身上没有罗盘，关掉弹框，这一轮不雇")
+            else:
+                logger.warning(
+                    "雇佣弹框：几档都试过仍没雇上（共点了 %s 下），关掉弹框，这一轮不雇——"
+                    "收矿照常，下一轮再试", self._hire_clicks,
+                )
+        return self._make_intent(ACTION_CLOSE_HIRE_DIALOG, state, confidence)
 
     def _unknown_fallback(self, state: str, confidence: float) -> ActionIntent | None:
         """未知页连续四帧后点上边缘，两次成功后等宽限暂停，不取消排队任务。"""
@@ -1047,7 +1111,15 @@ class DailyTaskEngine:
 
         **顺手记下「没有罗盘」**，否则下一轮走到同一步会再点一次一键雇佣、
         再弹一次这个框，每一轮都白烧一趟。
+
+        **例外：刚才是我们自己选了某一档（白银／黄金）才点的一键雇佣。** 那只说明那一档
+        用完了，不代表一个罗盘都没有——标成「没有罗盘」会把整次运行的雇佣都停掉。这时
+        只记「这一档不通」，退出这个框之后按梯子换下一档（客户 2026-10-13，白银用完）。
         """
+        if self._hired and self._last_pick is not None:
+            self._mark_hire_failed("弹出了「获取途径」")
+            self._retry_hire = True
+            return self._make_intent(ACTION_BACK_ARROW, state, confidence)
         if not self._no_compass:
             self._no_compass = True
             logger.warning(
@@ -1094,6 +1166,8 @@ class DailyTaskEngine:
         action = next_mine_action(mine)
         if action is MineAction.LEAVE:
             return self._leave_mine(state, confidence, "底部没有可点的按钮，没事可做")
+        if action is MineAction.HIRE and self._hire_given_up:
+            return self._leave_mine(state, confidence, "雇佣几档都试过没雇上，这一轮不雇")
         if action is MineAction.HIRE and self._no_compass:
             # **只挡雇佣这一下，矿该收还是要收**——按钮是同一颗、轮流显示两张脸，
             # 挡整页的话连带把收矿也停了。
@@ -1368,8 +1442,14 @@ class DailyTaskEngine:
         if intent.action == ACTION_ENTER_MINE:
             self._enter_attempts += 1
             self._mine_settle_until = self._clock() + MINE_ENTER_SETTLE_SECONDS
+        if intent.action in (ACTION_PICK_SILVER, ACTION_PICK_GOLD, ACTION_CONFIRM_HIRE):
+            self._hire_clicks += 1
         if intent.action == ACTION_CONFIRM_HIRE:
             self._hired = True
+            self._hire_confirmed_at = self._clock()
+        elif intent.action == ACTION_BACK_ARROW and intent.state == "MINE_NO_COMPASS" and self._retry_hire:
+            # 换档时从「获取途径」退出来，矿区这一趟还没完——接着按梯子雇。
+            self._retry_hire = False
         elif intent.action == ACTION_BACK_ARROW:
             # 矿区那一趟走完了。**这不等于整轮做完**——后面可能还有挂机奖励，
             # 而这一轮做不做在 `reset_round` 那一刻就定下来了。
