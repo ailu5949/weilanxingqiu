@@ -126,6 +126,7 @@ _EXPECTED_STATE_FILES = (
     ("MINE_HOME", "矿鼠之家/有没有收的矿，需要一键收矿.png"),
     ("MINE_HIRE_DIALOG", "矿鼠之家/ScreenShot_2026-07-29_021217_704.png"),
     ("MINE_DETAIL", "矿鼠之家/挖矿详情.png"),
+    ("FRIEND_MINE_DETAIL", "好友喂养/好友矿场_挖矿详情框_被认成宝箱.png"),
     ("KICKED_OFFLINE", "顶号重连/被顶号提示.png"),
     ("LOGIN_ANNOUNCEMENT", "顶号重连/登录页公告.png"),
     ("LOGIN_PAGE", "顶号重连/登录页进入游戏.png"),

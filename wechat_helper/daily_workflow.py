@@ -291,6 +291,8 @@ DAILY_STATES = frozenset(
         "MINE_HIRE_DIALOG",
         # 误点到单个矿弹出的「挖矿详情」框，点顶部空白处关掉。
         "MINE_DETAIL",
+        # 好友矿场上误点出来的同一个框（底部是「喂养」「拜访」），同样关掉。
+        "FRIEND_MINE_DETAIL",
         # 身上一个罗盘都没有时，「一键雇佣」弹出来的「获取途径」框。
         "MINE_NO_COMPASS",
         "MINE_EXCHANGE_SHOP",
@@ -338,10 +340,14 @@ DAILY_STATES = frozenset(
 #: 在弹框上乱点——「在弹框上乱点比不点危险得多」是这个模块自己的既定取舍。
 #: 「恭喜获得」也不在表里：它的落点按**是谁点出来的**分三处（`_reward_origin`），
 #: 孤儿那一帧同样答不上来，拿矿区那个落点去点竞技场会正好压在领币按钮上。
+#: 「挖矿详情」框的两个版本：自己矿区的、好友矿场的。处理一样——关掉。
+_DETAIL_STATES = frozenset({"MINE_DETAIL", "FRIEND_MINE_DETAIL"})
+
 ESCAPE_ACTIONS = {
     "MINE_HOME": ACTION_BACK_ARROW,
     "MINE_NO_COMPASS": ACTION_BACK_ARROW,
     "MINE_DETAIL": ACTION_CLOSE_MINE_DETAIL,
+    "FRIEND_MINE_DETAIL": ACTION_CLOSE_MINE_DETAIL,
     "ARENA": ACTION_BACK_ARROW,
     # 关掉它就回到领地页。合作模式那个版本登记在 `team_workflow.ESCAPE_ACTIONS`。
     "MODE_SELECT_ARENA": ACTION_CLOSE_MODE_SELECT,
@@ -420,6 +426,7 @@ class DailyTaskEngine:
         self._feed_flow = _feed.FriendFeedFlow(
             enabled=bool(getattr(self._settings.mine, "feed_friends", False)),
             progress=feed_progress,
+            clock=self._clock,
         )
         #: 玩法大厅：星球矿场扫荡与遗迹夺宝扫荡，各自每天一次（跨天清零）。
         _common = getattr(self._settings, "common", None)
@@ -612,7 +619,7 @@ class DailyTaskEngine:
         if state != self._state:
             self._state = state
             self._state_version += 1
-        if state != "MINE_DETAIL":
+        if state not in _DETAIL_STATES:
             self._detail_closes = 0
 
         if state not in DAILY_STATES:
@@ -671,7 +678,7 @@ class DailyTaskEngine:
             return self._decide_idle_reward(state, confidence)
         if state == "MINE_HIRE_DIALOG":
             return self._decide_hire_dialog(state, confidence, mine)
-        if state == "MINE_DETAIL":
+        if state in _DETAIL_STATES:
             return self._decide_mine_detail(state, confidence)
         if state == "MINE_NO_COMPASS":
             return self._decide_no_compass(state, confidence)

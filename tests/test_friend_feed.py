@@ -454,3 +454,47 @@ class 认不出页面时走好友那条支线Tests(unittest.TestCase):
             e.step(UNKNOWN_STATE, 0.95)
 
         self.assertNotEqual(ff.ACTION_GO_HOME, e.step("FRIEND_MINE", 0.95).action)
+
+
+class 点了列表那一行先等画面跟上Tests(unittest.TestCase):
+    """实机 2026-10-14 18:03：电脑卡，点了「喂矿鼠第1行」之后两三帧还是好友列表的画面，
+    又点了两下——人其实已经进了好友矿场，那两下落在矿上，弹出「挖矿详情」。与 2.10.15
+    「进矿区后等 3 秒再判断」同一条：点了换页的按钮，先等画面跟上再说。"""
+
+    class _钟:
+        def __init__(self):
+            self.t = 100.0
+
+        def __call__(self):
+            return self.t
+
+    def _流(self):
+        钟 = self._钟()
+        流 = ff.FriendFeedFlow(enabled=True, progress=_计数器(), clock=钟)
+        流.start_round()
+        return 流, 钟
+
+    def _点(self, 流, state):
+        def make(action, st, conf):
+            return ActionIntent(action=action, kind=ActionKind.CLICK, state=st,
+                                state_version=1, confidence=conf, reason="")
+        return 流.step(state, 0.95, make)
+
+    def test_点完那一行_等够之前不再点(self):
+        流, 钟 = self._流()
+        第一下 = self._点(流, "FRIEND_LIST")
+        self.assertEqual(ff.ACTION_FEED_ROWS[0], 第一下.action)
+        流.notify(第一下, ActionOutcome.EXECUTED)
+
+        钟.t += ff.FEED_ROW_SETTLE_SECONDS - 0.5
+        self.assertIsNone(self._点(流, "FRIEND_LIST"))
+
+        钟.t += 1.0
+        self.assertEqual(ff.ACTION_FEED_ROWS[0], self._点(流, "FRIEND_LIST").action,
+                         "等够了还在列表上，说明那一下真没点进去，再点一次")
+
+    def test_没点出去的那一下不等(self):
+        流, 钟 = self._流()
+        第一下 = self._点(流, "FRIEND_LIST")
+        流.notify(第一下, ActionOutcome.REJECTED_WINDOW_LOST_FOCUS)
+        self.assertEqual(ff.ACTION_FEED_ROWS[0], self._点(流, "FRIEND_LIST").action)

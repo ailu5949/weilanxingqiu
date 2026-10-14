@@ -848,10 +848,18 @@ class EngineRouter:
             return self._back_arrow(state, confidence)
         # 路上落到别的页面（首页、加载中……）：交回合作模式引擎，它认得首页并会
         # 自愈回主城。认不出的页面它会返回 None，由既有的宽限逻辑接住。
-        return self._team_step(
+        #
+        # **交接要记 `_handoff`**：绕道途中 `_active` 是日常引擎，不记的话意图带着
+        # 合作模式引擎的标签、`current_state` 报的却是日常引擎那份，`rejected_stale_intent`
+        # 每帧重来。实机 2026-10-14 18:03：好友矿场的「挖矿详情」被认成 `BOSS_CHEST`，
+        # 「宝箱关闭空白区」被拒到人按暂停。
+        intent = self._team_step(
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
             invite_dialog,
         )
+        if intent is not None:
+            self._handoff = (intent.state, intent.state_version)
+        return intent
 
     def _step_daily(self, state, confidence, *, mine, badge, shop=None, arena=None) -> ActionIntent | None:
         """只跑日常任务。做完一轮就等到点再开一轮——不然它会停死在主城。"""

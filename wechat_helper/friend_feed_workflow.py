@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from wechat_helper.actions import ActionIntent, ActionOutcome
 
@@ -93,6 +94,14 @@ MAX_FEED_PEOPLE = 8
 #: 拦的是「一直喂得成」。两条闸的理由不同，所以哪条先响，日志就该说哪一句。
 MAX_FEED_ACTIONS = 40
 
+#: 点了好友列表那一行之后，这么久之内还看到列表也不再点。
+#:
+#: 实机 2026-10-14 18:03：电脑卡，点完「喂矿鼠第1行」之后两三帧截到的还是列表的画面，
+#: 于是又点了两下——人其实已经进了好友矿场，那两下落在矿上，弹出「挖矿详情」。
+#: 与 `daily_workflow.MINE_ENTER_SETTLE_SECONDS` 同一条：点了换页的按钮，先等画面跟上。
+#: 等够了还在列表上，说明那一下真没点进去，再点一次。
+FEED_ROW_SETTLE_SECONDS = 3.0
+
 _PERMANENT_REJECTIONS = frozenset({ActionOutcome.REJECTED_UNREGISTERED_ACTION})
 _OK = (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN)
 
@@ -107,9 +116,12 @@ class FriendFeedFlow:
     恰恰是「罗盘不会自己长出来」，在这里不成立。
     """
 
-    def __init__(self, *, enabled: bool, progress=None) -> None:
+    def __init__(self, *, enabled: bool, progress=None, clock=time.monotonic) -> None:
         self._enabled = bool(enabled)
         self._progress = progress
+        self._clock = clock
+        #: 上一次真正点出去列表那一行的时刻，见 `FEED_ROW_SETTLE_SECONDS`。
+        self._row_clicked_at: float | None = None
         self.finished = False
         self._row = 0
         self._actions = 0
@@ -176,7 +188,14 @@ class FriendFeedFlow:
             self._done = True
             return 点(ESCAPE_ACTIONS[state])
 
+        if state != "FRIEND_LIST":
+            self._row_clicked_at = None
         if state == "FRIEND_LIST":
+            if (
+                self._row_clicked_at is not None
+                and self._clock() - self._row_clicked_at < FEED_ROW_SETTLE_SECONDS
+            ):
+                return None
             if self._row >= VISIBLE_ROWS:
                 return self._finish("这一屏的好友都喂满了", 点(ACTION_LEAVE_LIST))
             return 点(ACTION_FEED_ROWS[self._row])
@@ -240,6 +259,8 @@ class FriendFeedFlow:
             return
 
         self._actions += 1
+        if action in ACTION_FEED_ROWS:
+            self._row_clicked_at = self._clock()
         if action == ACTION_FEED_ALL:
             self._clicked_feed = True
             self._wait = 0
