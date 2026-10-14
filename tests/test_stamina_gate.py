@@ -9,7 +9,8 @@
 
     队长   TEAM_LOBBY_EMPTY  不开邀请窗（免得招来队友却打不了）
            TEAM_READY        不点挑战
-    队员   RECRUIT_CHANNEL   不点加入
+    队员   COOP_IDLE         不进招募频道，停在待机页等（那里是绕道接缝）
+           RECRUIT_CHANNEL   不点加入，退回待机页
     邀请   挂件 / 弹框        不去接
 
 **没接体力计数器时一切照旧**——直接构造引擎的老测试与老调用方不该因此改行为。
@@ -145,17 +146,48 @@ class 这一局领不领双倍在匹配那一刻定Tests(unittest.TestCase):
 
 
 class 队员路线Tests(unittest.TestCase):
-    def test_体力不够就不点加入(self):
+    def test_体力不够就不点加入_退回待机页等(self):
+        """实机 2026-10-13 夜里：体力用光后一整夜停在招募频道干等，日常任务一次都没做
+        ——招募频道不是绕道的接缝。"""
+        from wechat_helper.daily_workflow import ACTION_BACK_ARROW
         from wechat_helper.recruit_detector import RecruitSnapshot
 
         engine, _ = _engine(
-            stamina=_tracker(19), team_mode=TeamMode.MEMBER_JOIN, difficulty_layers=()
+            stamina=_tracker(19), team_mode=TeamMode.MEMBER_JOIN, difficulty_layers=("第10层",)
         )
-        snapshot = RecruitSnapshot(picker_present=False, join_point=(100, 200))
+        snapshot = RecruitSnapshot(picker_present=True, join_point=(100, 200))
 
         intent = engine.step("RECRUIT_CHANNEL", confidence=0.95, recruit=snapshot)
 
-        self.assertIsNone(intent)
+        self.assertEqual(ACTION_BACK_ARROW, intent.action, "也不该先去开难度弹框")
+
+    def test_体力不够在待机页停着_不进招募频道(self):
+        engine, controller = _engine(stamina=_tracker(19), team_mode=TeamMode.MEMBER_JOIN)
+
+        self.assertIsNone(engine.step("COOP_IDLE", confidence=0.95))
+        self.assertIs(controller.state, RuntimeState.RUNNING)
+
+    def test_体力不够在聊天其他频道也退出来(self):
+        from wechat_helper.daily_workflow import ACTION_BACK_ARROW
+
+        engine, _ = _engine(stamina=_tracker(19), team_mode=TeamMode.MEMBER_JOIN)
+
+        intent = engine.step("CHAT_OTHER_CHANNEL", confidence=0.95)
+
+        self.assertEqual(ACTION_BACK_ARROW, intent.action)
+
+    def test_体力恢复了待机页照常去抢队(self):
+        from wechat_helper.policy.stamina_policy import RECOVER_SECONDS_PER_POINT
+        from wechat_helper.team_workflow import ACTION_OPEN_CHAT
+
+        clock = _Clock()
+        engine, _ = _engine(stamina=_tracker(19, clock), clock=clock,
+                            team_mode=TeamMode.MEMBER_JOIN)
+        self.assertIsNone(engine.step("COOP_IDLE", confidence=0.95))
+
+        clock.advance(RECOVER_SECONDS_PER_POINT)
+
+        self.assertEqual(ACTION_OPEN_CHAT, engine.step("COOP_IDLE", confidence=0.95).action)
 
     def test_体力够就照常抢队(self):
         from wechat_helper.recruit_detector import RecruitSnapshot
@@ -321,3 +353,35 @@ class 邀请那条路也要过闸Tests(unittest.TestCase):
         )
 
         self.assertIsNotNone(intent)
+
+
+class 等体力时日常任务照常按间隔做Tests(unittest.TestCase):
+    """使用者 2026-10-14：开着合作模式、体力用光后，一直在合作页面等，日常任务
+    （竞技币、挖矿）不按设定的间隔去做。等体力不是在匹配或战斗中，不该一直等。"""
+
+    def test_队员等体力停在待机页_到点就绕道去做日常(self):
+        from wechat_helper.daily_workflow import ACTION_BACK_ARROW, DAILY_STATES
+        from wechat_helper.engine_router import EngineRouter
+        from tests.test_orphan_state import _假引擎, _设置
+
+        clock = _Clock()
+        engine, controller = _engine(stamina=_tracker(0, clock), clock=clock,
+                                     team_mode=TeamMode.MEMBER_JOIN)
+        router = EngineRouter(
+            team_engine=engine,
+            daily_engine=_假引擎("日常", DAILY_STATES),
+            settings=_设置(enabled=True),
+            coop_enabled=True,
+            clock=clock,
+            controller=controller,
+        )
+        # 从招募频道退回待机页，停着等。
+        self.assertEqual(ACTION_BACK_ARROW, router.step("RECRUIT_CHANNEL", 0.95).action)
+        self.assertIsNone(router.step("COOP_IDLE", 0.95))
+        self.assertFalse(router.detouring)
+
+        clock.advance(31 * 60)  # 过了「检查间隔分钟」30
+
+        intent = router.step("COOP_IDLE", 0.95)
+        self.assertEqual(ACTION_BACK_ARROW, intent.action)
+        self.assertTrue(router.detouring, "体力不够在待机页等着时，到点就该去做日常")

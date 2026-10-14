@@ -1375,8 +1375,17 @@ class TeamWorkflowEngine:
         if state == "MAIN_CITY":
             return self._make_intent(ACTION_ENTER_COOP_MODE, state, confidence)
         if state == "COOP_IDLE":
+            # **体力不够就停在待机页等，不进招募频道。** 待机页是绕道的接缝
+            # （`engine_router.DETOUR_SEAM_STATES`），停在这里日常任务才能按自己的
+            # 间隔去收矿、领竞技币；而且这一页读得到体力，恢复了当场就知道。
+            # 原先闸门只在招募频道里，实机 2026-10-13 夜里体力用光后一整夜都停在
+            # 招募频道干等，日常任务一次都没做。
+            if self._stamina_blocks_match():
+                return None
             return self._make_intent(ACTION_OPEN_CHAT, state, confidence)
         if state == "CHAT_OTHER_CHANNEL":
+            if self._stamina_blocks_match():
+                return self._make_intent(ACTION_BACK_ARROW, state, confidence)
             return self._make_intent(ACTION_SWITCH_TO_RECRUIT_TAB, state, confidence)
         if state == "RECRUIT_CHANNEL":
             return self._decide_recruit_channel(state, confidence, recruit)
@@ -1456,6 +1465,14 @@ class TeamWorkflowEngine:
         整条路线每隔几秒就要人工按一次 F8。这一页也没有任何"点错了会出事"的
         东西——最坏是这一帧什么都没做。
         """
+        # 抢进去了却因体力不足打不了，占的是队长和另一个队友的时间。招募频道读不到
+        # 体力（顶栏没露出来），用的是合作待机页那一帧缓存下来的读数，见
+        # `stamina_policy` 的模块说明。**不够就退回待机页等**，不在这里干等：
+        # 招募频道不是绕道的接缝，停在这里日常任务就永远轮不到（实机 2026-10-13）。
+        # 排在难度筛选之前——反正不抢，筛了也白筛。
+        if self._stamina_blocks_match():
+            return self._make_intent(ACTION_BACK_ARROW, state, confidence)
+
         if recruit is None:
             self._log_wait_once("招募频道这一帧没读出内容，等下一帧")
             return None
@@ -1505,12 +1522,6 @@ class TeamWorkflowEngine:
 
         if recruit.join_point is None:
             self._log_wait_once("这一帧没有可点的「加入」，等新队伍刷出来")
-            return None
-
-        # 抢进去了却因体力不足打不了，占的是队长和另一个队友的时间。
-        # **闸门只能放在这里**：招募频道读不到体力（顶栏没露出来），用的是
-        # 合作待机页那一帧缓存下来的读数，见 `stamina_policy` 的模块说明。
-        if self._stamina_blocks_match():
             return None
 
         if self._join_resting():
