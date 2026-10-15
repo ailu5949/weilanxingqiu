@@ -135,10 +135,13 @@ class GearDailyFlow:
             return intent
 
         if self._actions >= MAX_GEAR_ACTIONS:
-            logger.warning(
-                "强化洗炼连点 %s 下还没走完，这一趟收手——多半是某个坐标点不中",
-                MAX_GEAR_ACTIONS,
-            )
+            # **只说一次**：收手之后每一帧还会走到这里点退法，每帧一句会把真正的线索
+            # 冲掉（实机 2026-10-15 01:43~01:47 刷了一整屏同一句）。
+            if self.pending:
+                logger.warning(
+                    "强化洗炼连点 %s 下还没走完，这一趟收手——多半是某个坐标点不中",
+                    MAX_GEAR_ACTIONS,
+                )
             self._enhance_pending = self._reforge_pending = False
             return 点(ESCAPE_ACTIONS[state])
 

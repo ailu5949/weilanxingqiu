@@ -242,3 +242,15 @@ class 出特效弹框的按钮要现量Tests(unittest.TestCase):
         弹框 = self._弹框()
         router.step("REFORGE_HIT_DIALOG", 0.95, hit_dialog=弹框)
         self.assertIs(弹框, 收到.get("hit_dialog"))
+
+
+class 收手那句只说一次Tests(unittest.TestCase):
+    def test_收手后每帧还在点退法_但警告只有一条(self):
+        流 = _流程(强化=False)
+        for _ in range(gw.MAX_GEAR_ACTIONS):
+            流.notify(_意图(gw.ACTION_CANCEL_HIT, "REFORGE_HIT_DIALOG"), ActionOutcome.EXECUTED)
+        with self.assertLogs("wechat_helper.gear_daily_workflow", "WARNING") as 日志:
+            for _ in range(5):
+                self.assertEqual(gw.ACTION_CANCEL_HIT,
+                                 流.step("REFORGE_HIT_DIALOG", 0.95, _意图).action)
+        self.assertEqual(1, sum("收手" in 行 for 行 in 日志.output))
