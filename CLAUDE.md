@@ -22,6 +22,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   登记在 `team_workflow.DERIVED_STATES`）。引擎在这一页上**想刷新**时先等 `UPGRADE_REFRESH_WAIT_FRAMES`（2）帧
   （按钮可能比卡晚画出来），还没有就照优先级选；本来就不想刷新时不等。
 - 未验证：按钮是不是真会晚出现、合作模式没有按钮的那些面板是「这一局用完了」还是别的原因。
+- **同一次还查出回填漏洞**：实机 00:29 竞技场「刷新按钮」连点四下。竞技场是日常那一趟（绕道途中），选卡面板经
+  `_step_detour` 末尾交给合作模式引擎，而 `notify_result` 按「绕道途中只归日常那几页」分派，结果落空——
+  `upgrade_refresh_used` 永远不置位。现在那一支记 `_team_detour_intent`，回填时按 (动作, 页面, 版本) 认出来交回合作模式引擎。
+  **交接（`_handoff`）与回填是一对，router 里交出别的引擎的意图时两件都要做**。
 
 ### 2026-10-15 · 2.10.22 自动洗炼一次也要用量出来的弹框按钮
 

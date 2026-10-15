@@ -103,3 +103,25 @@ def _日常设置():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 绕道途中交回合作模式引擎的结果要回填给它Tests(unittest.TestCase):
+    """实机 2026-10-16 00:29（竞技场）：「刷新按钮」连点四下。竞技场是日常任务那一趟，选卡面板
+    交给合作模式引擎，而结果回填按「绕道途中归日常」落空——它永远不知道刷新过了，每帧再刷。"""
+
+    def test_回填给合作模式引擎(self):
+        from wechat_helper.actions import ActionOutcome
+
+        控 = RuntimeController()
+        控.start()
+        team = _假引擎("队伍", TEAM_STATES)
+        daily = _假引擎("日常", DAILY_STATES)
+        router = EngineRouter(
+            team_engine=team, daily_engine=daily, settings=_设置(enabled=True),
+            coop_enabled=True, clock=lambda: 0.0, controller=控,
+        )
+        router._detouring = True
+        intent = router.step("UPGRADE_SELECTION", 0.95)
+        router.notify_result(intent, ActionOutcome.EXECUTED)
+        self.assertEqual(["队伍的动作"], team.回填)
+        self.assertEqual([], daily.回填)

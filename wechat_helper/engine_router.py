@@ -863,6 +863,9 @@ class EngineRouter:
         )
         if intent is not None:
             self._handoff = (intent.state, intent.state_version)
+            # 结果也要回填给它（`notify_result` 按这个认）。不回填的话它永远不知道
+            # 自己点过了：实机 2026-10-16 00:29 竞技场选卡面板「刷新按钮」连点四下。
+            self._team_detour_intent = (intent.action, intent.state, intent.state_version)
         return intent
 
     def _step_daily(self, state, confidence, *, mine, badge, shop=None, arena=None) -> ActionIntent | None:
@@ -997,6 +1000,14 @@ class EngineRouter:
             # router 自己换路的那两下：不计数，也不回填给任何引擎（它们没发过这一下）。
             return
         self._count_click(intent, outcome)
+        if (intent.action, intent.state, intent.state_version) == getattr(
+            self, "_team_detour_intent", None
+        ):
+            # 绕道途中交回合作模式引擎的那一下（`_step_detour` 末尾）：按下面的归属分派
+            # 会落空（绕道途中只认日常那几页），它就永远不知道点过了。
+            self._team_detour_intent = None
+            self._team.notify_result(intent, outcome)
+            return
         孤儿 = intent.state != UNKNOWN_STATE and self._is_orphan(intent.state)
         if 孤儿 and intent.state in FINISH_IN_PLACE_STATES:
             # 那一下是合作模式引擎产出的（`_step_orphan` 交给它打完这一局）。只开
