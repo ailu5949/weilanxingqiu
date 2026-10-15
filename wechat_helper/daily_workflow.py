@@ -615,6 +615,7 @@ class DailyTaskEngine:
         relic=None,
         guild_tasks=None,
         guild_bargain=None,
+        hit_dialog=None,
     ) -> ActionIntent | None:
         if state != self._state:
             self._state = state
@@ -655,7 +656,9 @@ class DailyTaskEngine:
                 state, confidence, self._make_intent, planet=planet, relic=relic
             )
         if state in _gear.GEAR_STATES:
-            return self._gear_flow.step(state, confidence, self._make_intent)
+            return self._gear_flow.step(
+                state, confidence, self._make_intent, hit_dialog=hit_dialog
+            )
         if state in _guild.GUILD_STATES:
             return self._guild_flow.step(
                 state, confidence, self._make_intent, tasks=guild_tasks, bargain=guild_bargain

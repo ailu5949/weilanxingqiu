@@ -435,6 +435,9 @@ class EngineRouter:
         self._relic = relic
         self._guild_tasks = guild_tasks
         self._guild_bargain = guild_bargain
+        # 出特效弹框上量出来的按钮位置——自动洗炼一次那条支线也要用（日常引擎），
+        # 不只是停用的杂项引擎。与上面几样同一路数，按帧记在这里。
+        self._hit_dialog = hit_dialog
         # 邀请排在**最前面**，抢在采矿与队员抢队之前。使用者拍板的优先级：
         # 当队长开着时完全不看邀请；否则 邀请 > 队员抢队 > 采矿。理由是邀请
         # 限时且当场就有队，而抢队可能空转很久、矿的计时器 1~5 小时。
@@ -840,7 +843,8 @@ class EngineRouter:
             intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
                              planet=self._planet, relic=self._relic,
                              guild_tasks=self._guild_tasks,
-                             guild_bargain=self._guild_bargain)
+                             guild_bargain=self._guild_bargain,
+                             hit_dialog=getattr(self, "_hit_dialog", None))
             if self._daily.finished:
                 self._end_detour()
             return intent
@@ -871,7 +875,8 @@ class EngineRouter:
         return self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
                              planet=self._planet, relic=self._relic,
                              guild_tasks=self._guild_tasks,
-                             guild_bargain=self._guild_bargain)
+                             guild_bargain=self._guild_bargain,
+                             hit_dialog=getattr(self, "_hit_dialog", None))
 
     def _step_misc(self, state, confidence, *, mine, badge, shop, reforge, hit_dialog=None, arena=None):
         """杂项任务当常驻，日常任务照旧按间隔绕道打断。"""
@@ -884,7 +889,8 @@ class EngineRouter:
                 intent = self._daily.step(state, confidence, mine=mine, badge=badge, shop=shop, arena=arena,
                              planet=self._planet, relic=self._relic,
                              guild_tasks=self._guild_tasks,
-                             guild_bargain=self._guild_bargain)
+                             guild_bargain=self._guild_bargain,
+                             hit_dialog=getattr(self, "_hit_dialog", None))
                 if self._daily.finished:
                     self._end_detour()
                     self._misc.resume()

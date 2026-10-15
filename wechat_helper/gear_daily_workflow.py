@@ -30,8 +30,9 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
-from wechat_helper.actions import ActionIntent, ActionOutcome
+from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -108,12 +109,30 @@ class GearDailyFlow:
 
     # ------------------------------------------------------------------ 决策
 
-    def step(self, state: str, confidence: float, make_intent) -> ActionIntent | None:
+    def step(
+        self, state: str, confidence: float, make_intent, *, hit_dialog=None
+    ) -> ActionIntent | None:
+        """`hit_dialog` 是出特效弹框上量出来的两颗按钮（`reforge_detector.HitDialogSnapshot`）。"""
         if state not in GEAR_STATES:
             return None
 
         def 点(action: str) -> ActionIntent:
-            return make_intent(action, state, confidence)
+            intent = make_intent(action, state, confidence)
+            # **弹框上的两颗按钮点量出来的位置。** 弹框随「当前：」下面列了几条特效往下长，
+            # 登记坐标是「一条」那一版的中心，两三条时落到按钮外面——实机 2026-10-15 01:47
+            # 「取消」连点 12 下纹丝不动，最后 `pause_stuck_loop`。图腾洗炼 2026-08-18 栽过
+            # 同一个坑，量坐标的 `detect_hit_dialog` 当时只接给了杂项引擎。
+            # **量不出来就退回登记坐标**：这一页唯一的出路就是这两颗按钮。
+            if hit_dialog is not None and action in (ACTION_CONFIRM_HIT, ACTION_CANCEL_HIT):
+                point = (
+                    hit_dialog.confirm_point
+                    if action == ACTION_CONFIRM_HIT
+                    else hit_dialog.cancel_point
+                )
+                if point is not None:
+                    return replace(intent, kind=ActionKind.CLICK_AT, point=point)
+                logger.warning("出特效弹框量不出按钮位置，退回登记坐标点一下")
+            return intent
 
         if self._actions >= MAX_GEAR_ACTIONS:
             logger.warning(

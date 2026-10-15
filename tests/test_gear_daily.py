@@ -168,3 +168,77 @@ class 收尾Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 出特效弹框的按钮要现量Tests(unittest.TestCase):
+    """实机 2026-10-15 01:47：「出特效弹框取消」连点 12 下弹框纹丝不动，最后 `pause_stuck_loop`。
+
+    弹框会随「当前：」下面列了几条特效往下长，登记坐标是「一条」那一版的中心——图腾洗炼
+    2026-08-18 已经在这上面栽过一次（`reforge_detector.detect_hit_dialog` 就是为它写的），
+    但量出来的坐标只接给了停用的杂项引擎，自动洗炼一次那条支线一直点登记坐标。
+    """
+
+    def _弹框(self, cancel=(300, 700), confirm=(420, 700)):
+        from wechat_helper.reforge_detector import HitDialogSnapshot
+
+        return HitDialogSnapshot(cancel_point=cancel, confirm_point=confirm)
+
+    def test_取消点量出来的位置(self):
+        流 = _流程(强化=False)
+        intent = 流.step("REFORGE_HIT_DIALOG", 0.95, _意图, hit_dialog=self._弹框())
+        self.assertEqual(gw.ACTION_CANCEL_HIT, intent.action)
+        self.assertIs(ActionKind.CLICK_AT, intent.kind)
+        self.assertEqual((300, 700), intent.point)
+
+    def test_确认也点量出来的位置(self):
+        流 = _流程(强化=False)
+        流.notify(_意图(gw.ACTION_REFORGE, "EQUIP_REFORGE"), ActionOutcome.EXECUTED)
+        intent = 流.step("REFORGE_HIT_DIALOG", 0.95, _意图, hit_dialog=self._弹框())
+        self.assertEqual(gw.ACTION_CONFIRM_HIT, intent.action)
+        self.assertEqual((420, 700), intent.point)
+
+    def test_量不出来退回登记坐标(self):
+        流 = _流程(强化=False)
+        intent = 流.step("REFORGE_HIT_DIALOG", 0.95, _意图,
+                        hit_dialog=self._弹框(cancel=None, confirm=None))
+        self.assertIs(ActionKind.CLICK, intent.kind)
+        self.assertEqual(gw.ACTION_CANCEL_HIT, intent.action)
+
+    def test_点满收手那一下也用量出来的位置(self):
+        流 = _流程(强化=False)
+        for _ in range(gw.MAX_GEAR_ACTIONS):
+            流.notify(_意图(gw.ACTION_CANCEL_HIT, "REFORGE_HIT_DIALOG"), ActionOutcome.EXECUTED)
+        intent = 流.step("REFORGE_HIT_DIALOG", 0.95, _意图, hit_dialog=self._弹框())
+        self.assertEqual((300, 700), intent.point)
+
+    def test_日常引擎与路由都把弹框读数传下去(self):
+        from wechat_helper.daily_workflow import DailyTaskEngine
+        from wechat_helper.runtime import RuntimeController
+        from tests.test_daily_workflow import _settings
+
+        控 = RuntimeController()
+        控.start()
+        engine = DailyTaskEngine(controller=控, settings=_settings())
+        intent = engine.step("REFORGE_HIT_DIALOG", 0.95, hit_dialog=self._弹框())
+        self.assertEqual((300, 700), intent.point)
+
+    def test_路由把弹框读数交给日常引擎(self):
+        from wechat_helper.daily_workflow import DAILY_STATES
+        from wechat_helper.engine_router import EngineRouter
+        from wechat_helper.team_workflow import TEAM_STATES
+        from tests.test_orphan_state import _假引擎, _设置
+
+        收到 = {}
+
+        class _日常(_假引擎):
+            def step(self, state, confidence, *args, **kwargs):
+                收到.update(kwargs)
+                return super().step(state, confidence)
+
+        router = EngineRouter(
+            team_engine=_假引擎("队伍", TEAM_STATES), daily_engine=_日常("日常", DAILY_STATES),
+            settings=_设置(enabled=True), coop_enabled=False, clock=lambda: 0.0,
+        )
+        弹框 = self._弹框()
+        router.step("REFORGE_HIT_DIALOG", 0.95, hit_dialog=弹框)
+        self.assertIs(弹框, 收到.get("hit_dialog"))

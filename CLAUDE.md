@@ -12,6 +12,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 新目录先启动生成配置；迁移用户设置、runtime、方案、授权与好友资料时保留新版
   `regions.json` 等程序坐标数据，避免旧版文件覆盖新动作坐标。
 
+### 2026-10-15 · 2.10.22 自动洗炼一次也要用量出来的弹框按钮
+
+- 实机 01:47：「出特效弹框取消」连点 12 下纹丝不动 → `MAX_GEAR_ACTIONS` 收手（收手那一下还是同一个坐标）→ router
+  救了 3 轮 → `pause_stuck_loop`。**2026-08-18 图腾洗炼已经栽过同一个坑**（弹框随特效条数往下长，登记坐标只对一条），
+  `detect_hit_dialog` 量出来的坐标当时只接给了杂项引擎；`gear_daily_workflow` 接手这几页时没跟着接。
+- 现在 router 把 `hit_dialog` 按帧记下、传进三处 `self._daily.step`，日常引擎再传给 `GearDailyFlow.step`；确认／取消
+  都 `CLICK_AT` 量出来的点，量不出才退回登记坐标。**接手别人的页面时，连同那几页的现量坐标一起接**。
+
 ### 2026-10-14 · 2.10.21 好友矿场的「挖矿详情」与绕道途中的交接
 
 - 实机 18:03：好友喂养时电脑卡，「好友列表喂矿鼠第1行」点了三下，后两下落在好友矿场的矿上，弹出「挖矿详情」。
