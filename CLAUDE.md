@@ -12,6 +12,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 新目录先启动生成配置；迁移用户设置、runtime、方案、授权与好友资料时保留新版
   `regions.json` 等程序坐标数据，避免旧版文件覆盖新动作坐标。
 
+### 2026-10-16 · 2.10.22（续）没有刷新按钮的选卡面板
+
+- 使用者：竞技场战斗的「请选择」没有刷新按钮。翻留档发现**合作模式也很常见**：`cache/待处理/技能卡认不出/` 257 张
+  `UPGRADE_SELECTION` 里 208 张「刷新按钮」「当局剩余观看次数」两个锚点一个都没中（签名只要求 2/4，「请选择」+「三卡下沿」
+  就够）。原先 `UPGRADE_SELECTION` 一律 `can_refresh=True`，想刷新时点登记坐标——那里是战场。
+- runner 在确认 `UPGRADE_SELECTION` 后看 `detection.anchor_hits`：`UPGRADE_REFRESH_ANCHORS` 一个都没中就改写成
+  `UPGRADE_SELECTION_NO_REFRESH`（`UPGRADE_STATES` 里 False，自动进 `TEAM_STATES`/`FINISH_IN_PLACE_STATES`；它不是签名，
+  登记在 `team_workflow.DERIVED_STATES`）。引擎在这一页上**想刷新**时先等 `UPGRADE_REFRESH_WAIT_FRAMES`（2）帧
+  （按钮可能比卡晚画出来），还没有就照优先级选；本来就不想刷新时不等。
+- 未验证：按钮是不是真会晚出现、合作模式没有按钮的那些面板是「这一局用完了」还是别的原因。
+
 ### 2026-10-15 · 2.10.22 自动洗炼一次也要用量出来的弹框按钮
 
 - 实机 01:47：「出特效弹框取消」连点 12 下纹丝不动 → `MAX_GEAR_ACTIONS` 收手（收手那一下还是同一个坐标）→ router

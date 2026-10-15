@@ -520,7 +520,24 @@ JOIN_RETRY_SECONDS = 20.0
 UPGRADE_STATES: dict[str, bool] = {
     "UPGRADE_SELECTION": True,
     "UPGRADE_BONUS_SELECTION": False,
+    # 不是页面签名，是 runner 按锚点**改写**出来的：认成 `UPGRADE_SELECTION`、但刷新那两个
+    # 锚点一个都没中。竞技场战斗里的「请选择」就是这样（使用者 2026-10-16：竞技场没有
+    # 刷新按钮）——照常规面板去点刷新，那个位置在竞技场是战场，会点到英雄或别的东西。
+    "UPGRADE_SELECTION_NO_REFRESH": False,
 }
+
+#: `UPGRADE_SELECTION` 签名里证明「这一张面板有刷新」的两个锚点。一个都没中就改写成
+#: `UPGRADE_SELECTION_NO_REFRESH`（`runner.tick`）。名字要与 `page_signatures.json` 对得上，
+#: 有测试钉着。
+UPGRADE_REFRESH_ANCHORS = frozenset({"刷新按钮", "当局剩余观看次数"})
+UPGRADE_NO_REFRESH_STATE = "UPGRADE_SELECTION_NO_REFRESH"
+#: 没看见刷新按钮、而这一张又想刷新时，先等几帧：按钮可能比卡片晚一点画出来。
+#: 等满还没有就照优先级在这三张里选——**绝不点那个空位置**。
+UPGRADE_REFRESH_WAIT_FRAMES = 2
+
+#: 不是页面签名、由 runner 从某个签名**改写**出来的状态。只此一份，`tests/test_orphan_state`
+#: 拿它豁免「名单里没有签名表以外的状态」那一条——别的名字照样不许混进来。
+DERIVED_STATES = frozenset({UPGRADE_NO_REFRESH_STATE})
 
 #: 这台引擎认领的页面。**「认领」= 落到这一页时它会给出下一步**，哪怕这一帧的
 #: 结论是「什么都不做」（等队友、体力不够安静等着）。
@@ -808,6 +825,8 @@ class TeamWorkflowEngine:
         #: **`None` 等于只开公开招募**——这个功能上线之前的行为。
         self._recruit_modes = recruit_modes
         self._skill_priorities = tuple(skill_priorities)
+        #: 没有刷新按钮的选卡面板上已经等了几帧，见 `UPGRADE_REFRESH_WAIT_FRAMES`。
+        self._no_refresh_frames = 0
         # 「格位下标 -> 客户区坐标」的换算留在装配层：引擎不该知道任何像素几何，
         # 但合成拖动的目标又必须是具体坐标，因此用回调把这件事交出去。
         self._slot_point = slot_point
@@ -2595,6 +2614,21 @@ class TeamWorkflowEngine:
             return None
 
         self._log_unrecognised_cards(state, cards)
+
+        if state == UPGRADE_NO_REFRESH_STATE:
+            想刷新 = choose_skill(
+                cards, self._skill_priorities, self.session.upgrade_refresh_used,
+                can_refresh=True,
+            ).action == "refresh"
+            if 想刷新 and self._no_refresh_frames < UPGRADE_REFRESH_WAIT_FRAMES:
+                # 按钮可能还没画出来，等一等；画出来了下一帧就是 `UPGRADE_SELECTION`。
+                self._no_refresh_frames += 1
+                return None
+            if 想刷新:
+                logger.info("这张选卡面板上没有刷新按钮（竞技场、或这一局刷新用完了），照优先级选")
+        # 这一帧要做决定了：下一张面板重新等。竞技场里队伍引擎只看得到选卡那几帧，
+        # 靠「离开选卡页」清零的话两张面板之间清不掉。
+        self._no_refresh_frames = 0
 
         decision = choose_skill(
             cards,

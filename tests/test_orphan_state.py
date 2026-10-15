@@ -108,7 +108,9 @@ class 队伍引擎那份名单不许手抄Tests(unittest.TestCase):
         self.assertEqual(set(), 分支 - TEAM_STATES)
 
     def test_名单里没有签名表以外的状态(self):
-        self.assertEqual(set(), TEAM_STATES - set(load_page_signatures()))
+        from wechat_helper.team_workflow import DERIVED_STATES
+
+        self.assertEqual(set(), TEAM_STATES - set(load_page_signatures()) - DERIVED_STATES)
 
 
 class _假引擎:

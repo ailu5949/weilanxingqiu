@@ -58,6 +58,7 @@ from wechat_helper.result_detector import ResultDetector
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
+from wechat_helper.team_workflow import UPGRADE_NO_REFRESH_STATE, UPGRADE_REFRESH_ANCHORS
 from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM
 from wechat_helper.policy.transform_policy import TransformSettings, pick_transform_slot
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
@@ -1109,6 +1110,12 @@ class AutomationRunner:
         # 就删最旧的，重复的会把真正不同的那些挤掉，恰好毁掉这个功能存在的意义。
         #
         # 两种强化面板（常规／满星）算**同一件事**，来回切不该各留一张。
+        if state == "UPGRADE_SELECTION" and not (
+            set(detection.anchor_hits) & UPGRADE_REFRESH_ANCHORS
+        ):
+            # **没看见刷新按钮就不许刷新**：竞技场战斗里的「请选择」没有刷新（使用者
+            # 2026-10-16），照常规面板去点那个位置会点在战场上。
+            state = UPGRADE_NO_REFRESH_STATE
         if state not in UPGRADE_STATES and self._archive is not None:
             self._archive.release(ANOMALY_SKILL_CARD)
 
