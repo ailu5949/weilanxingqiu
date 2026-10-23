@@ -41,7 +41,7 @@ import numpy as np
 from PIL import Image
 
 from wechat_helper.board_detector import BoardSnapshot, SlotState, slot_region_for
-from wechat_helper.vision import Region
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 #: 单格英雄模板目录（每个英雄一个子目录），与 `assets.catalog` 使用同一份素材。
 DEFAULT_HERO_ROOT = Path(__file__).resolve().parent.parent / "英雄"
@@ -283,6 +283,8 @@ class HeroDetector:
 
     def identify(self, frame: Image.Image, slot: Region) -> HeroIdentity | None:
         """识别单个格子里的英雄；认不出时返回 ``None``。"""
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.Resampling.LANCZOS)
         rgb = np.array(frame.convert("RGB"))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         return self._identify_gray(gray, slot, rgb)
@@ -296,6 +298,8 @@ class HeroDetector:
         `BoardDetector.detect` 的那个值一致**，否则会拿一侧的格子状态去指导
         另一侧的识别。
         """
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.Resampling.LANCZOS)
         rgb = np.array(frame.convert("RGB"))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         return tuple(

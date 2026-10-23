@@ -2281,17 +2281,27 @@ class TeamWorkflowEngine:
             self._last_occupied_slots = battle.occupied_slots
             self.session.pointless_summons = 0
 
-        if battle.ready_prompt:
-            return self._decide_ready_phase(state, confidence, battle)
-        self.session.ready_started_at = None
+        # 点英雄后等详情面板，不能在动画间隙合成目标或召唤新英雄。
+        # 即使这一帧目标格没读出，也要先走完等待／超时兜底。
+        if self.session.transform_pending:
+            self._decide_transform(state, confidence, battle)
+            return None
 
-        mount = self._decide_mount(state, confidence, battle)
-        if mount is not None:
-            return mount
+        if not battle.ready_prompt:
+            self.session.ready_started_at = None
+            mount = self._decide_mount(state, confidence, battle)
+            if mount is not None:
+                return mount
+
+        if battle.board_action_pending:
+            return None
 
         transform = self._decide_transform(state, confidence, battle)
         if transform is not None:
             return transform
+
+        if battle.ready_prompt:
+            return self._decide_ready_phase(state, confidence, battle)
 
         action = choose_battle_action(battle)
         if action == "merge":
@@ -2303,6 +2313,8 @@ class TeamWorkflowEngine:
                     f"（读到 {battle.occupied_slots} 个、{battle.unlocked_slots} 格已解锁），"
                     "判定那个空位是误读，暂停召唤；强化与合成照常"
                 )
+                if battle.can_afford_upgrade:
+                    return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
                 return None
             return self._make_intent(ACTION_SUMMON, state, confidence)
         if action == "upgrade":
@@ -2359,7 +2371,7 @@ class TeamWorkflowEngine:
         self, state: str, confidence: float, battle: BattleSnapshot
     ) -> ActionIntent | None:
         """战斗页上要不要去点那一格英雄准备变身。排在合成之前：一次变身就是一个
-        3 星主C的机会，而合成晚一帧毫无损失。
+        同星主C的机会。准备阶段同样先变身，再铺场召唤。
 
         点过了、面板还没出来时**不重点**，只数帧：面板要是正在出来，再点一次可能把
         它关掉。等满 `TRANSFORM_WAIT_FRAMES` 帧就放弃这一局的变身，说一句为什么。
@@ -2387,7 +2399,7 @@ class TeamWorkflowEngine:
             state_version=self._state_version,
             confidence=confidence,
             point=point,
-            reason=f"变身术：先点格{battle.transform_slot}的非主C 3 星",
+            reason=f"变身术：先点格{battle.transform_slot}符合星级设置的非主C",
         )
 
     def _decide_hero_detail(

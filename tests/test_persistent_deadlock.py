@@ -101,6 +101,9 @@ def _runner(规则=None) -> AutomationRunner:
         def confirm(self, decision):
             return decision
 
+        def reset(self):
+            pass
+
     runner._forced_confirmer = _直接放行()
     return runner
 

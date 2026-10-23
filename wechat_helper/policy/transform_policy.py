@@ -2,11 +2,11 @@
 """变身术：挑哪一格去变。纯逻辑，不含识别。
 
 游戏规则（使用者 2026-09-30）：点棋盘上的英雄，头顶出现「变身术」，点了之后
-**随机**变成别的 3 星英雄；**每局 2 次**。打法是：场上有了非主C的 3 星、而主C
-还没有 3 星时，就把它变掉——变出来还不是主C就接着用第二次。
+**随机**变成别的同星英雄；每局次数与可变星级按账号设置。打法是：场上有符合
+设置星级的非主C，就优先把它变掉——变出来还不是主C就接着用剩余次数。
 
 与「冲三星」（`battle_policy.MergeRules.main_carry`）读的是**同一个主C**：两条都在
-回答「怎么最快拿到 3 星主C」，各配一份的话迟早对不上。
+使用同一个英雄目标，各配一份的话迟早对不上。
 """
 from __future__ import annotations
 
@@ -60,11 +60,10 @@ def pick_transform_slot(
 ) -> int | None:
     """返回该变身的格位下标；不该变时返回 ``None``。
 
-    规则（使用者 2026-10-04 拍板）：在「`min_star` ≤ 星级 ≤ `max_star`、不是主C、星级
-    读得出、而且**比主C现在最高的星级还高**」的格子里，挑星级最高的那一格。
+    规则（使用者 2026-10-19）：在「`min_star` ≤ 星级 ≤ `max_star`、不是主C、星级
+    读得出」的格子里，挑星级最高的那一格；主C当前星级不限制变身。
 
     - 没设主C：不变（不知道要变成谁，变了也说不出好坏）；
-    - 比主C低或相等的不变：变身是同星级随机换，就算变成主C也没有提升；
     - 星级读不出的不算——次数只有一两次，白用一次的代价不小；
     - **星级相同时按合成优先级从后往前挑**（使用者 2026-10-05）：排得越靠前的越要保留
       （如天使，辅助，除主C外最该留着），排得越靠后的越先拿去变；不在优先级里的最先变。
@@ -74,14 +73,10 @@ def pick_transform_slot(
     相连的个体最后才变**——相连排在星级与合成优先级之前，先变不相连的；只剩相连的才变
     相连的。没传就与从前逐字相同。
 
-    默认 `min_star = max_star = 3` 时与原来「只变 3 星、主C没 3 星才变」逐字相同。
+    默认 `min_star = max_star = 3` 时只挑非主C的 3 星。
     """
     if not main_carry:
         return None
-    主C最高 = max(
-        (slot[1] or 0 for slot in slots if slot is not None and slot[0] == main_carry),
-        default=0,
-    )
     顺位 = {hero: i for i, hero in enumerate(priority)}
     相连 = {hero: connected_indexes(slots, hero) for hero in need_connected}
     best: tuple[int, int, int, int] | None = None  # (不相连, 星级, 越靠后越大的顺位, 下标)
@@ -91,7 +86,7 @@ def pick_transform_slot(
         hero, star = slot
         if hero == main_carry or star is None:
             continue
-        if not min_star <= star <= max_star or star <= 主C最高:
+        if not min_star <= star <= max_star:
             continue
         不相连 = 0 if index in 相连.get(hero, ()) else 1
         候选 = (不相连, star, 顺位.get(hero, len(priority)), index)

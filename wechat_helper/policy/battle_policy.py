@@ -32,8 +32,9 @@
 费用按「≥1000」处理（破千才缩写），两个都读不出就比不出贵贱、**例外不成立**。
 """
 from collections import defaultdict
+from itertools import combinations
 from dataclasses import dataclass, field, replace
-from typing import Mapping, Sequence
+from typing import Collection, Mapping, Sequence
 
 from wechat_helper.policy.board_geometry import connected_indexes
 
@@ -288,6 +289,7 @@ def _pick_pair(
     *,
     high_star_first: bool = False,
     connected: Mapping[str, frozenset[int]] | None = None,
+    excluded_pairs: frozenset[tuple[int, int]] = frozenset(),
 ) -> tuple[str, int, int, int] | None:
     """按「英雄优先级 → 低星优先」挑一对，返回 ``(英雄, 星级, 格位甲, 格位乙)``。
 
@@ -315,20 +317,22 @@ def _pick_pair(
     for (hero, star), indexes in pairs_by_kind.items():
         if len(indexes) < 2:
             continue
-        pair = _members(hero, indexes)[:2]
-        penalty = sum(1 for i in pair if i in connected.get(hero, ()))
-        ranked.append(
-            (
-                penalty,
-                (-star, order.get(hero, len(order)))
-                if high_star_first
-                else (order.get(hero, len(order)), star),
-                star,
-                pair[0],
-                pair[1],
-                hero,
+        for pair in combinations(_members(hero, indexes), 2):
+            if tuple(sorted(pair)) in excluded_pairs:
+                continue
+            penalty = sum(1 for i in pair if i in connected.get(hero, ()))
+            ranked.append(
+                (
+                    penalty,
+                    (-star, order.get(hero, len(order)))
+                    if high_star_first
+                    else (order.get(hero, len(order)), star),
+                    star,
+                    pair[0],
+                    pair[1],
+                    hero,
+                )
             )
-        )
     if not ranked:
         return None
     _penalty, _rank, star, first, second, hero = min(ranked)
@@ -346,6 +350,7 @@ WILDCARD_HERO = "幻天使"
 def _wildcard_pair(
     pool: dict[tuple[str, int], list[int]],
     priority: Sequence[str],
+    excluded_pairs: frozenset[tuple[int, int]] = frozenset(),
 ) -> tuple[str, int, int, int] | None:
     """拿一个幻天使去配一个同星级的别人；`pool` 是**已经过筛**的候选池。
 
@@ -367,7 +372,10 @@ def _wildcard_pair(
         for (搭档, 星), 位 in pool.items():
             if 搭档 == WILDCARD_HERO or 星 != star or not 位:
                 continue
-            候选.append((order.get(搭档, len(order)), star, indexes[0], 位[0], 搭档))
+            for first in indexes:
+                for second in 位:
+                    if tuple(sorted((first, second))) not in excluded_pairs:
+                        候选.append((order.get(搭档, len(order)), star, first, second, 搭档))
     if not 候选:
         return None
     _rank, star, first, second, 搭档 = min(候选)
@@ -406,6 +414,7 @@ def decide_merge(
     board_full: bool | None = None,
     board_stuck: bool | None = None,
     stuck_note: str = "",
+    excluded_pairs: Collection[tuple[int, int]] = (),
 ) -> MergeDecision:
     """在「每格是哪个英雄、几星」中选出一对可合成的格子，**并说明理由**。
 
@@ -446,6 +455,8 @@ def decide_merge(
     `merge_only_when_full` 控制**时机**。前三条设 0 即为不限制。
     """
     rules = rules if rules is not None else MergeRules()
+    # 白拖的组合按无向边避开：反着拖同一对也不会成为新目标。
+    excluded_pairs = frozenset(tuple(sorted(pair)) for pair in excluded_pairs)
 
     # 在场数量按**英雄**统计，与星级无关——星级没认出来的格子也要算进去。
     on_board: dict[str, int] = defaultdict(int)
@@ -679,7 +690,8 @@ def decide_merge(
     僵局说明 = stuck_note or f"坐满 {total}/{unlocked_slots} 格且未开满 12"
     if board_stuck:
         picked = _pick_pair(
-            allowed, rules.merge_priority, high_star_first=rushing, connected=connected
+            allowed, rules.merge_priority, high_star_first=rushing, connected=connected,
+            excluded_pairs=excluded_pairs,
         )
         if picked is not None:
             hero, star, first, second = picked
@@ -692,7 +704,7 @@ def decide_merge(
         # 僵局里同样是「普通对子优先」：上面那一轮已经在 `allowed` 里挑过了。
         # 幻天使排在**破例**之前——它是一次完全合法的合成，而破例要让所有
         # 逐英雄限制统统让路，代价大得多。
-        搭 = _wildcard_pair(wildcard_pool, rules.merge_priority)
+        搭 = _wildcard_pair(wildcard_pool, rules.merge_priority, excluded_pairs)
         if 搭 is not None:
             搭档, star, first, second = 搭
             return MergeDecision(
@@ -708,7 +720,8 @@ def decide_merge(
         # `mergeable` 挑，无视全部逐英雄限制——实机 2026-09-06 01:07:04 于是出现
         # 同一行日志里「破例合 暴风1星」与「暴风1星被挡（最少保留=3）」并排。
         picked = _pick_pair(
-            僵局可破, rules.merge_priority, high_star_first=rushing, connected=connected
+            僵局可破, rules.merge_priority, high_star_first=rushing, connected=connected,
+            excluded_pairs=excluded_pairs,
         )
         if picked is None:
             # 最后一档：星级读不出来的格子，同英雄两个凑一对**盲拖**。
@@ -726,7 +739,8 @@ def decide_merge(
             blind = {
                 键: 位 for 键, 位 in _blind_pairs(slots).items() if 键[0] not in 受保护
             }
-            picked = _pick_pair(blind, rules.merge_priority, connected=connected)
+            picked = _pick_pair(blind, rules.merge_priority, connected=connected,
+                                excluded_pairs=excluded_pairs)
             if picked is None:
                 # **说清是被谁的哪条设置挡住的。** 只说「凑不出任何可合的一对」
                 # 的话，使用者看到的是「棋盘满了、明明有两个暴风、程序说凑不出」
@@ -786,12 +800,13 @@ def decide_merge(
     #    高优先英雄会插到低星前面，「低星便宜、能滚雪球」那条让位。没配顺序时
     #    仍然退回先合低星——`_pick_pair` 对空顺序天然就是这个行为。
     picked = _pick_pair(
-        allowed, rules.merge_priority, high_star_first=rushing, connected=connected
+        allowed, rules.merge_priority, high_star_first=rushing, connected=connected,
+        excluded_pairs=excluded_pairs,
     )
     if picked is None:
         # **凑不出普通对子了，这才动幻天使**（使用者拍板 2026-08-31）。
         # 顺序写在这里就是那条策略本身：`allowed` 先挑，挑不出来才轮到万能牌。
-        搭 = _wildcard_pair(wildcard_pool, rules.merge_priority)
+        搭 = _wildcard_pair(wildcard_pool, rules.merge_priority, excluded_pairs)
         if 搭 is not None:
             搭档, star, first, second = 搭
             return MergeDecision(
@@ -900,6 +915,8 @@ class BattleSnapshot:
     #: 顶上那颗「准备完成」还在不在（跳关机制，游戏 2026-10 更新）。
     #: 在的话这一帧**什么都先别干**，先把它点掉——使用者 2026-10-06 的要求。
     ready_prompt: bool = False
+    #: 合成刚拖出，等待棋盘回看；此时只放到点的坐骑技能，不插入新的棋盘动作。
+    board_action_pending: bool = False
 
     @property
     def merge_available(self) -> bool:

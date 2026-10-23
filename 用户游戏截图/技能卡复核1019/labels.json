@@ -1,0 +1,326 @@
+[
+  {
+    "frame": "20261019_072217_技能卡认不出.png",
+    "index": 0,
+    "expected": "多束齐射_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_072217_技能卡认不出.png",
+    "index": 1,
+    "expected": "传导共振_强袭",
+    "training": true
+  },
+  {
+    "frame": "20261019_072217_技能卡认不出.png",
+    "index": 2,
+    "expected": "浮游连携_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_072232_技能卡认不出.png",
+    "index": 0,
+    "expected": "巨力斩击_死亡骑士",
+    "training": true
+  },
+  {
+    "frame": "20261019_072232_技能卡认不出.png",
+    "index": 1,
+    "expected": "双重打击_死亡骑士",
+    "training": false
+  },
+  {
+    "frame": "20261019_072232_技能卡认不出.png",
+    "index": 2,
+    "expected": "传导共振_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_091034_技能卡认不出.png",
+    "index": 0,
+    "expected": "装甲巨熊_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_091034_技能卡认不出.png",
+    "index": 1,
+    "expected": "燃烧扩大_安妮",
+    "training": true
+  },
+  {
+    "frame": "20261019_091034_技能卡认不出.png",
+    "index": 2,
+    "expected": "弱点锁定_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_091059_技能卡认不出.png",
+    "index": 0,
+    "expected": "高温燃烧_安妮",
+    "training": true
+  },
+  {
+    "frame": "20261019_091059_技能卡认不出.png",
+    "index": 1,
+    "expected": "千狐魅影_妲己",
+    "training": false
+  },
+  {
+    "frame": "20261019_091059_技能卡认不出.png",
+    "index": 2,
+    "expected": "灵魂震爆_妲己",
+    "training": true
+  },
+  {
+    "frame": "20261019_091131_技能卡认不出.png",
+    "index": 0,
+    "expected": "光矢协同_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_091131_技能卡认不出.png",
+    "index": 1,
+    "expected": "熊之力_安妮",
+    "training": true
+  },
+  {
+    "frame": "20261019_091131_技能卡认不出.png",
+    "index": 2,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_091225_技能卡认不出.png",
+    "index": 0,
+    "expected": "鬼火燃烧_安妮",
+    "training": true
+  },
+  {
+    "frame": "20261019_091225_技能卡认不出.png",
+    "index": 1,
+    "expected": "熊之力_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_091225_技能卡认不出.png",
+    "index": 2,
+    "expected": "盈天灵珠_妲己",
+    "training": false
+  },
+  {
+    "frame": "20261019_092120_技能卡认不出.png",
+    "index": 0,
+    "expected": "天穹支援_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_092120_技能卡认不出.png",
+    "index": 1,
+    "expected": "灵魂震爆_妲己",
+    "training": false
+  },
+  {
+    "frame": "20261019_092120_技能卡认不出.png",
+    "index": 2,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_092306_技能卡认不出.png",
+    "index": 0,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_092306_技能卡认不出.png",
+    "index": 1,
+    "expected": "燃烧扩大_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_092306_技能卡认不出.png",
+    "index": 2,
+    "expected": "神圣契约_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_092517_技能卡认不出.png",
+    "index": 0,
+    "expected": "燃烧扩大_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_092517_技能卡认不出.png",
+    "index": 1,
+    "expected": "身强体壮_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_092517_技能卡认不出.png",
+    "index": 2,
+    "expected": "陨星刻印_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_111629_技能卡认不出.png",
+    "index": 0,
+    "expected": "皮糙肉厚_安妮",
+    "training": true
+  },
+  {
+    "frame": "20261019_111629_技能卡认不出.png",
+    "index": 1,
+    "expected": "职业控制_雪姬",
+    "training": false
+  },
+  {
+    "frame": "20261019_111629_技能卡认不出.png",
+    "index": 2,
+    "expected": "神明怒火_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_111706_技能卡认不出.png",
+    "index": 0,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_111706_技能卡认不出.png",
+    "index": 1,
+    "expected": "神圣契约_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_111706_技能卡认不出.png",
+    "index": 2,
+    "expected": "体格强健_安妮",
+    "training": true
+  },
+  {
+    "frame": "20261019_111849_技能卡认不出.png",
+    "index": 0,
+    "expected": "皮糙肉厚_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_111849_技能卡认不出.png",
+    "index": 1,
+    "expected": "装甲巨熊_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_111849_技能卡认不出.png",
+    "index": 2,
+    "expected": "神明怒火_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_113448_技能卡认不出.png",
+    "index": 0,
+    "expected": "圣羽加持_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_113448_技能卡认不出.png",
+    "index": 1,
+    "expected": "传导超载_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_113448_技能卡认不出.png",
+    "index": 2,
+    "expected": "熊之力_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_113616_技能卡认不出.png",
+    "index": 0,
+    "expected": "熊怒爆发_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_113616_技能卡认不出.png",
+    "index": 1,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_113616_技能卡认不出.png",
+    "index": 2,
+    "expected": "鬼火燃烧_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_122306_技能卡认不出.png",
+    "index": 0,
+    "expected": "高温燃烧_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_122306_技能卡认不出.png",
+    "index": 1,
+    "expected": "圣羽增持_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_122306_技能卡认不出.png",
+    "index": 2,
+    "expected": "燃烧扩大_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_122457_技能卡认不出.png",
+    "index": 0,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_122457_技能卡认不出.png",
+    "index": 1,
+    "expected": "高温燃烧_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_122457_技能卡认不出.png",
+    "index": 2,
+    "expected": "神明怒火_天使",
+    "training": false
+  },
+  {
+    "frame": "20261019_122533_技能卡认不出.png",
+    "index": 0,
+    "expected": "千狐魅影_妲己",
+    "training": false
+  },
+  {
+    "frame": "20261019_122533_技能卡认不出.png",
+    "index": 1,
+    "expected": "鬼火燃烧_安妮",
+    "training": false
+  },
+  {
+    "frame": "20261019_122533_技能卡认不出.png",
+    "index": 2,
+    "expected": "传导共振_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_172859_技能卡认不出.png",
+    "index": 0,
+    "expected": "免伤护盾_死亡骑士",
+    "training": false
+  },
+  {
+    "frame": "20261019_172859_技能卡认不出.png",
+    "index": 1,
+    "expected": "传导共振_强袭",
+    "training": false
+  },
+  {
+    "frame": "20261019_172859_技能卡认不出.png",
+    "index": 2,
+    "expected": "圣灵庇护_天使",
+    "training": false
+  }
+]

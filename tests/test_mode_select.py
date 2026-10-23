@@ -76,6 +76,7 @@ from wechat_helper.team_workflow import (
 _SHOTS = Path(__file__).resolve().parents[1] / "用户游戏截图"
 _ARENA_SHOT = "模式选择/点巅峰决斗后弹出，点左侧竞技场.png"
 _COOP_SHOT = "模式选择/点合作模式后弹出，点左侧合作模式.png"
+_PET_ENTRY_SHOT = "保卫宠物/保卫宠物入口-右侧点进入.png"
 _MODE_STATES = ("MODE_SELECT_ARENA", "MODE_SELECT_COOP")
 
 
@@ -108,6 +109,9 @@ class 模式选择页面签名Tests(unittest.TestCase):
     def test_合作模式那个框(self):
         self.assertEqual("MODE_SELECT_COOP", self._state(_open(_COOP_SHOT)))
 
+    def test_保卫宠物入口也是合作模式选择框(self):
+        self.assertEqual("MODE_SELECT_COOP", self._state(_open(_PET_ENTRY_SHOT)))
+
     def test_缩放到别的窗口尺寸也认得出(self):
         """运行时每一帧都缩到 598×1116 再认；这两张取材图是 583×1079。
 
@@ -139,6 +143,8 @@ class 模式选择页面签名Tests(unittest.TestCase):
         mode_shots = {
             (_SHOTS / _ARENA_SHOT).resolve(),
             (_SHOTS / _COOP_SHOT).resolve(),
+            # 标题与左右卡名均是模式选择页，不能因它放在保卫宠物目录就当负例。
+            (_SHOTS / _PET_ENTRY_SHOT).resolve(),
             # 竞技场对战那批截图里的第一张（2026-10-05）——它就是竞技场的模式选择框。
             (_SHOTS / "竞技场对战" / "竞技场入口（左侧）.png").resolve(),
         }

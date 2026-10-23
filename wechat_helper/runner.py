@@ -36,7 +36,7 @@ import time
 from PIL import Image
 
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
-from wechat_helper.board_detector import SlotState
+from wechat_helper.board_detector import SlotState, recover_occupied_slots
 from wechat_helper.config import TeamMode
 from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
@@ -61,6 +61,7 @@ from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import UPGRADE_NO_REFRESH_STATE, UPGRADE_REFRESH_ANCHORS
 from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM
 from wechat_helper.policy.transform_policy import TransformSettings, pick_transform_slot
+from wechat_helper.policy.merge_feedback import MergeFeedback
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
 from wechat_helper.stamina_detector import STAMINA_OVERLAY_STATES, STAMINA_STATES
@@ -479,6 +480,8 @@ class AutomationRunner:
         #: 撞上。认出来一次就记住，之后那一格认不出时沿用；格子状态一变（空了、
         #: 锁了）或本程序合掉了它，记忆立刻作废。
         self._slot_identities: dict[int, tuple[str, int | None]] = {}
+        #: 身份滑窗与整格结果冲突时，连续两帧高置信度证据才能纠正身份。
+        self._joint_observations: dict[int, tuple[str, int, int]] = {}
         #: 每一格「占用却给不出任何身份」已经连着多少帧。满
         #: `SCENERY_UNIDENTIFIED_FRAMES` 就改按布景算，见那个常量的说明。
         #: 与 `_slot_identities` 同生命周期：每局清一次。
@@ -491,6 +494,7 @@ class AutomationRunner:
         self._ever_free_slots: set[int] = set()
         #: 最近一次决定要合的那一对格位（意图本身不携带格位下标）。
         self._last_merge_pair: tuple[int, int] | None = None
+        self._merge_feedback = MergeFeedback()
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
@@ -503,6 +507,8 @@ class AutomationRunner:
         self._unlock_floor = BoardUnlockFloor()
         #: 「本帧读到坐满、而下界说没满」已经连着几帧。见 `PERSISTENT_STUCK_FRAMES`。
         self._stuck_streak = 0
+        self._stuck_evidence: dict[int, tuple[str, int | None]] = {}
+        self._stuck_empty_frames: dict[int, int] = {}
         self._forced_confirmer = ForcedMergeConfirmer()
         #: 「客户区尺寸 -> 动作名到点击坐标」的换算器，由装配层提供。
         self._point_source = point_source
@@ -1639,6 +1645,9 @@ class AutomationRunner:
 
         mirrored = self._board_is_mirrored()
         board = self._board_detector.detect(frame, mirrored=mirrored)
+        board = recover_occupied_slots(
+            frame, board, self._star_detector, mirrored=mirrored
+        )
         resources = self._resource_detector.detect(frame)
         merge_pair = self._find_merge_pair(frame, board)
         # 记下来供执行成功后清理身份记忆——意图本身不携带格位。
@@ -1669,6 +1678,7 @@ class AutomationRunner:
             # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
             transform_slot=self._pick_transform_slot(),
+            board_action_pending=self._merge_feedback.pending,
             # 顶上那颗「准备完成」（跳关机制）。**只在战斗页上算**——这个函数
             # 本来就只在战斗页被调用。
             ready_prompt=(
@@ -1745,6 +1755,25 @@ class AutomationRunner:
         # 取数取在前面的话这一帧仍然按棋盘原始读数走，要等下一帧才纠正。
         slots = self._board_slots(frame, board, mirrored=self._board_is_mirrored())
         self._last_slots = list(slots)
+        self._observe_board_progress(slots, board)
+        attempted_pair = self._merge_feedback.pending_pair
+        event = self._merge_feedback.observe(
+            slots, tuple(state.value for state in getattr(board, "slots", ()))
+        )
+        if event == "merged":
+            # 等待动画时旧星级可能被重新写回；确认生效才是可靠的失效时点。
+            self._forget_merged_slots(attempted_pair)
+            for index in attempted_pair:
+                slots[index] = None
+            self._last_slots = list(slots)
+            self._stuck_streak = 0
+            self._stuck_evidence.clear()
+            self._forced_confirmer.reset()
+            logger.info("合成回看：源格连续空出，已确认合成生效")
+        elif event == "blocked":
+            logger.info("合成回看：没有确认到合成生效，暂避刚才的组合，改试其他目标")
+        if self._merge_feedback.pending:
+            return None
         occupied = self._without_scenery(getattr(board, "occupied_count", None))
         unlocked = self._without_scenery(getattr(board, "unlocked_count", None))
         raw_unlocked = unlocked
@@ -1753,6 +1782,22 @@ class AutomationRunner:
         )
         self._log_merge_decision(slots, decision, occupied, unlocked, raw_unlocked)
         return decision.pair
+
+    def _observe_board_progress(self, slots, board) -> None:
+        """连续两帧读到明确空格才确认移走；LOCKED 与身份缺失都不是空格证据。"""
+        changed = False
+        for index, state in enumerate(getattr(board, "slots", ())):
+            if state is SlotState.EMPTY:
+                count = self._stuck_empty_frames.get(index, 0) + 1
+                self._stuck_empty_frames[index] = count
+                if count >= 2 and index in self._stuck_evidence:
+                    self._stuck_evidence.pop(index)
+                    changed = True
+            else:
+                self._stuck_empty_frames.pop(index, None)
+        if changed:
+            self._stuck_streak = 0
+            self._forced_confirmer.reset()
 
     def _log_merge_decision(
         self, slots, decision, occupied, unlocked, raw_unlocked=None
@@ -1820,6 +1865,9 @@ class AutomationRunner:
             frame, board, identities, mirrored=mirrored
         )
         remembered = self._slot_identities
+        observations = getattr(self, "_joint_observations", None)
+        if observations is None:
+            observations = self._joint_observations = {}
 
         slots: list[tuple[str, int | None] | None] = []
         for index, star in enumerate(stars):
@@ -1829,6 +1877,28 @@ class AutomationRunner:
                 # 英雄去配对。
                 remembered.pop(index, None)
             identity = identities[index] if index < len(identities) else None
+            if (
+                star is None and identity is not None
+                and index < len(states) and states[index] is SlotState.OCCUPIED
+            ):
+                joint = self._star_detector.identify(frame, index, mirrored=mirrored)
+                # 幻天使与天使的灰度外形相同，不能用灰度联合匹配推翻颜色判定。
+                if (
+                    joint is not None and joint.score >= 0.80 and joint.margin >= 0.15
+                    and not (identity.hero == "幻天使" and joint.hero == "天使")
+                ):
+                    old = observations.get(index)
+                    count = old[2] + 1 if old and old[:2] == (joint.hero, joint.star) else 1
+                    observations[index] = (joint.hero, joint.star, count)
+                    if count >= 2:
+                        value = (joint.hero, joint.star)
+                        remembered[index] = value
+                        slots.append(value)
+                        continue
+                else:
+                    observations.pop(index, None)
+            else:
+                observations.pop(index, None)
             if star is None:
                 # 身份认得出就留着（只计数、不配对）；两个都认不出才记空。
                 if identity is not None:
@@ -1963,12 +2033,18 @@ class AutomationRunner:
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
             return
         if intent.action == ACTION_MERGE:
+            if (
+                outcome is ActionOutcome.EXECUTED and self._last_merge_pair
+                and max(self._last_merge_pair) < len(self._last_slots)
+            ):
+                self._merge_feedback.attempt(self._last_merge_pair, self._last_slots)
             self._forget_merged_slots(self._last_merge_pair)
         elif intent.action == ACTION_PICK_HERO:
             self._transform_target = self._last_transform_slot
         elif intent.action == ACTION_TRANSFORM and self._transform_target is not None:
             # 那一格换了个英雄：旧的「某某 3 星」记忆作废。
             self._slot_identities.pop(self._transform_target, None)
+            self._joint_observations.pop(self._transform_target, None)
             self._transform_target = None
 
     def _forget_slot_identities(self) -> None:
@@ -1978,9 +2054,13 @@ class AutomationRunner:
         下一局不作数。
         """
         self._slot_identities.clear()
+        self._joint_observations.clear()
         self._unidentified_streak.clear()
         self._scenery_slots.clear()
         self._ever_free_slots.clear()
+        self._merge_feedback.reset()
+        self._stuck_evidence.clear()
+        self._stuck_empty_frames.clear()
 
     def _forget_merged_slots(self, pair) -> None:
         """合成之后那两格的旧身份全部作废：一个空了，另一个升了星。
@@ -1992,6 +2072,7 @@ class AutomationRunner:
             return
         for index in pair:
             self._slot_identities.pop(index, None)
+            self._joint_observations.pop(index, None)
 
     def _merge_pair_from_slots(
         self,
@@ -2028,6 +2109,27 @@ class AutomationRunner:
         曾经各自直接调 `decide_merge`，只在其中一条上加保护，另一条就会悄悄
         绕过去，而两边的测试都是绿的。
         """
+        # 只有明确读到身份／已知星级改变，才重数僵局；None 的动画抖动不算变化。
+        evidence = getattr(self, "_stuck_evidence", None)
+        if evidence is None:
+            evidence = self._stuck_evidence = {}
+        changed = False
+        had_evidence = bool(evidence)
+        for index, slot in enumerate(slots):
+            if slot is None:
+                continue
+            old = evidence.get(index)
+            if old is None and had_evidence:
+                changed = True
+            if old is not None and (
+                old[0] != slot[0] or (old[1] is not None and slot[1] is not None and old[1] != slot[1])
+            ):
+                changed = True
+            if old is None or old[0] != slot[0] or slot[1] is not None:
+                evidence[index] = slot
+        if changed:
+            self._stuck_streak = 0
+            self._forced_confirmer.reset()
         unlocked = self._unlock_floor.observe(unlocked_slots)
         if board_full is None and unlocked is not None and heroes_on_board is not None:
             # **与僵局判定用同一个数**（纠正后的下界），不能各用各的。
@@ -2058,6 +2160,10 @@ class AutomationRunner:
             board_full=board_full,
             board_stuck=board_stuck,
             stuck_note=stuck_note,
+            excluded_pairs=(
+                self._merge_feedback.excluded_pairs(slots)
+                if hasattr(self, "_merge_feedback") else ()
+            ),
         )
         return self._forced_confirmer.confirm(decision), unlocked
 
@@ -2093,7 +2199,7 @@ class AutomationRunner:
         return True, (
             f"连着 {self._stuck_streak} 帧读到坐满 "
             f"{heroes_on_board}/{unlocked_this_frame} 格——下界 {floor} 更高，"
-            "但棋盘再没变过，按坐满算以免整局锁死"
+            "期间未读到明确的英雄或星级变化，按坐满算以免整局锁死"
         )
 
     def _collect_invite_sample(self, frame: Image.Image, state: str) -> None:

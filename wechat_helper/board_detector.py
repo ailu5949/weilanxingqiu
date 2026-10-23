@@ -191,6 +191,27 @@ class BoardSnapshot:
         return len(self.slots) - self.locked_count
 
 
+def recover_occupied_slots(
+    frame: Image.Image, board: BoardSnapshot, star_detector, *, mirrored: bool = False,
+) -> BoardSnapshot:
+    """用整格英雄与星级的联合匹配纠正布景误判，不放宽颜色或纹理门槛。
+
+    蓝色死骑与水面一样鲜艳，不能仅凭饱和度认作未解锁。只接受整格匹配
+    至少 0.80、领先其他英雄星级至少 0.15 的证据；普通身份滑窗可能匹配到
+    邻格溢出的半个英雄，不能拿来解锁格子。沿用装配好的识别器避免重复加载。
+    """
+    if star_detector is None:
+        return board
+    states = list(board.slots)
+    for index, state in enumerate(states):
+        if state is not SlotState.LOCKED:
+            continue
+        result = star_detector.identify(frame, index, mirrored=mirrored)
+        if result is not None and result.score >= 0.80 and result.margin >= 0.15:
+            states[index] = SlotState.OCCUPIED
+    return BoardSnapshot(slots=tuple(states))
+
+
 def _slot_region(index: int) -> Region:
     row, column = CANDIDATE_SLOTS[index]
     return Region(

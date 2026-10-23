@@ -387,7 +387,7 @@ def describe_transform(t) -> str:
         return "变身术：不用"
     return (
         f"变身术：开，每局 {t.per_battle} 次，{t.min_star}~{t.max_star} 星"
-        "（只挑比主C最高星级还高的那一格；同星级按合成优先级从后往前变）"
+        "（非主C符合星级就优先变身；同星级按合成优先级从后往前变）"
     )
 
 
@@ -1159,7 +1159,7 @@ def main(argv: list[str] | None = None) -> int:
     print("英雄合成规则（自上而下优先，命中即止）：")
     order = rules.merge_priority
     print(
-        f"  ① 棋盘僵局强制合成　（坐满且格子未开满 12 时，下面各项全部让路）"
+        f"  ① 棋盘僵局强制合成　（未开满 12 且坐满时，先合合法对子；保留数量是否放宽按逐英雄配置）"
     )
     print(
         f"  ② 场上英雄数下限：{rules.min_heroes_on_board or '不限制'}"

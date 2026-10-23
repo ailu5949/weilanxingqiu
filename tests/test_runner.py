@@ -544,7 +544,7 @@ class _StubStarDetector:
         self.mirrored = mirrored
         return self._stars
 
-    def identify(self, frame, index):
+    def identify(self, frame, index, *, mirrored=False):
         return None
 
 
@@ -2276,6 +2276,10 @@ class SlotIdentityMemoryTests(unittest.TestCase):
     class _Stars:
         def __init__(self, *cells):
             self.cells = cells
+
+        def identify(self, frame, index, *, mirrored=False):
+            # 这个替身只供应已知格子的星级，不提供纠正未解锁格的额外证据。
+            return None
 
         def detect_board(self, frame, board, identities, *, mirrored=False):
             from wechat_helper.star_detector import StarLevel

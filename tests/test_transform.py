@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""变身术：场上有非主C的 3 星、而主C还没有 3 星时，先把它变掉（使用者 2026-09-30）。
+"""变身术：符合设置星级的非主C，优先于合成与召唤（使用者 2026-10-19）。
 
 游戏规则（使用者说明）：
 - 点棋盘上的英雄，顶上弹出英雄详情面板，那一格头顶出现「变身术」按钮；
@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image
@@ -40,6 +41,9 @@ from wechat_helper.team_workflow import (
     ACTION_CLOSE_HERO_DETAIL,
     ACTION_PICK_HERO,
     ACTION_TRANSFORM,
+    ACTION_SUMMON,
+    ACTION_SUMMON_FAST,
+    TRANSFORM_WAIT_FRAMES,
     MEMBER_IN_TEAM_STATES,
     TEAM_STATES,
     HeroDetailSnapshot,
@@ -63,9 +67,15 @@ class 挑哪一格Tests(unittest.TestCase):
         slots = [("死亡骑士", 3), ("强袭", 2), None]
         self.assertEqual(0, pick_transform_slot(slots, "强袭"))
 
-    def test_主C已经有三星就不变(self) -> None:
+    def test_主C已经有三星仍变其他三星(self) -> None:
         slots = [("死亡骑士", 3), ("强袭", 3)]
-        self.assertIsNone(pick_transform_slot(slots, "强袭"))
+        self.assertEqual(0, pick_transform_slot(slots, "强袭"))
+
+    def test_主C星级更高也不挡住符合设置的非主C(self) -> None:
+        self.assertEqual(1, pick_transform_slot([("强袭", 4), ("妲己", 3)], "强袭"))
+
+    def test_只有主C时不能拿主C变身(self) -> None:
+        self.assertIsNone(pick_transform_slot([("强袭", 3)], "强袭"))
 
     def test_没设主C就不变(self) -> None:
         self.assertIsNone(pick_transform_slot([("死亡骑士", 3)], ""))
@@ -114,6 +124,40 @@ _没按钮 = HeroDetailSnapshot(button_point=None)
 
 
 class 引擎流程Tests(unittest.TestCase):
+    def test_变身优先于合成和召唤_准备阶段也一样(self) -> None:
+        for ready in (False, True):
+            for pair in (None, (0, 1)):
+                with self.subTest(ready=ready, merge_pair=pair):
+                    engine, _ = _engine()
+                    battle = replace(_battle(10), can_afford_summon=True,
+                                     merge_pair=pair, ready_prompt=ready)
+                    intent = engine.step("BATTLE", 0.95, battle=battle)
+                    self.assertEqual(ACTION_PICK_HERO, intent.action)
+
+    def test_等待变身面板时不合成不召唤(self) -> None:
+        for ready in (False, True):
+            engine, _ = _engine()
+            _ok(engine, engine.step("BATTLE", 0.95, battle=_battle(10)))
+            battle = replace(_battle(None), can_afford_summon=True,
+                             merge_pair=(0, 1), ready_prompt=ready)
+            with self.subTest(ready=ready):
+                self.assertIsNone(engine.step("BATTLE", 0.95, battle=battle))
+
+    def test_变身等待超时后恢复召唤(self) -> None:
+        engine, _ = _engine()
+        _ok(engine, engine.step("BATTLE", 0.95, battle=_battle(10)))
+        battle = replace(_battle(10), can_afford_summon=True)
+        for _ in range(TRANSFORM_WAIT_FRAMES):
+            self.assertIsNone(engine.step("BATTLE", 0.95, battle=battle))
+        self.assertTrue(engine.session.transform_gave_up)
+        self.assertEqual(ACTION_SUMMON, engine.step("BATTLE", 0.95, battle=battle).action)
+
+    def test_准备阶段次数用完就照常铺场(self) -> None:
+        engine, _ = _engine()
+        engine.session.transforms_used = MAX_TRANSFORMS_PER_BATTLE
+        battle = replace(_battle(10), can_afford_summon=True, ready_prompt=True)
+        self.assertEqual(ACTION_SUMMON_FAST, engine.step("BATTLE", 0.95, battle=battle).action)
+
     def test_点英雄_再点变身术(self) -> None:
         engine, _ = _engine()
         pick = engine.step("BATTLE", 0.95, battle=_battle(10))
