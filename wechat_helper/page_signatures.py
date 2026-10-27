@@ -79,12 +79,17 @@ class AnchorSpec:
     `search_padding` 是该锚点单独的搜索余量（相对画面宽高的比例），仅对
     **个别**位置会整体偏移的锚点放宽——固定位置的锚点一律用全局默认值
     :data:`ANCHOR_SEARCH_PADDING`，为 ``None`` 即表示沿用全局值。
+
+    `alt_source_images` 是同一区域的**备用取材**（同一个锚点注册多张模板、取最高分），
+    给「同一颗按钮有两种样子」用，例如战斗页开关打开时底色变金。**不另立锚点**：
+    另立会让该页命中数上限变大，压过盖在它上面的弹框／面板。
     """
 
     name: str
     region: Region
     source_image: str
     search_padding: float | None = None
+    alt_source_images: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,11 +187,18 @@ def _parse_anchor(state: str, value: object) -> AnchorSpec:
                 f"状态「{state}」锚点「{name}」的 search_padding 必须是 0.0～1.0 之间的数字"
             )
 
+    alt_source_images = value.get("alt_source_images", [])
+    if not isinstance(alt_source_images, list) or not all(
+        isinstance(item, str) and item.strip() for item in alt_source_images
+    ):
+        raise ConfigError(f"状态「{state}」锚点「{name}」的 alt_source_images 必须是截图文件名数组")
+
     return AnchorSpec(
         name=name,
         region=region,
         source_image=source_image,
         search_padding=None if search_padding is None else float(search_padding),
+        alt_source_images=tuple(alt_source_images),
     )
 
 
@@ -299,25 +311,26 @@ def build_anchor_matcher(
 
     for state, signature in signatures.items():
         for anchor in signature.anchors:
-            reference = loaded_images.get(anchor.source_image)
-            if reference is None:
-                image_path = root / anchor.source_image
-                if not image_path.exists():
+            for source_image in (anchor.source_image, *anchor.alt_source_images):
+                reference = loaded_images.get(source_image)
+                if reference is None:
+                    image_path = root / source_image
+                    if not image_path.exists():
+                        raise ConfigError(
+                            f"状态「{state}」锚点「{anchor.name}」的参考截图不存在：{image_path}"
+                        )
+                    reference = Image.open(image_path).convert("RGB")
+                    loaded_images[source_image] = reference
+
+                left, top, right, bottom = anchor.region.to_pixels(reference.width, reference.height)
+                if right <= left or bottom <= top:
                     raise ConfigError(
-                        f"状态「{state}」锚点「{anchor.name}」的参考截图不存在：{image_path}"
+                        f"状态「{state}」锚点「{anchor.name}」的 region 换算到参考图 "
+                        f"{source_image}（{reference.width}x{reference.height}）后退化为空区域"
                     )
-                reference = Image.open(image_path).convert("RGB")
-                loaded_images[anchor.source_image] = reference
 
-            left, top, right, bottom = anchor.region.to_pixels(reference.width, reference.height)
-            if right <= left or bottom <= top:
-                raise ConfigError(
-                    f"状态「{state}」锚点「{anchor.name}」的 region 换算到参考图 "
-                    f"{anchor.source_image}（{reference.width}x{reference.height}）后退化为空区域"
-                )
-
-            template = reference.crop((left, top, right, bottom))
-            matcher.register(_anchor_key(state, anchor.name), template)
+                template = reference.crop((left, top, right, bottom))
+                matcher.register(_anchor_key(state, anchor.name), template)
 
     return matcher
 

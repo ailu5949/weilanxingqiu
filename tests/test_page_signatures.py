@@ -561,13 +561,12 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
         self.assertIn("刷新按钮", result.anchor_hits)
         self.assertIn("当局剩余观看次数", result.anchor_hits)
 
-    def test_team_lobby_falls_back_to_unknown_when_challenge_button_anchor_is_perturbed(self):
-        """**2026-10-04 起组队大厅要三个锚点全中**，挡住任何一个都退回 UNKNOWN。
+    def test_team_lobby_still_confirmed_when_challenge_button_anchor_is_perturbed(self):
+        """2026-10-04 起组队大厅曾要三个锚点全中：「队长」牌子与「挑战」按钮在**有队友的页面上
+        也有**，只中 2 个时彩虹层「队友已进来、还没准备」那一页会被认成空大厅。
 
-        原先只要中 2 个，这条测的是「挑战按钮被挡住也照样认得出」。但「队长」牌子与
-        「挑战」按钮在**有队友的页面上也有**，只中 2 个时彩虹层「队友已进来、还没准备」
-        那一页会被认成空大厅——认错的代价是在有队友的页面上去点发布招募，而认不出只是
-        等一等、超时才暂停。宁可暂停不盲点。
+        2026-10-27 加了「空位卡片」（右侧空位的灰卡，队友进来后的页面上最高 0.146），由它来
+        区分有没有队友，于是四中三：挑战按钮被挡住照样认得出，而有队友的页面仍然不是空大厅。
         """
         reference = Image.open(SCREENSHOT_ROOT / "Windows图3_组队大厅.png").convert("RGB")
         anchor = next(a for a in self.signatures["TEAM_LOBBY_EMPTY"].anchors if a.name == "挑战按钮")
@@ -575,7 +574,19 @@ class AnchorPerturbationRobustnessTests(unittest.TestCase):
 
         self._assert_anchor_score_drops_below_threshold("TEAM_LOBBY_EMPTY", "挑战按钮", perturbed)
 
-        self.assertNotEqual("TEAM_LOBBY_EMPTY", self.classifier.classify(perturbed).state)
+        self.assertEqual("TEAM_LOBBY_EMPTY", self.classifier.classify(perturbed).state)
+
+    def test_teammate_joined_pages_are_never_team_lobby_empty(self):
+        """有队友的页面（含彩虹层队友未准备）绝不能认成空大厅——那会去点发布招募。"""
+        for name in (
+            "组队当队长邀请公会或者指定好友/06非彩虹关-已经匹配到队友.png",
+            "组队当队长邀请公会或者指定好友/07彩虹关-已经匹配到队友，队友还未准备.png",
+            "组队当队长邀请公会或者指定好友/08彩虹关-已经匹配到队友，队友已准备.png",
+            "Windows图5_匹配成功.png",
+        ):
+            with self.subTest(name=name):
+                frame = Image.open(SCREENSHOT_ROOT / name).convert("RGB")
+                self.assertNotEqual("TEAM_LOBBY_EMPTY", self.classifier.classify(frame).state)
 
 
 class ContinuousStateConfirmerTests(unittest.TestCase):
