@@ -1190,7 +1190,13 @@ def main(argv: list[str] | None = None) -> int:
     if rules.main_carry:
         print(
             f"  主C：{rules.main_carry}　← 场上还没有 3 星{rules.main_carry}时改成"
-            "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条"
+            "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条。"
+            "开了「需要相连」的英雄不冲三星，仍从最低星合起"
+        )
+    if rules.main_carry and rules.carry_enough_count:
+        print(
+            f"  主C攒够后停合：场上 ≥{rules.carry_enough_count} 个{rules.main_carry}、其中有一个 "
+            f"≥{rules.carry_enough_star} 星就谁都不合（僵局也不破例），空格招满、钱留给升级技能"
         )
     print(describe_transform(report["transform"]))
     for line in describe_arena(report["arena"], missing_digits=report.get("arena_missing_digits", ())):

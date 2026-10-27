@@ -36,7 +36,7 @@ from itertools import combinations
 from dataclasses import dataclass, field, replace
 from typing import Collection, Mapping, Sequence
 
-from wechat_helper.policy.board_geometry import connected_indexes
+from wechat_helper.policy.board_geometry import connected_indexes, largest_group
 
 #: 英雄星级的默认上限。4 星是游戏里的终态，两个 4 星放在一起也不会合并。
 DEFAULT_MAX_STAR = 4
@@ -152,6 +152,11 @@ class MergeRules:
     #: （使用者 2026-09-30）。于是在主C有 3 星之前，最快的路是尽快凑出两个 3 星，
     #: 谁的都行——按英雄优先级、同英雄内先合低星恰好是反方向。
     main_carry: str = ""
+    #: 主C攒够后停合（使用者 2026-10-28）：场上主C ≥ 这么多个、其中有一个 ≥ 这个星级，
+    #: 就谁都不合——空格招满、钱全留给升级技能，僵局也不破例（够了就不用再开格子）。
+    #: 变身术不受影响。数量 0 = 不用这条。
+    carry_enough_count: int = 0
+    carry_enough_star: int = 0
 
     def for_hero(self, hero: str) -> HeroMergeRule:
         """取某个英雄的规则，未列出则整组用默认值。"""
@@ -290,6 +295,7 @@ def _pick_pair(
     high_star_first: bool = False,
     connected: Mapping[str, frozenset[int]] | None = None,
     excluded_pairs: frozenset[tuple[int, int]] = frozenset(),
+    members: Mapping[str, frozenset[int]] | None = None,
 ) -> tuple[str, int, int, int] | None:
     """按「英雄优先级 → 低星优先」挑一对，返回 ``(英雄, 星级, 格位甲, 格位乙)``。
 
@@ -303,9 +309,17 @@ def _pick_pair(
     `connected`：开着「需要相连」的英雄 → 它场上相连的格位。**比星级和英雄优先级都
     靠前**：同一英雄里先挑不相连的两个，整对按「里面有几个是相连的」排——全不相连的
     对排最前，带相连的排最后（使用者 2026-10-08）。没传就与从前逐字相同。
+
+    `members`：开着「需要相连」的英雄 → 它在场的**全部**格位（含星级读不出的）。传了就
+    再加两条（使用者 2026-10-28，雷神）：
+    - 先比「拿掉这一对之后最长的一串短了几格」，再比相连个数——全连着时动链条**末端**
+      的只短一格，动中间的会把一串断成两截；
+    - 这个英雄**从最低星合起**，冲三星对它不适用（攒数量比冲星级要紧）。它的排序键是
+      正的星级、别的英雄冲三星时是负的，于是冲三星时它照样排在别人后面。
     """
     order = {hero: index for index, hero in enumerate(priority)}
     connected = connected or {}
+    members = members or {}
 
     def _members(hero: str, indexes: list[int]) -> list[int]:
         # 开着相连的英雄：不相连的个体排前面，同样不相连/相连的按下标，取前两个。
@@ -321,10 +335,17 @@ def _pick_pair(
             if tuple(sorted(pair)) in excluded_pairs:
                 continue
             penalty = sum(1 for i in pair if i in connected.get(hero, ()))
+            if hero in members:
+                group = members[hero]
+                penalty = (largest_group(group) - largest_group(group - set(pair)), penalty)
+            else:
+                penalty = (0, penalty)
             ranked.append(
                 (
                     penalty,
-                    (-star, order.get(hero, len(order)))
+                    (star, order.get(hero, len(order)))
+                    if high_star_first and hero in members
+                    else (-star, order.get(hero, len(order)))
                     if high_star_first
                     else (order.get(hero, len(order)), star),
                     star,
@@ -490,6 +511,27 @@ def decide_merge(
         for hero in on_board
         if rules.for_hero(hero).need_connected
     }
+    members = {
+        hero: frozenset(i for i, slot in enumerate(slots) if slot is not None and slot[0] == hero)
+        for hero in connected
+    }
+
+    # 主C攒够了就谁都不合（使用者 2026-10-28）：空格招满，钱全留给升级技能。**排在僵局
+    # 之前**——够了就不需要再开新格子，僵局破例为的正是开格子。星级读不出的主C照样算数量。
+    carry = rules.main_carry
+    if (
+        carry and rules.carry_enough_count
+        and on_board[carry] >= rules.carry_enough_count
+        and best_star[carry] >= rules.carry_enough_star
+    ):
+        return MergeDecision(
+            pair=None,
+            reason=(
+                f"主C{carry}已攒够（场上 {on_board[carry]} 个、最高 {best_star[carry]} 星，"
+                f"设的是 {rules.carry_enough_count} 个且有 {rules.carry_enough_star} 星），"
+                "不再合成：空格招满，钱留着升级技能"
+            ),
+        )
 
     def _stopped(hero: str, rule: HeroMergeRule) -> str | None:
         """「出现几星后停合」挡住了就返回理由。"""
@@ -691,7 +733,7 @@ def decide_merge(
     if board_stuck:
         picked = _pick_pair(
             allowed, rules.merge_priority, high_star_first=rushing, connected=connected,
-            excluded_pairs=excluded_pairs,
+            excluded_pairs=excluded_pairs, members=members,
         )
         if picked is not None:
             hero, star, first, second = picked
@@ -721,7 +763,7 @@ def decide_merge(
         # 同一行日志里「破例合 暴风1星」与「暴风1星被挡（最少保留=3）」并排。
         picked = _pick_pair(
             僵局可破, rules.merge_priority, high_star_first=rushing, connected=connected,
-            excluded_pairs=excluded_pairs,
+            excluded_pairs=excluded_pairs, members=members,
         )
         if picked is None:
             # 最后一档：星级读不出来的格子，同英雄两个凑一对**盲拖**。
@@ -740,7 +782,7 @@ def decide_merge(
                 键: 位 for 键, 位 in _blind_pairs(slots).items() if 键[0] not in 受保护
             }
             picked = _pick_pair(blind, rules.merge_priority, connected=connected,
-                                excluded_pairs=excluded_pairs)
+                                excluded_pairs=excluded_pairs, members=members)
             if picked is None:
                 # **说清是被谁的哪条设置挡住的。** 只说「凑不出任何可合的一对」
                 # 的话，使用者看到的是「棋盘满了、明明有两个暴风、程序说凑不出」
@@ -801,7 +843,7 @@ def decide_merge(
     #    仍然退回先合低星——`_pick_pair` 对空顺序天然就是这个行为。
     picked = _pick_pair(
         allowed, rules.merge_priority, high_star_first=rushing, connected=connected,
-        excluded_pairs=excluded_pairs,
+        excluded_pairs=excluded_pairs, members=members,
     )
     if picked is None:
         # **凑不出普通对子了，这才动幻天使**（使用者拍板 2026-08-31）。

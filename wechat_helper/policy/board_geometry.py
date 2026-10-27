@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Collection, Sequence
 
 #: (行, 列)，下标即格位号。与 `board_detector.CANDIDATE_SLOTS` 逐项相同。
 POSITIONS = (
@@ -42,3 +42,25 @@ def connected_indexes(
     """
     mine = {i for i, slot in enumerate(slots) if slot is not None and slot[0] == hero}
     return frozenset(i for i in mine if any(n in mine for n in neighbours(i)))
+
+
+def largest_group(indexes: Collection[int]) -> int:
+    """这些格位里最大的一块上下左右连着的有几格（空集为 0）。
+
+    合成雷神时拿它比「拿掉这一对之后最长的一串还剩多长」：动链条末端的只短一格，
+    动中间的会把一串断成两截（使用者 2026-10-28）。
+    """
+    left = set(indexes)
+    best = 0
+    while left:
+        stack = [left.pop()]
+        size = 0
+        while stack:
+            index = stack.pop()
+            size += 1
+            for n in neighbours(index):
+                if n in left:
+                    left.remove(n)
+                    stack.append(n)
+        best = max(best, size)
+    return best

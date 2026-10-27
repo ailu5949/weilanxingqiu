@@ -63,9 +63,11 @@ class 决策Tests(unittest.TestCase):
     def _快照(self, **kw):
         from wechat_helper.policy.battle_policy import BattleSnapshot
 
+        # 买不起强化：2026-10-28 起招满后有钱会先升级技能（见 test_leishen_play_1028），
+        # 这一组测的是「什么时候点准备完成」，所以把升级那一支关掉。
         底 = dict(
             hero_count=8, unlocked_slots=10, occupied_slots=8,
-            can_afford_summon=True, can_afford_upgrade=True,
+            can_afford_summon=True, can_afford_upgrade=False,
         )
         底.update(kw)
         return BattleSnapshot(**底)

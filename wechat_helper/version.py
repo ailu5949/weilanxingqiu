@@ -30,7 +30,7 @@
 from __future__ import annotations
 
 #: 当前版本。改这里，别的地方都跟着走。
-__version__ = "2.10.27"
+__version__ = "2.10.28"
 
 #: 程序名。界面标题、文件夹名、Windows 文件属性共用。
 APP_NAME = "猫头鹰-蔚蓝助手"

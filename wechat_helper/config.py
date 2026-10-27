@@ -1252,12 +1252,25 @@ def _parse_merge_rules(value: object) -> MergeRules:
     if not isinstance(carry, str):
         raise ConfigError("「英雄合成规则 → 主C」必须是英雄名字符串（留空表示不用）")
 
+    # 主C攒够后停合：可以不写（= 不用）。写了就是 {"数量": 0~12, "星级": 1~4}，数量 0 同样表示不用。
+    enough = value.get("主C攒够后停合", {"数量": 0, "星级": 1})
+    名 = "「英雄合成规则 → 主C攒够后停合」"
+    if not isinstance(enough, dict):
+        raise ConfigError(f"{名}必须是 {{\"数量\": 个数, \"星级\": 星级}} 的对象")
+    enough_count, enough_star = enough.get("数量", 0), enough.get("星级", 1)
+    if not isinstance(enough_count, int) or isinstance(enough_count, bool) or not 0 <= enough_count <= 12:
+        raise ConfigError(f"{名} → 数量必须是 0~12 的整数（0 表示不用）")
+    if not isinstance(enough_star, int) or isinstance(enough_star, bool) or not 1 <= enough_star <= 4:
+        raise ConfigError(f"{名} → 星级必须是 1~4 的整数")
+
     return MergeRules(
         heroes=parsed,
         default_hero=HeroMergeRule(),
         min_heroes_on_board=floor,
         merge_priority=tuple(order),
         main_carry=carry.strip(),
+        carry_enough_count=enough_count,
+        carry_enough_star=enough_star if enough_count else 0,
     )
 
 

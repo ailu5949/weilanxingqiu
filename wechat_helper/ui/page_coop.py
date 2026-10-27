@@ -75,6 +75,7 @@ _NAMED_FRIEND = "指定好友"
 _DIFFICULTY = "难度层数"
 _MIN_ON_BOARD = "场上英雄数下限"
 _MAIN_CARRY = "主C"
+_CARRY_ENOUGH = "主C攒够后停合"
 #: 主C 下拉框第一项：不冲三星。落盘写空串（`config.py` 认空串 = 不用）。
 _NO_CARRY = "（不用）"
 #: 合成优先级那一项的键名。**旧名 `僵局合成顺序` 仍然读得进来**（见
@@ -1017,12 +1018,34 @@ class RoleSection(QWidget):
         carry_row.addWidget(self._main_carry)
         carry_note = QLabel(
             "场上还没有 3 星主C时先合高星，尽快凑出两个 3 星（第一个 3 星不是主C时，"
-            "第二个一定是主C）；有了就回到下面的合成优先级"
+            "第二个一定是主C）；有了就回到下面的合成优先级。开了「需要相连」的英雄仍从最低星合起"
         )
         carry_note.setProperty("role", "dim")
         carry_note.setWordWrap(True)
         carry_row.addWidget(carry_note, stretch=1)
         box.addLayout(carry_row)
+
+        enough_row = QHBoxLayout()
+        enough_label = QLabel("主C攒够后停合")
+        enough_label.setFixedWidth(110)
+        enough_row.addWidget(enough_label)
+        self._enough_count = Spin()
+        self._enough_count.setRange(0, BOARD_SLOT_COUNT)
+        self._enough_count.setSpecialValueText("不用")
+        self._enough_count.setSuffix(" 个")
+        self._enough_count.valueChanged.connect(lambda _v: self._on_enough_changed())
+        enough_row.addWidget(self._enough_count)
+        enough_row.addWidget(QLabel("且有一个 ≥"))
+        self._enough_star = Spin()
+        self._enough_star.setRange(1, 4)
+        self._enough_star.setSuffix(" 星")
+        self._enough_star.valueChanged.connect(lambda _v: self._on_enough_changed())
+        enough_row.addWidget(self._enough_star)
+        enough_note = QLabel("够了就谁都不合（僵局也不破例）：空格招满，钱全留给升级技能；变身术照常")
+        enough_note.setProperty("role", "dim")
+        enough_note.setWordWrap(True)
+        enough_row.addWidget(enough_note, stretch=1)
+        box.addLayout(enough_row)
 
         box.addLayout(self._build_deadlock_order())
         return box
@@ -1035,6 +1058,25 @@ class RoleSection(QWidget):
         self._main_carry.clear()
         self._main_carry.addItems([_NO_CARRY, *names])
         self._main_carry.setCurrentText(current or _NO_CARRY)
+
+    def _reload_carry_enough(self) -> None:
+        enough = self._rules().get(_CARRY_ENOUGH)
+        enough = enough if isinstance(enough, dict) else {}
+        self._enough_count.setValue(int(enough.get("数量", 0) or 0))
+        self._enough_star.setValue(int(enough.get("星级", 3) or 3))
+        self._enough_star.setEnabled(self._enough_count.value() > 0)
+
+    def _on_enough_changed(self) -> None:
+        self._enough_star.setEnabled(self._enough_count.value() > 0)
+        if self._enough_count.value() == 0:
+            if self._loading or _CARRY_ENOUGH not in self._rules():
+                return
+            del self._rules()[_CARRY_ENOUGH]
+            self.changed.emit()
+            return
+        self._set_rule(
+            _CARRY_ENOUGH, {"数量": self._enough_count.value(), "星级": self._enough_star.value()}
+        )
 
     def _on_main_carry_changed(self, text: str) -> None:
         self._set_rule(_MAIN_CARRY, "" if text == _NO_CARRY else text)
@@ -1146,6 +1188,7 @@ class RoleSection(QWidget):
             self._reload_mount()
             self._hero_table.reload()
             self._reload_main_carry()
+            self._reload_carry_enough()
         finally:
             self._loading = False
 

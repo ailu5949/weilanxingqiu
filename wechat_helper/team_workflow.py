@@ -2356,7 +2356,14 @@ class TeamWorkflowEngine:
                 % (battle.occupied_slots, battle.unlocked_slots)
             )
             return self._make_intent(ACTION_SUMMON_FAST, state, confidence)
-        if waited >= READY_SUMMON_MAX_SECONDS and has_empty and battle.can_afford_summon:
+        # 招满（或召唤不了）之后有钱就先升级技能，再点「准备完成」（使用者 2026-10-28）。
+        # 同一个时间兜底管着：升级面板一张张选也要花时间，到点照点。
+        if battle.can_afford_upgrade and waited < READY_SUMMON_MAX_SECONDS:
+            self._log_wait_once("准备阶段：铺场完了、买得起强化，先升级技能再点「准备完成」")
+            return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
+        if waited >= READY_SUMMON_MAX_SECONDS and (
+            (has_empty and battle.can_afford_summon) or battle.can_afford_upgrade
+        ):
             why = f"铺场已花了 {waited:.0f} 秒，不能再等倒计时"
         elif not has_empty:
             why = f"棋盘已招满（{battle.occupied_slots}/{battle.unlocked_slots} 格）"
