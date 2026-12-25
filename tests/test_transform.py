@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""变身术：符合设置星级的非主C，优先于合成与召唤（使用者 2026-10-19）。
+"""变身术：符合设置星级的非主C，排在合成之后、召唤之前（使用者 2026-11-30）。
 
 游戏规则（使用者说明）：
 - 点棋盘上的英雄，顶上弹出英雄详情面板，那一格头顶出现「变身术」按钮；
@@ -124,9 +124,9 @@ _没按钮 = HeroDetailSnapshot(button_point=None)
 
 
 class 引擎流程Tests(unittest.TestCase):
-    def test_变身优先于合成和召唤_准备阶段也一样(self) -> None:
+    def test_变身优先于召唤_准备阶段也一样(self) -> None:
         for ready in (False, True):
-            for pair in (None, (0, 1)):
+            for pair in ((None, (0, 1)) if ready else (None,)):
                 with self.subTest(ready=ready, merge_pair=pair):
                     engine, _ = _engine()
                     battle = replace(_battle(10), can_afford_summon=True,

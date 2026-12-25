@@ -177,15 +177,15 @@ class RoleSwitchesSitWhereTheConfigPutsThemTests(unittest.TestCase):
     def _section(self, role: str):
         return self._page.role_section(role)
 
-    def test_all_four_switches_are_on_the_page_header(self):
-        """和配置同层的四项，就该在同一处出现。
+    def test_all_coop_switches_are_on_the_page_header(self):
+        """和配置同层的几项，就该在同一处出现。
 
         「接受战斗邀请」是**第三条进副本的路**（前两条主动、这一条被动），在
         `用户设置.json` 里与「当队长」「当队员」并列，所以界面上也并列。
         """
         self.assertEqual(
             sorted(self._page.header_switches()),
-            sorted(["启用", "当队长", "当队员", "接受战斗邀请"]),
+            sorted(["启用", "先打保卫宠物", "当队长", "当队员", "接受战斗邀请"]),
         )
 
     def test_接受战斗邀请开关写回配置(self):

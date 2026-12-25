@@ -30,14 +30,14 @@ from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS, _LAYER_SAMPLES
 #: 加了畸形层名时当场发现，而不是等到启动才被解析器拦下。
 _LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 
-#: 当前确实有字模的层：第1~12层 + 彩虹1~19层，**清单里的 31 层全都有**
+#: 当前确实有字模的层：第1~12层 + 彩虹1~22层，**清单里的 34 层全都有**
 #: （2026-10-09 补了 14~17 与 18、19，分别取自手机截图与 9:16 应用窗口截图）。
 #:
 #: 写成固定清单而不是从 `_LAYER_SAMPLES` 推导：增删取材时这条会红，逼人有意识地
 #: 同步，而不是让「能认出哪些层」悄悄漂移。这条绊线刚刚发挥过作用——2026-08-04
 #: 补齐取材时它如实变红，提醒把清单从 8 层改到 25 层。
 _LAYERS_WITH_TEMPLATES = tuple(
-    [f"第{i}层" for i in range(1, 13)] + [f"彩虹{i}层" for i in range(1, 20)]
+    [f"第{i}层" for i in range(1, 13)] + [f"彩虹{i}层" for i in range(1, 23)]
 )
 
 
@@ -49,7 +49,7 @@ class RecognizableLayersTests(unittest.TestCase):
             set(RECOGNIZABLE_LAYERS), {layer for _f, _i, layer in _LAYER_SAMPLES}
         )
 
-    def test_recognizable_layers_is_exactly_the_thirty_one_known_layers(self):
+    def test_recognizable_layers_is_exactly_the_thirty_four_known_layers(self):
         self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(_LAYERS_WITH_TEMPLATES))
 
     def test_every_recognizable_layer_is_listed_in_the_shipped_catalog(self):
@@ -67,18 +67,18 @@ class ShippedCatalogTests(unittest.TestCase):
     def test_shipped_catalog_loads(self):
         self.assertTrue(self.catalog.available)
 
-    def test_shipped_catalog_has_thirty_one_layers(self):
-        """第1~12层 + 彩虹1~19层。
+    def test_shipped_catalog_has_thirty_four_layers(self):
+        """第1~12层 + 彩虹1~22层。
 
         2026-08-04 实机把弹框整个滚了一遍数出来 25 层（第1~12层 + 彩虹1~13层），
         2026-10-08 使用者要求加到彩虹19层。清单少写的层，界面根本列不出来，使用者
         不会知道它存在。
         """
-        self.assertEqual(len(self.catalog.layers), 31)
+        self.assertEqual(len(self.catalog.layers), 34)
 
     def test_清单里每一层都有字模(self):
         """清单有、字模没有是静默失效的典型（界面置灰、配了也勾不上）。现在清单里的
-        31 层全部可选；游戏再加层时这条会如实变红。"""
+        34 层全部可选；游戏再加层时这条会如实变红。"""
         for 层 in self.catalog.layers:
             with self.subTest(层=层):
                 self.assertIs(
@@ -223,8 +223,8 @@ class LayersWithoutTemplatesTests(unittest.TestCase):
 
     def test_keeps_the_configured_order(self):
         self.assertEqual(
-            difficulty_catalog.layers_without_templates(("第13层", "第10层", "彩虹20层")),
-            ("第13层", "彩虹20层"),
+            difficulty_catalog.layers_without_templates(("第13层", "第10层", "彩虹23层")),
+            ("第13层", "彩虹23层"),
         )
 
 

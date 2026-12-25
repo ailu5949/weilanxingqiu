@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Collection, Sequence
 
 from wechat_helper.policy.board_geometry import connected_indexes
+from wechat_helper.policy.loki_policy import SPECIAL_LOKI
 
 #: 每局能变几次。游戏规则，不是个人打法，不进配置（与「4 星不可合成」同类）。
 MAX_TRANSFORMS_PER_BATTLE = 2
@@ -57,6 +58,8 @@ def pick_transform_slot(
     max_star: int = 3,
     priority: Sequence[str] = (),
     need_connected: Collection[str] = (),
+    eligible_indexes: Collection[int] | None = None,
+    reserved: Collection[tuple[str, int]] = (),
 ) -> int | None:
     """返回该变身的格位下标；不该变时返回 ``None``。
 
@@ -73,6 +76,9 @@ def pick_transform_slot(
     相连的个体最后才变**——相连排在星级与合成优先级之前，先变不相连的；只剩相连的才变
     相连的。没传就与从前逐字相同。
 
+    `reserved`：留着要合成的「(英雄, 星级)」（`battle_policy.pending_merge_keys`，使用者
+    2026-11-30：两只 2 星妲己应该先合成，不是先拿去变）。
+
     默认 `min_star = max_star = 3` 时只挑非主C的 3 星。
     """
     if not main_carry:
@@ -81,12 +87,14 @@ def pick_transform_slot(
     相连 = {hero: connected_indexes(slots, hero) for hero in need_connected}
     best: tuple[int, int, int, int] | None = None  # (不相连, 星级, 越靠后越大的顺位, 下标)
     for index, slot in enumerate(slots):
+        if eligible_indexes is not None and index not in eligible_indexes:
+            continue
         if slot is None:
             continue
         hero, star = slot
-        if hero == main_carry or star is None:
+        if hero in (main_carry, SPECIAL_LOKI) or star is None:
             continue
-        if not min_star <= star <= max_star:
+        if not min_star <= star <= max_star or (hero, star) in reserved:
             continue
         不相连 = 0 if index in 相连.get(hero, ()) else 1
         候选 = (不相连, star, 顺位.get(hero, len(priority)), index)

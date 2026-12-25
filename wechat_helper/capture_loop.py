@@ -88,6 +88,7 @@ class CaptureLoopStep:
         focus_game_window: bool,
         on_frame: Callable[[Image.Image], None] | None = None,
         clock: Callable[[], float] | None = None,
+        window_diagnostic: Callable[[int], str] | None = None,
     ) -> None:
         self._controller = controller
         self._find_window = find_window
@@ -98,6 +99,9 @@ class CaptureLoopStep:
         self._focus_game_window = focus_game_window
         #: 首帧自检等一次性钩子；由装配层提供，本类不关心它做什么。
         self._on_frame = on_frame
+        self._window_diagnostic = window_diagnostic
+        self._window_missing = False
+        self._last_window_hwnd = None
         #: 这一段截图故障说过了没有。**每帧刷一行的话，人回来看到的是几千行
         #: 同样的话，真正的线索被冲掉**；而闩不复位的话，第二段故障就彻底静默了。
         self._capture_warned = False
@@ -109,6 +113,14 @@ class CaptureLoopStep:
         import time
 
         self._clock = clock or (lambda: time.monotonic() * 1000.0)
+
+    def _describe_window(self, hwnd: int) -> str:
+        if self._window_diagnostic is None:
+            return "未装配窗口环境诊断"
+        try:
+            return self._window_diagnostic(hwnd)
+        except Exception as exc:  # 诊断失败不能改变主循环行为
+            return f"窗口环境诊断失败：{type(exc).__name__}: {exc}"
 
     def _note_memory_pressure(self, exc: BaseException) -> None:
         """内存不足：先回收一次，再按间隔记一条——**不暂停**。
@@ -156,8 +168,18 @@ class CaptureLoopStep:
         try:
             hwnd = self._find_window(self._window_titles)
             if hwnd is None:
+                if not self._window_missing:
+                    logger.warning("窗口未找到：配置标题=%s；本帧未截图、未执行鼠标操作", self._window_titles)
+                    self._window_missing = True
                 self._controller.pause("pause_game_window_not_found")
                 return None
+
+            if self._window_missing:
+                logger.info("窗口恢复：hwnd=%s；%s", hwnd, self._describe_window(hwnd))
+                self._window_missing = False
+            elif hwnd != self._last_window_hwnd and self._window_diagnostic is not None:
+                logger.info("窗口采集环境：%s", self._describe_window(hwnd))
+            self._last_window_hwnd = hwnd
 
             if self._focus_game_window:
                 self._ensure_foreground(hwnd)
@@ -168,7 +190,7 @@ class CaptureLoopStep:
             return None
         except Exception as exc:  # noqa: BLE001 - 工作线程绝不能崩
             self._controller.pause("pause_tick_error")
-            logger.exception("找窗口或切前台时发生异常：%s", exc)
+            logger.exception("找窗口或切前台时发生异常：配置标题=%s；%s", self._window_titles, exc)
             return None
 
         began = time.perf_counter()
@@ -194,9 +216,9 @@ class CaptureLoopStep:
             if not self._capture_warned:
                 self._capture_warned = True
                 logger.warning(
-                    "这一帧截不到图（%s），会继续重试。锁屏、切换用户、显示器休眠或"
-                    "弹出 UAC 时都会这样，桌面回来就自动恢复——不暂停，也不用管它",
-                    exc,
+                    "这一帧截不到图：hwnd=%s；%s: %s；%s。会继续重试。"
+                    "锁屏、切换用户、显示器休眠或弹出 UAC 时都会这样，桌面回来就自动恢复——不暂停",
+                    hwnd, type(exc).__name__, exc, self._describe_window(hwnd),
                 )
             return None
         if self._capture_warned:

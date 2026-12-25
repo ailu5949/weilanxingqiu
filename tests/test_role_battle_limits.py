@@ -55,12 +55,21 @@ def _runner(引擎, *, 能降级=True, 当队长=True) -> AutomationRunner:
     r._play_as_captain = 当队长
     r._limit_demoted = False
     r._role_switched = False
+    r._pet_mode = False
     r.换过 = []
     r.apply_role = lambda 路线: (r.换过.append(路线), setattr(引擎, "team_mode", 路线))
     return r
 
 
 class 局数闸Tests(unittest.TestCase):
+    def test_启动在首页或主城也能切换到有额度的队员(self):
+        for state in ("HOME", "MAIN_CITY"):
+            引擎 = _假引擎(TeamMode.CAPTAIN_RECRUIT, _假进度(5, 5), _假进度(0, 5))
+            r = _runner(引擎)
+            r._check_role_limits(state)
+            self.assertEqual([TeamMode.MEMBER_JOIN], r.换过)
+            self.assertEqual([], r._controller.paused)
+
     def test_队长打满且开着当队员_改当队员不暂停(self):
         引擎 = _假引擎(TeamMode.CAPTAIN_RECRUIT, _假进度(5, 5), _假进度(0, 5))
         r = _runner(引擎)
@@ -71,32 +80,32 @@ class 局数闸Tests(unittest.TestCase):
         self.assertEqual(r._controller.paused, [])
         self.assertTrue(r._limit_demoted)
 
-    def test_队长打满而没开当队员_暂停(self):
+    def test_队长打满而没开当队员_继续日常不暂停(self):
         引擎 = _假引擎(TeamMode.CAPTAIN_RECRUIT, _假进度(5, 5), _假进度(0, 5))
         r = _runner(引擎, 能降级=False)
 
         r._check_role_limits("TEAM_LOBBY_EMPTY")
 
         self.assertEqual(r.换过, [])
-        self.assertEqual(r._controller.paused, ["pause_daily_limit_reached"])
+        self.assertEqual(r._controller.paused, [])
 
-    def test_队员打满_暂停(self):
+    def test_队员打满_继续日常不暂停(self):
         """这正是实机上「设了没用」的那条路：当队长关着、只开当队员。"""
         引擎 = _假引擎(TeamMode.MEMBER_JOIN, _假进度(0, 0), _假进度(3, 3))
         r = _runner(引擎, 当队长=False)
 
         r._check_role_limits("RECRUIT_CHANNEL")
 
-        self.assertEqual(r._controller.paused, ["pause_daily_limit_reached"])
+        self.assertEqual(r._controller.paused, [])
 
-    def test_队长满了队员也满了_暂停(self):
+    def test_队长满了队员也满了_继续日常不暂停(self):
         引擎 = _假引擎(TeamMode.CAPTAIN_RECRUIT, _假进度(5, 5), _假进度(2, 2))
         r = _runner(引擎)
 
         r._check_role_limits("COOP_IDLE")
 
         self.assertEqual(r.换过, [])
-        self.assertEqual(r._controller.paused, ["pause_daily_limit_reached"])
+        self.assertEqual(r._controller.paused, [])
 
     def test_上限为零就是不限制(self):
         引擎 = _假引擎(TeamMode.MEMBER_JOIN, _假进度(0, 0), _假进度(999, 0))

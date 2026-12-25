@@ -149,6 +149,7 @@ class TemplateMatcher:
         *,
         threshold: float,
         padding: float,
+        frame_gray: np.ndarray | None = None,
     ) -> Detection | None:
         """在 `region` 四周留出 `padding` 的搜索余量做滑动匹配，模板跟随画面尺度。
 
@@ -172,12 +173,16 @@ class TemplateMatcher:
         返回的 `Detection.box` 是模板在整张 `frame` 中的精确像素框。
         返回 ``None`` 的条件与 :meth:`match` 一致（未注册、区域越界、
         模板比搜索框还大、最高分低于 `threshold`）。
+
+        `frame_gray` 是调用方已经转好的**同一帧**灰度图。同一帧要比很多个锚点时
+        必须传它——整帧转灰度比匹配本身贵得多。
         """
         raw_templates = self._raw_templates.get(name)
         if not raw_templates:
             return None
 
-        frame_gray = pil_to_gray_ndarray(frame)
+        if frame_gray is None:
+            frame_gray = pil_to_gray_ndarray(frame)
         image_height, image_width = frame_gray.shape
         left, top, right, bottom = region.to_pixels(image_width, image_height)
 

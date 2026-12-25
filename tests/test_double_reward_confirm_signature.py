@@ -57,6 +57,20 @@ from wechat_helper.workflow import build_page_recognizer
 }
 
 
+class 窗口比例歪了也认得出Tests(unittest.TestCase):
+    """2026-12-16 02:38：窗口被拖成 650x1190（0.5462），拉伸后「双倍券文字」只有 0.848 差 0.002，
+    确认框认不出而暂停。给该锚点补了一份拉伸后的取材。两张都是实机帧，没有留出集。"""
+
+    def test_两张实机帧都认得出(self):
+        from wechat_helper.page_signatures import AnchorPageClassifier, build_anchor_matcher, load_page_signatures
+
+        sigs = load_page_signatures()
+        c = AnchorPageClassifier(sigs, build_anchor_matcher(sigs, screenshot_root=根 / "用户游戏截图"))
+        for name in ("双倍3_650x1190拉伸成598x1116.png", "双倍4_649x1190实机确认框.png"):
+            f = Image.open(根 / "用户游戏截图" / name).convert("RGB").resize((598, 1116), Image.LANCZOS)
+            self.assertEqual(c.classify(f).state, 状态, name)
+
+
 class 两种窗口尺寸都要认得出Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -137,7 +151,8 @@ class 新锚点没有把别的页面罩进来Tests(unittest.TestCase):
 
     def _扫(self):
         for p in sorted((根 / "用户游戏截图").rglob("*.png")):
-            if p.name.startswith("双倍"):
+            # 使用者 2026-12-16 的实机帧：649×1190 拉伸的真·确认框（正例，见 test_card_1216）。
+            if p.name.startswith("双倍") or p.name == "ScreenShot_2026-12-16_085005_317.png":
                 continue
             yield p
 

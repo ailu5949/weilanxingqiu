@@ -36,6 +36,12 @@ _EXPECTED_STATE_FILES = (
     ("MAIN_CITY", "Windows图1_主城合作模式入口.png"),
     ("COOP_IDLE", "Windows图2_合作模式待机.png"),
     ("TEAM_LOBBY_EMPTY", "Windows图3_组队大厅.png"),
+    ("PET_LOBBY_EMPTY", "保卫宠物/队长空大厅_宠物币2800.png"),
+    ("PET_TEAM_READY", "保卫宠物/待匹配_队友已进来.png"),
+    ("PET_MEMBER_WAITING", "保卫宠物/队员待准备_宠物币0.png"),
+    ("PET_RESULT", "保卫宠物/战斗结束.png"),
+    # 每天第一次进保卫宠物弹的「本周Buff」。只有一个弹框的取材，没有留出集。
+    ("PET_WEEKLY_BUFF", "保卫宠物/本周Buff弹框_实机帧.png"),
     ("INVITE_DIALOG", "Windows图4_邀请列表.png"),
     # 邀请窗的「好友」页签：与「推荐」页签共用弹框标题与右边那颗「一键邀请」，
     # 唯一的区分度是左边那颗（发布招募 / 公会招募）。两页要做的事完全不同，
@@ -87,6 +93,14 @@ _EXPECTED_STATE_FILES = (
     ("GUILD_DONATE", "工会任务/工会任务​-每日捐献右侧两次钻石捐献完成.png"),
     ("GUILD_BARGAIN", "工会任务/工会任务​-右下角美人鱼砍价完成后，直接返回，不要点我要购买.png"),
     ("GUILD_REWARD", "工会任务/工会任务​-完成公会任务后，点开工会任务弹窗，宝箱领取成功弹窗，点空白处关闭.png"),
+    # 迷宫寻宝（实机 2026-12-18）。
+    ("MAZE_HALL", "迷宫寻宝/02_远征大厅.png"),
+    ("MAZE_HOME", "迷宫寻宝/14_探索页.png"),
+    ("MAZE_TASKS", "迷宫寻宝/06_任务页.png"),
+    ("MAZE_GIFT", "迷宫寻宝/16_礼包.png"),
+    ("MAZE_REWARD", "迷宫寻宝/07_领取任务奖励后.png"),
+    ("MAZE_REWARD_TRACK", "迷宫寻宝/38_奖励页.png"),
+    ("MAZE_THORN", "迷宫寻宝/ScreenShot_2026-12-18_124146_857.png"),
     ("GUILD_TASK_REWARD_TOOLTIP", "工会任务/宝箱未解锁_任务奖励说明.png"),
     ("BOSS_CHEST", "Windows图8_宝箱奖励.png"),
     ("VICTORY_RESULT", "Windows图9_胜利结算.png"),
@@ -128,8 +142,15 @@ _EXPECTED_STATE_FILES = (
     ("MINE_DETAIL", "矿鼠之家/挖矿详情.png"),
     ("FRIEND_MINE_DETAIL", "好友喂养/好友矿场_挖矿详情框_被认成宝箱.png"),
     ("KICKED_OFFLINE", "顶号重连/被顶号提示.png"),
+    ("NETWORK_RECONNECT_PROMPT", "断线重连/多次重连失败提示.png"),
     ("LOGIN_ANNOUNCEMENT", "顶号重连/登录页公告.png"),
     ("LOGIN_PAGE", "顶号重连/登录页进入游戏.png"),
+    # 主线历史关卡（自动推主线）。
+    ("CAMPAIGN_LIST", "历史关卡/选关列表_357.png"),
+    ("CAMPAIGN_INFO", "历史关卡/关卡详情_356.png"),
+    ("CAMPAIGN_REWARD", "历史关卡/留出_恭喜获得_盖在列表.png"),
+    ("CAMPAIGN_BATTLE", "历史关卡/留出_234506.png"),
+    ("MAIN_DEFEAT", "历史关卡/主线失败_472.png"),
     ("MINE_NO_COMPASS", "矿鼠之家/没有任何罗盘.png"),
     # 兑换黄金罗盘那条支线的两页，都是盖在矿区页之上的弹框。
     (
@@ -201,8 +222,11 @@ class LoadPageSignaturesTests(unittest.TestCase):
         """断言状态集合而不是数量：新增页面不应仅因计数变化就弄坏测试。"""
         signatures = load_page_signatures()
 
+        # `resolves_to` 的签名是别的页面的另一种版式，由各自的测试覆盖。
         self.assertEqual(
-            sorted(signatures), sorted(state for state, _file in _EXPECTED_STATE_FILES)
+            sorted(name for name, item in signatures.items() if item.resolves_to is None),
+            # 主线胜利页还没有实机样本。
+            sorted([state for state, _file in _EXPECTED_STATE_FILES] + ["MAIN_VICTORY"]),
         )
 
     def test_every_state_has_at_least_two_anchors(self):

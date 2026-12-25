@@ -60,6 +60,7 @@ _PACE_ATTEMPTS = "连点几下没进队就歇"
 _PACE_REST = "歇多少秒再抢"
 _PACE_SPEED = "点击速度"
 _ACCEPT_INVITE = "接受战斗邀请"
+_PET_FIRST = "先打保卫宠物"
 _SKILL_ORDER = "技能优先级"
 _MERGE_RULES = "英雄合成规则"
 #: 队长这一轮用哪几种方式招人。住在**用户设置的角色小节**里，不在方案文件里——
@@ -84,6 +85,15 @@ _NO_CARRY = "（不用）"
 _MERGE_PRIORITY = MERGE_PRIORITY_KEY
 _MERGE_PRIORITY_LEGACY = MERGE_PRIORITY_LEGACY_KEY
 _MOUNT_PLAN = "坐骑技能波次"
+_MECH_PLAN = "机关技能"
+_MECH_GUARD = "开局保护秒数"
+_MECH_BELOW = "城墙血量低于"
+_MECH_DROP = "十秒内掉血超过"
+#: 技能名 → 缺省触发条件（与出厂方案一致）。
+_MECH_DEFAULTS = {
+    "爆燃改装": (0.95, 0.03),
+    "定格时钟": (0.60, 0.10),
+}
 
 _ROLE_CAPTAIN = "队长"
 _ROLE_MEMBER = "队员"
@@ -179,6 +189,13 @@ class CoopPage(QWidget):
                 _ENABLED,
                 "启用合作模式",
                 "这一整块要不要跑。将来别的活动各占一节，届时可以只开某一项",
+            )
+        )
+        box.addLayout(
+            self._switch_row(
+                _PET_FIRST,
+                _PET_FIRST,
+                "宠物币打满后转打合作，第二天再先打它；打的局不算进每天局数",
             )
         )
         box.addLayout(
@@ -409,6 +426,7 @@ class CoopPage(QWidget):
             self._switches[_ACCEPT_INVITE].setChecked(
                 bool(coop.get(_ACCEPT_INVITE, False))
             )
+            self._switches[_PET_FIRST].setChecked(bool(coop.get(_PET_FIRST, False)))
             for section in self._role_widgets.values():
                 section.reload_from_document()
         finally:
@@ -564,6 +582,7 @@ class RoleSection(QWidget):
         self._merge_tab = self._build_merge_tab()
         self._sub_tabs.addTab(self._merge_tab, "英雄合成规则")
         self._sub_tabs.addTab(self._build_mount_tab(), "坐骑技能")
+        self._sub_tabs.addTab(self._build_mechanism_tab(), "机关技能")
         body.addWidget(self._sub_tabs, stretch=1)
         outer.addWidget(self._body, stretch=1)
 
@@ -898,6 +917,130 @@ class RoleSection(QWidget):
             spin.setValue(int(value) if isinstance(value, int) and value > 0 else 0)
         self._refresh_mount_note()
 
+    def _build_mechanism_tab(self) -> QWidget:
+        """机关技能：战斗页左侧两颗圆图标（爆燃改装、定格时钟），按城墙血量放。
+
+        每个技能一行：开关 + 两个触发条件（血量低于 X%、十秒内掉血超过 Y%，满足
+        任一就放）。**两个开关都关 = 整节不写 = 一个都不放**，与配置文件的
+        「整节可缺」一致。定格时钟每局只能放一次（放了图标就消失）。
+        """
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(10, 10, 10, 10)
+        box.setSpacing(8)
+        how = QLabel(
+            "战斗页左侧有两颗圆形机关技能：爆燃改装（有冷却）、定格时钟（每局只能放一次）。"
+            "程序读下方的城墙血条：血量低于设定值，或者十秒内掉血超过设定值，满足任一就放。"
+            "没勾选的技能不放。阈值是估的、还没经过大量实战验证，建议先看日志里"
+            "「放机关技能」那一行再微调。"
+        )
+        how.setProperty("role", "dim")
+        how.setWordWrap(True)
+        box.addWidget(how)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(4, 1)
+        self._mech_switch = {}
+        self._mech_below = {}
+        self._mech_drop = {}
+        for row, (skill, (below, drop)) in enumerate(_MECH_DEFAULTS.items()):
+            sw = Switch()
+            sw.toggled.connect(lambda _on, s=skill: self._on_mech_changed(s))
+            self._mech_switch[skill] = sw
+            grid.addWidget(sw, row, 0)
+            name = QLabel(skill)
+            name.setFixedWidth(90)
+            grid.addWidget(name, row, 1)
+            sb = Spin()
+            sb.setRange(1, 100)
+            sb.setPrefix("城墙血量低于 ")
+            sb.setSuffix(" %")
+            sb.setFixedWidth(190)
+            sb.valueChanged.connect(lambda _v, s=skill: self._on_mech_changed(s))
+            self._mech_below[skill] = sb
+            grid.addWidget(sb, row, 2)
+            sd = Spin()
+            sd.setRange(1, 100)
+            sd.setPrefix("十秒内掉血超过 ")
+            sd.setSuffix(" %")
+            sd.setFixedWidth(210)
+            sd.valueChanged.connect(lambda _v, s=skill: self._on_mech_changed(s))
+            self._mech_drop[skill] = sd
+            grid.addWidget(sd, row, 3)
+        box.addLayout(grid)
+
+        guard_row = QHBoxLayout()
+        guard_row.addWidget(QLabel("开局保护"))
+        self._mech_guard = Spin()
+        self._mech_guard.setRange(0, 300)
+        self._mech_guard.setSuffix(" 秒")
+        self._mech_guard.setFixedWidth(110)
+        self._mech_guard.valueChanged.connect(lambda _v: self._on_mech_changed(None))
+        guard_row.addWidget(self._mech_guard)
+        guard_row.addWidget(QLabel("开局这么久内不放（刚开局怪少、血条还在变化）"))
+        guard_row.addStretch(1)
+        box.addLayout(guard_row)
+
+        self._mech_note = QLabel("")
+        self._mech_note.setProperty("role", "dim")
+        self._mech_note.setWordWrap(True)
+        box.addWidget(self._mech_note)
+        box.addStretch(1)
+        return page
+
+    def _on_mech_changed(self, _skill) -> None:
+        """把界面状态整体写回方案。两个技能都没勾 = 删掉整节。"""
+        if self._loading:
+            return
+        plan: dict = {}
+        for skill, sw in self._mech_switch.items():
+            if sw.isChecked():
+                plan[skill] = {
+                    _MECH_BELOW: round(self._mech_below[skill].value() / 100, 4),
+                    _MECH_DROP: round(self._mech_drop[skill].value() / 100, 4),
+                }
+        if plan:
+            plan[_MECH_GUARD] = self._mech_guard.value()
+            self._preset[_MECH_PLAN] = plan
+        else:
+            self._preset.pop(_MECH_PLAN, None)
+        self._refresh_mech_note()
+        self.changed.emit()
+
+    def _refresh_mech_note(self) -> None:
+        self._mech_note.setText(self.mechanism_summary())
+
+    def mechanism_summary(self) -> str:
+        plan = self._preset.get(_MECH_PLAN) or {}
+        on = [s for s in _MECH_DEFAULTS if isinstance(plan.get(s), dict)]
+        if not on:
+            return "一个都没勾 = 这一局不放任何机关技能。"
+        return "会放：" + "，".join(on) + "。"
+
+    def mechanism_controls(self) -> dict:
+        """供测试取用：开关、两个阈值框、开局保护框。"""
+        return {
+            "switch": dict(self._mech_switch),
+            "below": dict(self._mech_below),
+            "drop": dict(self._mech_drop),
+            "guard": self._mech_guard,
+        }
+
+    def _reload_mechanism(self) -> None:
+        plan = self._preset.get(_MECH_PLAN) or {}
+        for skill, (below, drop) in _MECH_DEFAULTS.items():
+            rule = plan.get(skill) if isinstance(plan, dict) else None
+            on = isinstance(rule, dict)
+            rule = rule if on else {}
+            self._mech_switch[skill].setChecked(on)
+            self._mech_below[skill].setValue(round(float(rule.get(_MECH_BELOW, below)) * 100))
+            self._mech_drop[skill].setValue(round(float(rule.get(_MECH_DROP, drop)) * 100))
+        guard = plan.get(_MECH_GUARD, 20) if isinstance(plan, dict) else 20
+        self._mech_guard.setValue(int(guard) if isinstance(guard, (int, float)) else 20)
+        self._refresh_mech_note()
+
     def _build_merge_tab(self) -> QWidget:
         page = QWidget()
         box = QVBoxLayout(page)
@@ -1017,13 +1160,23 @@ class RoleSection(QWidget):
         self._main_carry.currentTextChanged.connect(self._on_main_carry_changed)
         carry_row.addWidget(self._main_carry)
         carry_note = QLabel(
-            "场上还没有 3 星主C时先合高星，尽快凑出两个 3 星（第一个 3 星不是主C时，"
-            "第二个一定是主C）；有了就回到下面的合成优先级。开了「需要相连」的英雄仍从最低星合起"
+            "场上还没有 3 星主C时，先合2星升3星，其次合1星；3星对子不会为了冲三星而提前。"
+            "有了三星主C就回到下面的合成优先级。开了「需要相连」的英雄仍从最低星合起"
         )
         carry_note.setProperty("role", "dim")
         carry_note.setWordWrap(True)
         carry_row.addWidget(carry_note, stretch=1)
         box.addLayout(carry_row)
+
+        copy_row = QHBoxLayout()
+        copy_row.addWidget(QLabel("幻洛基复制"))
+        self._loki_copy = Switch()
+        self._loki_copy.toggled.connect(lambda on: self._set_rule("幻洛基复制", on))
+        copy_row.addWidget(self._loki_copy)
+        copy_note = QLabel("开启：优先复制同星主C；关闭：把幻洛基当普通洛基，按洛基规则合成和变身。")
+        copy_note.setWordWrap(True)
+        copy_row.addWidget(copy_note, stretch=1)
+        box.addLayout(copy_row)
 
         enough_row = QHBoxLayout()
         enough_label = QLabel("主C攒够后停合")
@@ -1186,9 +1339,11 @@ class RoleSection(QWidget):
             if self._is_member:
                 self._reload_layers()
             self._reload_mount()
+            self._reload_mechanism()
             self._hero_table.reload()
             self._reload_main_carry()
             self._reload_carry_enough()
+            self._loki_copy.setChecked(self._rules().get("幻洛基复制", True))
         finally:
             self._loading = False
 
@@ -1199,6 +1354,9 @@ class RoleSection(QWidget):
             for item in self._section().get(_SKILL_ORDER, [])
             if isinstance(item, str)
         )
+
+    def loki_copy_switch(self) -> Switch:
+        return self._loki_copy
 
     def _reload_order(self) -> None:
         rules = self._rules()

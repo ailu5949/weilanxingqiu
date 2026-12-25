@@ -21,7 +21,7 @@ import datetime as dt
 import logging
 
 from license_protocol import errors
-from wechat_helper.license import state
+from wechat_helper.license import state, trial_auto
 from wechat_helper.paths import is_frozen
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,10 @@ class LicenseGate:
     def refresh(self, purpose: str) -> state.Decision:
         """打开软件（`open`）、按 F8（`start`）、心跳（`heartbeat`）三处共用。"""
         cached = self._store.load()
+        # 免卡试用包：**从没激活过**（本地没有授权缓存）才走试用；激活过的授权
+        # 到期了就是到期，不会退回试用。正式包里 `trial_auto.DAYS is None`，此处不触发。
+        if cached is None and trial_auto.enabled():
+            return trial_auto.evaluate(self._clock())
         payload = (cached or {}).get("payload") or {}
         code, mid = payload.get("code"), payload.get("machine_id")
 
@@ -88,6 +92,14 @@ class LicenseGate:
             )
 
         d = self._判(reply)
+        if reply is None and d.status is state.LicenseStatus.宽限中 \
+                and self._store.clock_rolled_back(self._clock()):
+            # 联不上服务器、本机时钟又比见过的最晚时刻还早：调回系统时间可以让
+            # 断网宽限永远不过期，这里不放行。
+            return state.Decision(
+                state.LicenseStatus.失效,
+                "本机时间早于上次联网时间，请把系统时间调回正确值并联网后重试",
+            )
         if d.status is state.LicenseStatus.有效 and reply:
             self._记下(reply)
         elif d.error_code in 作废类错误:

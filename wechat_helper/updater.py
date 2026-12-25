@@ -400,5 +400,25 @@ def apply_pending_on_start(root: Path, current_version: str, confirm=None) -> bo
 
 
 def can_self_update() -> bool:
-    """只有打包版能自己更新；源码模式只提示。"""
-    return bool(getattr(sys, "frozen", False))
+    """只有打包版能自己更新；源码模式只提示。
+
+    免卡试用包在**没激活**时不自更新（服务器上登记的是正式包，换上去试用就没了）；
+    输入有效激活码之后本地有授权缓存，就与正式包一样自更新。
+    """
+    from wechat_helper.license import trial_auto
+
+    if not getattr(sys, "frozen", False):
+        return False
+    if not trial_auto.enabled():
+        return True
+    return _has_license_cache()
+
+
+def _has_license_cache() -> bool:
+    try:
+        from wechat_helper.license.store import LicenseStore
+        from wechat_helper.paths import runtime_root
+
+        return LicenseStore(runtime_root() / "config" / "授权.json").load() is not None
+    except Exception:  # noqa: BLE001
+        return False

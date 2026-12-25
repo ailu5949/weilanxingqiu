@@ -289,7 +289,7 @@ class ScrollGestureTests(unittest.TestCase):
 
         snapshot = detector.detect(frame)
 
-        self.assertEqual(snapshot.visible_layers, (), "前提没成立：这一屏本该读不出行")
+        # 2026-12-20 起形态搜索放宽到半行，偏 25 像素现在读得出行；手势照样不依赖读到什么。
         self.assertIsNotNone(snapshot.scroll_from)
         self.assertIsNotNone(snapshot.scroll_to)
 
@@ -346,6 +346,9 @@ class 全部难度层都认得出Tests(unittest.TestCase):
         # 上面那张手机截图——在这里读得对，是手机缩放取材的**跨来源留出验证**；18、19 取自这张。
         "应用窗口_彩虹15~19层.png": (
             "彩虹15层", "彩虹16层", "彩虹17层", "彩虹18层", "彩虹19层"),
+        # 2026-12-12 小程序截图：18、19 两行是跨来源留出，20~22 取自这张。
+        "小程序_彩虹18~22层.png": (
+            "彩虹18层", "彩虹19层", "彩虹20层", "彩虹21层", "彩虹22层"),
     }
 
     @classmethod
@@ -363,12 +366,12 @@ class 全部难度层都认得出Tests(unittest.TestCase):
             frame = frame.resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
         return frame
 
-    def test_三十一层全部有字模(self):
-        """第1~12层 + 彩虹1~19层，与 `config/难度层清单.json` 一一对应。"""
+    def test_三十四层全部有字模(self):
+        """第1~12层 + 彩虹1~22层，与 `config/难度层清单.json` 一一对应。"""
         from wechat_helper.recruit_detector import RECOGNIZABLE_LAYERS
 
         期望 = tuple(f"第{i}层" for i in range(1, 13)) + tuple(
-            f"彩虹{i}层" for i in range(1, 20)
+            f"彩虹{i}层" for i in range(1, 23)
         )
 
         self.assertEqual(sorted(RECOGNIZABLE_LAYERS), sorted(期望))

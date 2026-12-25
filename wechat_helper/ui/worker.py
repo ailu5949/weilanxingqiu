@@ -59,6 +59,7 @@ class AutomationWorker(QThread):
         step = assembled.step
         self.assembled.emit()
         logger.info("组队路线：%s", config.team_mode.value)
+        logger.info("战斗节奏：%s；幻洛基复制：%s", config.describe_battle_pace(), "开启" if config.merge_rules.loki_copy_enabled else "关闭")
         # 与控制台入口 `app.run_resident()` 同一份判据（`misc_tasks.active`）：
         # 杂项任务开着时本次运行整块跳过合作模式，这是重大行为改变，两个入口
         # 都要说，否则从配置界面跑起来的人看不到这一句。
@@ -84,10 +85,11 @@ class AutomationWorker(QThread):
                     # **带上动作名**，与控制台入口那句一致，见 `app.run_resident`。
                     time.sleep(
                         config.next_post_action_delay_seconds(
-                            report.intent.action if report.intent is not None else None
+                            report.intent.action if report.intent is not None else None,
+                            state=report.pace_state,
                         )
                     )
-                time.sleep(config.capture_interval_ms / 1000.0)
+                time.sleep(config.next_capture_interval_seconds(report.pace_state if report is not None else None))
         except Exception as exc:  # noqa: BLE001 - 线程绝不能静默退出
             # `CaptureLoopStep.run_once` 已经兜住了 tick 内部的异常，能到这里的是它
             # 之外的意外。静默退出的表现是「界面显示运行中但什么都不发生」，比崩掉

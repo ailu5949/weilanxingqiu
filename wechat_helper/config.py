@@ -37,9 +37,13 @@ from wechat_helper.policy.skill_policy import SkillPriority, parse_skill_priorit
 from wechat_helper.policy.relogin_policy import MAX_WAIT_MINUTES, ReloginSettings
 from wechat_helper.policy.transform_policy import MAX_TRANSFORMS_PER_BATTLE, TransformSettings
 from wechat_helper.policy.arena_policy import ArenaSettings
+from wechat_helper.policy.campaign_policy import (
+    CampaignSettings, MODE_HISTORY, MODES, SkillTrigger, TRIGGER_OFF, TRIGGERS,
+)
 from wechat_helper.policy.guild_policy import MAX_BARGAIN_HOUR
 from wechat_helper.paths import runtime_root, writable_path
 from wechat_helper.vision import Region
+from wechat_helper.battle_pace import BattlePace, parse_battle_pace, delay_key, is_battle_state, summon_actions
 
 
 class ConfigError(Exception):
@@ -171,6 +175,21 @@ class GuildSettings:
     #: 同一件商品，砍得越晚价格越低，所以使用者要能把自己这一刀留到晚上
     #: （2026-10-06）。判定见 `policy.guild_policy.bargain_due`。
     bargain_after_hour: int = 0
+    #: 迷宫寻宝（公会 → 远征大厅，使用者 2026-12-18）。**只领奖励，不走格子、不打怪**。
+    #: 领任务奖励：任务页里金黄的「领取」逐条点。
+    maze_tasks: bool = False
+    #: 领礼包：探索补给里免费的那两份（每日福利；每日特权礼需要广告会员）。
+    maze_gift: bool = False
+    #: 迷宫寻宝检查间隔（分钟）。行动力每小时回 1 点，任务与礼包每天刷新。
+    maze_interval_minutes: int = 120
+    #: 自动探索：翻开地图上没翻开的方块把行动力花掉（每块 1 点），遇荆棘先「请求互助」。
+    #: 不点怪、不走格子之外的东西。缺省关。
+    maze_explore: bool = False
+    #: 每一趟最多翻几块。
+    maze_explore_max: int = 10
+    #: 广告会员：取自用户设置**顶层**的「广告会员」（全局开关，不属于这一节），
+    #: 由 `load_runtime_config` 并进来，好让工会流程拿得到。会员可点广告按钮快速领取。
+    ad_member: bool = False
 
 
 @dataclass(frozen=True)
@@ -450,6 +469,8 @@ class RuntimeConfig:
     #: （雷电的顶层窗口标题是「雷电模拟器」，游戏名只是它画在标签页上的字，
     #: `GetWindowTextW` 读不到）。两个都开着时按这里的先后定，不按窗口 z 序
     #: ——否则「今天抓到哪一个」全看运气，而抓错的那个宽高比完全不同。
+    #: 抖音版系统标题是「小游戏」：配置含本游戏名但未命中时，窗口层通过
+    #: 同PID或douyin.exe程序身份确认可见小游戏，不要求用户添加宽泛标题。
     window_titles: tuple[str, ...]
     #: 各窗口客户区要裁掉的一圈 `(左, 上, 右, 下)`，按标题子串匹配；缺省不裁。
     #:
@@ -580,6 +601,9 @@ class RuntimeConfig:
     daily_compass_file: Path
     #: 日常任务（目前只有矿鼠之家）。与合作模式并列，可以只开其中一个。
     daily_tasks: DailyTaskSettings
+    #: 广告会员（用户设置顶层，全局开关；可缺省 = 否）：会员可以点任何广告的快捷按钮
+    #: 直接领奖励而不看广告。眼下只有迷宫礼包的「每日特权礼」用到它。
+    ad_member: bool = False
     #: 杂项任务。**可整节缺**（= 整块关掉）。它 `active` 时本次运行整块跳过合作模式。
     misc_tasks: MiscTaskSettings = MiscTaskSettings()
     #: 「变身术」一节（账号能力：有没有、每局几次、能变几星）。可缺省 = 原来的行为。
@@ -588,8 +612,12 @@ class RuntimeConfig:
     relogin: ReloginSettings = ReloginSettings()
     #: 画面规格：「小程序窗口」（默认）或「9:16应用窗口」（`frame_profile`）。
     frame_profile: str = "小程序窗口"
+    #: 小程序窗口的宽高比偏离标准时自动把窗口拉回（默认开）。运行时配置可缺省。
+    auto_fix_window_aspect: bool = True
     #: 竞技场对战（用户设置「竞技场」一节）。整节可缺 = 关。
     arena: ArenaSettings = ArenaSettings()
+    #: 自动推主线历史关卡（用户设置「历史关卡」一节）。整节可缺 = 关。
+    campaign: CampaignSettings = CampaignSettings()
     #: 按角色拆开的每天最多局数（队长局数／队员局数），0 表示不限制。`daily_battle_limit`
     #: 是旧字段，值等于队长局数，只为不动老调用方。
     captain_battle_limit: int = 0
@@ -603,6 +631,10 @@ class RuntimeConfig:
     #: 摆在最后是 dataclass 的硬要求（带默认值的字段必须排在没默认值的后面），
     #: 不是按重要性排的。
     verbose_log: bool = False
+    battle_pace: BattlePace = field(default_factory=BattlePace)
+    #: 「合作模式 → 先打保卫宠物」：先打保卫宠物（只有入口不同，见 `pet_mode`），
+    #: 宠物币打满后转打合作模式，跨天再从保卫宠物开始。
+    pet_first: bool = False
 
     @property
     def active_role(self) -> str:
@@ -616,17 +648,19 @@ class RuntimeConfig:
         """
         return _active_role(self.team_mode)
 
-    def next_post_action_delay_seconds(self, action: str | None = None) -> float:
+    def next_post_action_delay_seconds(self, action: str | None = None, *, state: str | None = None) -> float:
         """取一次「点击后等待多久」（秒），在配置区间内随机。
 
         两端相等时恒定返回该值，因此想固定节奏只需把 min/max 设成一样。
 
-        **只有招募频道那颗「加入」按倍率缩放**（`join_pace.click_speed`）：抢队想
-        快一点是队员路线自己的事，别处的点击（战斗、收矿、洗炼）节奏不该跟着变。
-        判断放在这里**一份**——两条主循环各自 sleep 一次，规则写在两边必然漂移。
+        战斗节奏里的独立区间优先；未覆盖的动作仍沿用全局值及原有倍率。
+        两条运行入口都调用本方法，招募速度与准备召唤倍率维持原语义。
 
         `action` 缺省时不缩放，老调用方行为一字不变。
         """
+        override = self.battle_pace.delays.get(delay_key(action, state))
+        if override is not None:
+            return random.randint(*override) / 1000.0
         base = random.randint(
             self.post_action_delay_min_ms, self.post_action_delay_max_ms
         ) / 1000.0
@@ -645,6 +679,30 @@ class RuntimeConfig:
         if action != ACTION_JOIN_TEAM:
             return base
         return base * self.join_pace.delay_scale
+
+    def next_capture_interval_seconds(self, state: str | None = None) -> float:
+        interval = self.battle_pace.capture_interval_ms
+        return (interval if interval is not None and is_battle_state(state) else self.capture_interval_ms) / 1000.0
+
+    def action_cooldown_for(self, action: str, state: str | None = None, *, default_seconds: float | None = None) -> float:
+        cooldown = self.battle_pace.summon_cooldown_ms
+        if cooldown is not None and is_battle_state(state) and action in summon_actions():
+            return cooldown / 1000.0
+        return self.action_cooldown_seconds if default_seconds is None else default_seconds
+
+    def describe_battle_pace(self) -> str:
+        parts = [f"{key}={low}~{high}" for key, (low, high) in self.battle_pace.delays.items()]
+        if self.battle_pace.capture_interval_ms is not None:
+            parts.append(f"截图间隔={self.battle_pace.capture_interval_ms}毫秒")
+        if self.battle_pace.summon_cooldown_ms is not None:
+            parts.append(f"召唤冷却={self.battle_pace.summon_cooldown_ms}毫秒")
+        for key, value in (("宝箱关闭等待", self.battle_pace.chest_wait_ms),
+                           ("准备阶段最长", self.battle_pace.ready_max_ms)):
+            if value is not None:
+                parts.append(f"{key}={value}毫秒")
+        if self.battle_pace.ready_fill_only:
+            parts.append("准备阶段招满即开战：开启")
+        return "；".join(parts) if parts else "全部沿用原有等待"
 
 
 @dataclass(frozen=True)
@@ -689,6 +747,13 @@ def _parse_window_titles(value: object) -> tuple[str, ...]:
             )
         titles.append(item.strip())
     return tuple(titles)
+
+
+def _optional_bool(data: dict, key: str, default: bool) -> bool:
+    value = data.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"运行时配置中的 {key} 必须是布尔值")
+    return value
 
 
 def _parse_client_insets(value: object) -> dict[str, tuple[int, int, int, int]]:
@@ -776,6 +841,49 @@ _DIFFICULTY_LAYER_PATTERN = re.compile(r"^(第\d+层|彩虹\d+层)$")
 
 #: 方案里那一节的键名。
 _MOUNT_PLAN_KEY = "坐骑技能波次"
+_MECHANISM_KEY = "机关技能"
+
+
+def _parse_mechanism_plan(value: object, source: str):
+    """解析「机关技能」：按城墙血量放定格时钟／爆燃改装。**整节可缺 = 一个都不放**。
+
+    形如 ``{"爆燃改装": {"城墙血量低于": 0.95, "十秒内掉血超过": 0.03}, "定格时钟": {...},
+    "开局保护秒数": 20}``。两条触发条件任写一条或两条，满足任一即放；写了的技能才放。
+    """
+    from wechat_helper.policy.mechanism_policy import MechanismPlan, MechanismRule, SKILLS
+
+    if value is None:
+        return MechanismPlan()
+    if not isinstance(value, dict):
+        raise ConfigError(f"{source} 的「{_MECHANISM_KEY}」必须是 JSON 对象")
+
+    def ratio(raw, name, skill):
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 < raw <= 1:
+            raise ConfigError(
+                f"{source} 的「{_MECHANISM_KEY}」里「{skill}」的「{name}」必须是 0~1 之间的小数，实际是 {raw!r}"
+            )
+        return float(raw)
+
+    rules = {}
+    for skill in SKILLS:
+        raw = value.get(skill)
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{source} 的「{_MECHANISM_KEY}」里「{skill}」必须是 JSON 对象")
+        rule = MechanismRule(
+            hp_below=ratio(raw.get("城墙血量低于"), "城墙血量低于", skill),
+            hp_drop=ratio(raw.get("十秒内掉血超过"), "十秒内掉血超过", skill),
+        )
+        if rule.hp_below is None and rule.hp_drop is None:
+            raise ConfigError(f"{source} 的「{_MECHANISM_KEY}」里「{skill}」至少要写一个触发条件")
+        rules[skill] = rule
+    guard = value.get("开局保护秒数", 20)
+    if isinstance(guard, bool) or not isinstance(guard, (int, float)) or guard < 0:
+        raise ConfigError(f"{source} 的「{_MECHANISM_KEY}」里「开局保护秒数」必须是不小于 0 的数")
+    return MechanismPlan(rules=rules, opening_guard=float(guard))
 
 
 def _parse_mount_plan(value: object, source: str) -> dict[str, int]:
@@ -931,6 +1039,11 @@ def _parse_common(value: object) -> "CommonSettings":
 
 _GUILD_SECTION = "工会任务"
 _GUILD_KEYS = ("领取任务奖励", "每日捐献", "美人鱼砍价")
+#: 「迷宫寻宝」子节（2026-12-18）。**整节可缺 = 都不做**，写了的项也都可缺。
+_MAZE_KEY = "迷宫寻宝"
+_MAZE_BOOL_KEYS = ("领取任务奖励", "领取礼包", "自动探索")
+#: 用户设置顶层的「广告会员」。可缺省 = 否。
+_AD_MEMBER_KEY = "广告会员"
 #: 「砍价时间」**可缺省**（= 立即购买）：它是后加的，设成必填会让升级前写好的
 #: 配置直接起不来，与别处那条纪律一样。
 _GUILD_BARGAIN_HOUR_KEY = "砍价时间"
@@ -969,12 +1082,35 @@ def _parse_guild(value: object) -> "GuildSettings":
         raise ConfigError(
             f"用户设置的「{_GUILD_SECTION} → 检查间隔分钟」必须是 1~1440 的整数"
         )
+    迷宫 = value.get(_MAZE_KEY, {})
+    if not isinstance(迷宫, dict):
+        raise ConfigError(f"用户设置的「{_GUILD_SECTION} → {_MAZE_KEY}」必须是对象")
+    for name in _MAZE_BOOL_KEYS:
+        if name in 迷宫 and not isinstance(迷宫[name], bool):
+            raise ConfigError(
+                f"用户设置的「{_GUILD_SECTION} → {_MAZE_KEY} → {name}」必须是 true 或 false"
+            )
+    探索上限 = 迷宫.get("每轮最多翻几块", 10)
+    if not _is_positive_int(探索上限) or 探索上限 > 60:
+        raise ConfigError(
+            f"用户设置的「{_GUILD_SECTION} → {_MAZE_KEY} → 每轮最多翻几块」必须是 1~60 的整数"
+        )
+    迷宫间隔 = 迷宫.get("检查间隔分钟", 120)
+    if not _is_positive_int(迷宫间隔) or 迷宫间隔 > 1440:
+        raise ConfigError(
+            f"用户设置的「{_GUILD_SECTION} → {_MAZE_KEY} → 检查间隔分钟」必须是 1~1440 的整数"
+        )
     return GuildSettings(
         claim_tasks=value["领取任务奖励"],
         claim_interval_minutes=间隔,
         donate=value["每日捐献"],
         bargain=value["美人鱼砍价"],
         bargain_after_hour=小时,
+        maze_tasks=迷宫.get("领取任务奖励", False),
+        maze_gift=迷宫.get("领取礼包", False),
+        maze_interval_minutes=迷宫间隔,
+        maze_explore=迷宫.get("自动探索", False),
+        maze_explore_max=探索上限,
     )
 
 
@@ -1263,6 +1399,9 @@ def _parse_merge_rules(value: object) -> MergeRules:
     if not isinstance(enough_star, int) or isinstance(enough_star, bool) or not 1 <= enough_star <= 4:
         raise ConfigError(f"{名} → 星级必须是 1~4 的整数")
 
+    copy_enabled = value.get("幻洛基复制", True)
+    if not isinstance(copy_enabled, bool):
+        raise ConfigError("「英雄合成规则 → 幻洛基复制」必须是true或false")
     return MergeRules(
         heroes=parsed,
         default_hero=HeroMergeRule(),
@@ -1271,6 +1410,7 @@ def _parse_merge_rules(value: object) -> MergeRules:
         main_carry=carry.strip(),
         carry_enough_count=enough_count,
         carry_enough_star=enough_star if enough_count else 0,
+        loki_copy_enabled=copy_enabled,
     )
 
 
@@ -1373,6 +1513,8 @@ class RoleSettings:
     #: 坐骑技能 → 从第几波起可以放。**没列出的技能一律不放**。
     #: 空字典（含整节缺席）等于这个功能不启用。
     mount_plan: dict[str, int] = field(default_factory=dict)
+    #: 机关技能（定格时钟、爆燃改装）按城墙血量放的规则；整节缺席 = 不放。
+    mechanism_plan: object = None
     #: 队长这一轮用哪几种方式招人。**队员恒为 `None`**——这一项来自
     #: `用户设置.json` 的角色小节，不在方案文件里，因为它不是「怎么打」
     #: 而是「怎么找人」。
@@ -1431,6 +1573,7 @@ def parse_role_preset(
             else ()
         ),
         mount_plan=_parse_mount_plan(data.get(_MOUNT_PLAN_KEY), source),
+        mechanism_plan=_parse_mechanism_plan(data.get(_MECHANISM_KEY), source),
     )
 
 
@@ -1550,6 +1693,74 @@ def _parse_arena(value: object) -> ArenaSettings:
         # 游戏里买票框写着「今日剩余 (k/5)」，一天最多 5 次。
         buy_tickets_per_day=_整数("每天买票次数", 0, 5),
         sweep=value["竞技扫荡"],
+    )
+
+
+_CAMPAIGN_SECTION = "历史关卡"
+_CAMPAIGN_KEYS = ("启用", "每关最多打几次", "最多打几局")
+#: 可缺省 = 历史关卡（加这一项之前的行为）。
+_CAMPAIGN_MODE_KEY = "推图方式"
+#: 下面这几项都可缺省 = 不领、不放。
+_CAMPAIGN_DOUBLE_KEY = "领取双倍奖励"
+_CAMPAIGN_PET_KEY = "宠物第几波全放"
+_CAMPAIGN_SKILL_KEYS = (("fire", "爆燃改装"), ("clock", "定格时钟"))
+
+
+def _parse_skill_trigger(value: object, name: str) -> SkillTrigger:
+    source = f"用户设置中的「{_CAMPAIGN_SECTION} → {name}」"
+    if value is None:
+        return SkillTrigger()
+    if not isinstance(value, dict):
+        raise ConfigError(f"{source}必须是对象")
+    when = value.get("时机", TRIGGER_OFF)
+    if when not in TRIGGERS:
+        raise ConfigError(f"{source}的「时机」只能是 {'／'.join(TRIGGERS)}，实际是 {when!r}")
+    wave = value.get("第几波", 3)
+    if isinstance(wave, bool) or not isinstance(wave, int) or not 1 <= wave <= 99:
+        raise ConfigError(f"{source}的「第几波」必须是 1~99 的整数")
+    return SkillTrigger(when, wave)
+
+
+def _parse_campaign(value: object) -> CampaignSettings:
+    """「历史关卡」（自动推主线）。**整节可缺 = 关**。写了就得写全。
+
+    选卡优先级与合成规则用合作模式当前那份方案，所以这里没有对应的项。
+    """
+    if value is None:
+        return CampaignSettings()
+    if not isinstance(value, dict):
+        raise ConfigError(f"用户设置中的「{_CAMPAIGN_SECTION}」必须是对象")
+    mode = value.get(_CAMPAIGN_MODE_KEY, MODE_HISTORY)
+    if mode not in MODES:
+        raise ConfigError(
+            f"用户设置的「{_CAMPAIGN_SECTION} → {_CAMPAIGN_MODE_KEY}」必须是"
+            + "或".join(f"「{m}」" for m in MODES)
+        )
+    optional = {"说明", _CAMPAIGN_MODE_KEY, _CAMPAIGN_DOUBLE_KEY, _CAMPAIGN_PET_KEY,
+                *(name for _, name in _CAMPAIGN_SKILL_KEYS)}
+    if set(value) - optional != set(_CAMPAIGN_KEYS):
+        raise ConfigError(
+            f"用户设置的「{_CAMPAIGN_SECTION}」必须同时含"
+            + "、".join(f"「{k}」" for k in _CAMPAIGN_KEYS) + "三项"
+        )
+    if not isinstance(value["启用"], bool):
+        raise ConfigError(f"用户设置的「{_CAMPAIGN_SECTION} → 启用」必须是 true 或 false")
+    for 键, 低, 高 in (("每关最多打几次", 1, 20), ("最多打几局", 0, 999)):
+        v = value[键]
+        if isinstance(v, bool) or not isinstance(v, int) or not 低 <= v <= 高:
+            raise ConfigError(
+                f"用户设置的「{_CAMPAIGN_SECTION} → {键}」必须是 {低}~{高} 之间的整数")
+    double = value.get(_CAMPAIGN_DOUBLE_KEY, False)
+    if not isinstance(double, bool):
+        raise ConfigError(f"用户设置中的「{_CAMPAIGN_SECTION} → {_CAMPAIGN_DOUBLE_KEY}」必须是 true/false")
+    pet = value.get(_CAMPAIGN_PET_KEY, 0)
+    if isinstance(pet, bool) or not isinstance(pet, int) or not 0 <= pet <= 99:
+        raise ConfigError(f"用户设置中的「{_CAMPAIGN_SECTION} → {_CAMPAIGN_PET_KEY}」必须是 0~99 的整数")
+    return CampaignSettings(
+        claim_double=double, pet_wave=pet,
+        **{field: _parse_skill_trigger(value.get(name), name) for field, name in _CAMPAIGN_SKILL_KEYS},
+        enabled=value["启用"], attempts_per_level=value["每关最多打几次"],
+        max_battles=value["最多打几局"], mode=mode,
     )
 
 
@@ -1706,9 +1917,19 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         if not isinstance(coop[name], bool):
             raise ConfigError(f"用户设置的「合作模式 → {name}」必须是 true 或 false")
     daily_tasks = _parse_daily_tasks(data["日常任务"], guild=data.get("工会任务"))
+    广告会员 = data.get(_AD_MEMBER_KEY, False)
+    if not isinstance(广告会员, bool):
+        raise ConfigError(f"用户设置的「{_AD_MEMBER_KEY}」必须是 true 或 false")
+    if 广告会员:
+        daily_tasks = replace(daily_tasks, guild=replace(daily_tasks.guild, ad_member=True))
     misc_tasks = _parse_misc_tasks(data.get("杂项任务"))
 
-    if not coop["启用"] and not daily_tasks.enabled and not misc_tasks.active:
+    campaign = _parse_campaign(data.get(_CAMPAIGN_SECTION))
+
+    if (
+        not coop["启用"] and not daily_tasks.enabled and not misc_tasks.active
+        and not campaign.enabled
+    ):
         # 原先这里是「合作模式关掉就报错」，理由写的是「目前只实现了合作模式
         # 这一项」。日常任务落地之后那个理由失效了：只跑采矿是个说得通的配置。
         # 杂项任务落地之后再扩一次：只做图腾洗炼同样说得通。现在拦的是
@@ -1717,7 +1938,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             f"（{TOTEM_REFORGE_RETIRED_NOTICE}）" if misc_tasks.retired_requested else ""
         )
         raise ConfigError(
-            "用户设置的「合作模式 → 启用」「日常任务 → 启用」「杂项任务」三者全是"
+            "用户设置的「合作模式 → 启用」「日常任务 → 启用」「杂项任务」「历史关卡」全是"
             f"关着的，程序没有任何事情可做。至少开一个{停用说明}"
         )
 
@@ -1738,6 +1959,14 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             "用户设置的「合作模式」里「当队长」「当队员」「接受战斗邀请」不能都是 false"
             "——那等于合作模式什么都不做。至少打开一个，或者把「合作模式 → 启用」关掉"
         )
+
+    pet_first = coop.get("先打保卫宠物", False)
+    if not isinstance(pet_first, bool):
+        raise ConfigError("用户设置的「合作模式 → 先打保卫宠物」必须是 true 或 false")
+    if pet_first and coop["启用"] and not coop["当队长"] and not coop["当队员"]:
+        # 接受战斗邀请在打保卫宠物时不走（认的是合作的难度层）。
+        raise ConfigError(
+            "「合作模式 → 先打保卫宠物」开着时，「当队长」「当队员」至少开一个")
 
     captain_limit, member_limit = _parse_battle_limits(data)
 
@@ -1767,7 +1996,14 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
             "用户设置中的「点击后等待毫秒」最短不得大于最长（两者相等表示固定延迟、不做波动）"
         )
 
+    try:
+        # 顶层优先；旧配置写在「合作模式」下面。
+        battle_pace = parse_battle_pace(data.get("战斗节奏", coop.get("战斗节奏")))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
     return {
+        "battle_pace": battle_pace,
+        "pet_first": pet_first,
         "dry_run": data["演练模式"],
         "daily_battle_limit": captain_limit,
         "captain_battle_limit": captain_limit,
@@ -1786,11 +2022,13 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
         "join_pace": _parse_join_pace(coop),
         "roles": _parse_roles(coop, path, preset_root),
         "daily_tasks": daily_tasks,
+        "ad_member": 广告会员,
         "misc_tasks": misc_tasks,
         "transform": _parse_transform(data.get(_TRANSFORM_SECTION)),
         "relogin": _parse_relogin(data.get(_RELOGIN_SECTION)),
         "frame_profile": _parse_frame_profile(data.get("画面规格")),
         "arena": _parse_arena(data.get(_ARENA_SECTION)),
+        "campaign": campaign,
     }
 
 
@@ -1913,6 +2151,7 @@ def load_runtime_config(
         team_mode=team_mode,
         claim_double_reward=user["claim_double_reward"],
         normalize_window_size=normalize_window_size,
+        auto_fix_window_aspect=_optional_bool(data, "auto_fix_window_aspect", True),
         focus_game_window=user["focus_game_window"],
         unknown_grace_seconds=float(unknown_grace_seconds),
         # **跟着当前角色走。** 这里一度写死成队长，注释挂着「队员路线尚未接入」
@@ -1922,6 +2161,7 @@ def load_runtime_config(
         # 队员方案当时配的是 2）。
         merge_rules=user["roles"][_active_role(team_mode)].merge_rules,
         coop_enabled=user["coop_enabled"],
+        pet_first=user["pet_first"],
         play_as_captain=user["play_as_captain"],
         play_as_member=user["play_as_member"],
         accept_battle_invite=user["accept_battle_invite"],
@@ -1936,13 +2176,16 @@ def load_runtime_config(
         daily_progress_file=writable_path(daily_progress_file),
         daily_compass_file=writable_path(daily_compass_file),
         daily_tasks=user["daily_tasks"],
+        ad_member=user["ad_member"],
         misc_tasks=user["misc_tasks"],
         transform=user["transform"],
         relogin=user["relogin"],
         frame_profile=user["frame_profile"],
         arena=user["arena"],
+        campaign=user["campaign"],
         post_action_delay_min_ms=user["post_action_delay_min_ms"],
         post_action_delay_max_ms=user["post_action_delay_max_ms"],
+        battle_pace=user["battle_pace"],
         **seconds_fields,
     )
 

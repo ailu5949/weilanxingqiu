@@ -123,7 +123,7 @@ def choose_skill(
     *,
     can_refresh: bool = True,
 ) -> SkillDecision:
-    """在三张卡里按优先级选一张；都不在表里时刷新一次，刷新过就选左侧第一张。
+    """在三张卡里按优先级选一张；都不在表里时刷新一次，刷新过就选认得出的第一张。
 
     `cards` **允许少于三张**：识别层认不出某一格时会把它略过（缺失的格子不会
     出现在列表里），此时就在认得出的那些里面选。缺卡确实可能漏掉一个更优的
@@ -132,7 +132,7 @@ def choose_skill(
     为 0）：那一步只需要位置，不需要知道卡片是什么技能。
 
     `can_refresh=False` 用于**满星额外技能面板**——它和常规强化面板长得几乎
-    一样，但没有刷新按钮。此时无匹配直接选左侧第一张，绝不产生刷新决策：点在
+    一样，但没有刷新按钮。此时无匹配直接选认得出的第一张，绝不产生刷新决策：点在
     一个不存在的按钮上什么都不会发生，流程会原地卡住。注意它与 `refresh_used`
     含义不同（一个是"没有这个按钮"，一个是"本局已经用掉了"），因此不会占用
     本局的刷新机会。
@@ -189,6 +189,8 @@ def choose_skill(
     # 认得出至少一张、只是都不在优先级表里，才谈得上刷新。
     if 刷得起:
         return SkillDecision("refresh", None, True, "三张卡都不在优先级表里")
-    # 兜底选左侧第一张。这里回填的 refresh_used 必须是传进来的原值——满星面板
+    # 兜底选**认得出的**第一张（使用者 2026-12-25）：左一可能正是认不出的那张，
+    # 而认得出的至少知道是什么。一张都认不出才点左一。这里回填的 refresh_used 必须是传进来的原值——满星面板
     # 压根没有刷新按钮，不能因为走了兜底就把本局那次刷新机会记成已用掉。
-    return SkillDecision("select", 0, refresh_used)
+    fallback = min((card.card_index for card in card_list), default=0)
+    return SkillDecision("select", fallback, refresh_used)

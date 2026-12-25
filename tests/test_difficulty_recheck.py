@@ -87,12 +87,12 @@ class 复核间隔Tests(unittest.TestCase):
         _打完一局(engine)
         self.assertTrue(engine.session.difficulty_filtered)
 
-    def test_被请离就立刻重新确认(self):
+    def test_被请离不重新确认(self):
         engine = _引擎(10)
         _确认一次(engine)
         engine._member_in_team = True  # noqa: SLF001
         engine._track_member_kick("RECRUIT_CHANNEL")  # noqa: SLF001
-        self.assertFalse(engine.session.difficulty_filtered)
+        self.assertTrue(engine.session.difficulty_filtered)
 
     def test_换角色就重新确认(self):
         engine = _引擎(10)

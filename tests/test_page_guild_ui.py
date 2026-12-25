@@ -58,10 +58,21 @@ class 工会任务页Tests(unittest.TestCase):
 
         self.assertEqual(
             {"领取任务奖励": True, "每日捐献": False, "美人鱼砍价": False, "砍价时间": 0,
-             "检查间隔分钟": 120},
+             "检查间隔分钟": 120,
+             "迷宫寻宝": {"领取任务奖励": False, "领取礼包": False, "检查间隔分钟": 120}},
             self.doc.data["工会任务"],
         )
         self.assertEqual(1, len(收到))
+
+    def test_迷宫寻宝三项写得回去_且不污染外层键(self):
+        页 = self._页()
+        页.set_maze(True, True, 60)
+        节 = self.doc.data["工会任务"]
+        self.assertEqual(
+            {"领取任务奖励": True, "领取礼包": True, "检查间隔分钟": 60}, 节["迷宫寻宝"])
+        self.assertFalse(any(k.startswith("迷宫:") for k in 节))
+        页.reload_from_document()
+        self.assertEqual((True, True, 60), 页.maze_values())
 
     def test_每一项都写得回去(self):
         页 = self._页()

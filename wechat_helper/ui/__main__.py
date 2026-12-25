@@ -34,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
 
+    from wechat_helper import log_file
+
+    log_file.install()
+
     # 打包版首次启动时，exe 旁边还没有 config/。**必须在读配置之前铺**，
     # 否则界面一起来就是「配置文件不存在」。源码模式下这一句什么都不做。
     from wechat_helper.first_run import ensure_user_config

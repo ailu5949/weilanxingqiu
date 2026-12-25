@@ -186,5 +186,31 @@ class 量出来的坐标要换算回实际客户区Tests(unittest.TestCase):
         self.assertEqual(want((447, 669)), scaled.visible_layers[0].point)
 
 
+    def test_加入候选的坐标也要换算回实际客户区(self) -> None:
+        """2.10.51 起引擎点的是 `join_candidates[i].point` 而不是 `join_point`；
+        候选里的坐标漏了换算，666 宽的窗口上「加入」全部点在卡片之间（实机 2026-12-24）。"""
+        from types import SimpleNamespace
+
+        from wechat_helper.policy.member_policy import JoinCandidate, RecruitSnapshot
+        from wechat_helper.runner import AutomationRunner
+
+        fake = SimpleNamespace(_client_size=(666, 1240))
+        raw = RecruitSnapshot(
+            picker_present=False,
+            join_point=(406, 855),
+            join_candidates=(JoinCandidate((406, 855), "a"), JoinCandidate((406, 612), "b")),
+        )
+
+        scaled = AutomationRunner._to_client_pixels(fake, raw)
+
+        sx, sy = 666 / 598, 1240 / 1116
+        want = lambda p: (round(p[0] * sx), round(p[1] * sy))  # noqa: E731
+        self.assertEqual(want((406, 855)), scaled.join_point)
+        self.assertEqual(
+            [want((406, 855)), want((406, 612))], [c.point for c in scaled.join_candidates]
+        )
+        self.assertEqual(["a", "b"], [c.name_crop for c in scaled.join_candidates])
+
+
 if __name__ == "__main__":
     unittest.main()

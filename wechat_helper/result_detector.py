@@ -111,6 +111,13 @@ _CHEST_BAND_RIGHT = _mirror(_CHEST_BAND_LEFT)
 #: 宝箱的分数线。实测有箱 1.000、没箱 0.266~0.294，中间空着 0.7。
 _CHEST_THRESHOLD = 0.70
 
+#: 点赞的大拇指：头像那一行最右边的圆形图标（合作结算 `Windows图9_胜利结算.png`
+#: 上取，保卫宠物结算 `34766dd2…png` 上同一位置、同一图案）。搜索带取整条头像行。
+_LIKE_SHOT = "Windows图9_胜利结算.png"
+_LIKE_BOX = Region(512 / 598, 446 / 1116, 38 / 598, 38 / 1116)
+_LIKE_BAND = Region(0.45, 0.36, 0.55, 0.11)
+_LIKE_THRESHOLD = 0.80
+
 #: 底部搜索带。按钮会在这条带子里左右挪，所以搜索范围必须横跨整幅。
 #: 上下沿实测：三种画面的黄色按钮都落在 y 0.915~0.972。
 _BOTTOM_BAND = Region(0.0, 0.895, 1.0, 0.095)
@@ -160,6 +167,7 @@ class ResultDetector:
         )
         self._matcher.register("返回文字", _crop(root, _SOURCE_SHOT, _BACK_TEXT_BOX))
         self._matcher.register("宝箱", _crop(root, _CHEST_SHOT, _CHEST_BOX_LEFT))
+        self._matcher.register("点赞", _crop(root, _LIKE_SHOT, _LIKE_BOX))
 
     def detect(self, frame: Image.Image) -> ResultSnapshot:
         chest_left, chest_right = self._chest_points(frame)
@@ -170,6 +178,7 @@ class ResultDetector:
             back_point=self._locate(frame, "返回文字", self._back_threshold),
             chest_point_left=chest_left,
             chest_point_right=chest_right,
+            like_point=self._locate(frame, "点赞", _LIKE_THRESHOLD, band=_LIKE_BAND),
         )
 
     def _chest_points(

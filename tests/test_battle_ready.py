@@ -191,5 +191,72 @@ class 决策Tests(unittest.TestCase):
         self.assertFalse(self._快照().ready_prompt)
 
 
+#: 实机 2026-11-30：点过「准备完成」、队友还没好，按钮变灰写着「等待中…」。
+_等待帧 = Path("用户游戏截图/合作补充/准备完成_等待中.png")
+
+
+class 等待中Tests(unittest.TestCase):
+    """使用者 2026-11-30：「点一次就可以了。按钮变成等待中就不需要再点了，这个时候
+    可以先做英雄合成」。灰按钮与金按钮形状相同，灰度模板分不开（0.86 对 1.00）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.detector = BattleReadyDetector()
+
+    def _frame(self, path):
+        with Image.open(path) as image:
+            return image.convert("RGB")
+
+    def test_灰按钮不算准备按钮(self):
+        self.assertFalse(self.detector.visible(self._frame(_等待帧)))
+
+    def test_灰按钮认作等待中(self):
+        self.assertTrue(self.detector.waiting(self._frame(_等待帧)))
+
+    def test_金按钮与普通战斗帧都不是等待中(self):
+        for path in (_准备帧, Path(_反例[0])):
+            with self.subTest(图=path.name):
+                self.assertFalse(self.detector.waiting(self._frame(path)))
+
+    def test_等待中先合成_不再点准备(self):
+        from wechat_helper.team_workflow import ACTION_BATTLE_READY, ACTION_MERGE
+
+        引擎 = 决策Tests()._引擎()
+        引擎._slot_point = lambda index: (10 + index, 20)
+        快照 = 决策Tests()._快照(ready_waiting=True, merge_pair=(0, 1), occupied_slots=10)
+
+        for _ in range(3):
+            意图 = 引擎.step("BATTLE", 0.95, battle=快照)
+            self.assertEqual(ACTION_MERGE, 意图.action)
+            self.assertNotEqual(ACTION_BATTLE_READY, 意图.action)
+
+    def test_等待中不放坐骑技能(self):
+        """还没开打，坐骑技能是跟着波次放的，这时放了是白放。"""
+        from wechat_helper.team_workflow import ACTION_RELEASE_MOUNT
+
+        for waiting, expected in ((True, False), (False, True)):
+            with self.subTest(waiting=waiting):
+                引擎 = 决策Tests()._引擎()
+                引擎._mount_plan = {"幽冥践踏": 1}
+                快照 = 决策Tests()._快照(
+                    ready_waiting=waiting, mount_skill="幽冥践踏", mount_point=(5, 5),
+                    wave=10, occupied_slots=10, can_afford_summon=False)
+                意图 = 引擎.step("BATTLE", 0.95, battle=快照)
+                self.assertIs(expected, 意图 is not None and 意图.action == ACTION_RELEASE_MOUNT)
+
+    def test_主循环把灰按钮认成等待中(self):
+        from tests.test_runner import _config
+        from wechat_helper.runner import AutomationRunner
+        from wechat_helper.runtime import RuntimeController
+
+        runner = AutomationRunner.build(RuntimeController(), runtime_config=_config(dry_run=True))
+        runner._archive = None
+        frame = self._frame(_等待帧).resize((598, 1116), Image.LANCZOS)
+        battle = runner._detect_battle(frame)
+
+        self.assertFalse(battle.ready_prompt)
+        self.assertTrue(battle.ready_waiting)
+
+
 if __name__ == "__main__":
     unittest.main()

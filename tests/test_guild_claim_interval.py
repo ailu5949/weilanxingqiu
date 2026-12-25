@@ -131,3 +131,38 @@ class 公会领奖间隔Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 收工不丢公会Tests(unittest.TestCase):
+    """实机 2026-12-19：挂机奖励做完、从首页回领地页那一下把整轮收了，公会没轮到，
+    而公会计时器一直到点，于是每回合作待机页就再绕一趟，合作模式一局都打不成。"""
+
+    def test_公会还挂着时不收工(self):
+        clock = _Clock()
+        settings = replace(_settings(), guild=GuildSettings(claim_tasks=True))
+        controller = RuntimeController()
+        daily = DailyTaskEngine(controller=controller, settings=settings, clock=clock)
+        daily.reset_round()
+        self.assertTrue(daily._guild_pending)
+        daily._arena_pending = daily._battle_pending = False
+        daily._mine_pending = daily._idle_pending = False
+        daily._gear_pending = daily._hall_pending = daily._feed_pending = False
+        daily._finish_if_nothing_left()
+        self.assertFalse(daily._finished)
+        daily._guild_pending = False
+        daily._finish_if_nothing_left()
+        self.assertTrue(daily._finished)
+
+    def test_绕道结束时公会仍到点则重新计时_不立刻再绕(self):
+        clock = _Clock()
+        controller = RuntimeController()
+        controller.start()
+        settings = replace(_settings(check_interval_minutes=600, check_every_games=0),
+                           guild=GuildSettings(claim_tasks=True))
+        daily = DailyTaskEngine(controller=controller, settings=settings, clock=clock)
+        router = EngineRouter(team_engine=TeamWorkflowEngine(controller=controller),
+                              daily_engine=daily, settings=settings, clock=clock,
+                              coop_enabled=True)
+        self.assertTrue(daily.guild_tasks_due())
+        router._end_detour()
+        self.assertFalse(daily.guild_tasks_due())

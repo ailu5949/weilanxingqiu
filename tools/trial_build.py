@@ -39,6 +39,11 @@ from typing import Mapping
 #: 而这是要人手敲进命令行的东西。
 ENV_NAME = "TRIAL_DAYS"
 
+#: 「免卡试用包」的环境变量：打开即在本机试用 N 天，到期才要激活码
+#: （`wechat_helper.license.trial_auto`）。与 `TRIAL_DAYS`（首次战斗起算、不联授权）
+#: 是两套东西，**不许同时设**。
+AUTO_ENV_NAME = "AUTO_TRIAL_DAYS"
+
 
 def trial_days_from_env(env: Mapping[str, str]) -> int | None:
     """从环境变量读试用天数。没设、空串、0 都当作**不带试用期**。
@@ -87,4 +92,34 @@ def hook_source(days: int) -> str:
         '"""PyInstaller 运行时钩子——由 打包/助手.spec 按环境变量生成，别手改。"""\n'
         "import wechat_helper.expiry as _expiry\n"
         f"_expiry.TRIAL_DAYS = {days}\n"
+    )
+
+
+def auto_trial_days_from_env(env: Mapping[str, str]) -> int | None:
+    """读免卡试用天数。规则同 `trial_days_from_env`：写错当场报错；两个都设也报错。"""
+    raw = (env.get(AUTO_ENV_NAME) or "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit():
+        raise ValueError(
+            f"环境变量 {AUTO_ENV_NAME} 只能是非负整数（天数），现在是 {raw!r}。"
+            f"例如 3 日免卡试用包：set {AUTO_ENV_NAME}=3"
+        )
+    if trial_days_from_env(env) is not None:
+        raise ValueError(f"{ENV_NAME} 与 {AUTO_ENV_NAME} 不能同时设置，请只设一个")
+    return int(raw) or None
+
+
+def auto_dist_name(base: str, days: int | None) -> str:
+    """免卡试用包的文件夹名：在原名（`dist_name` 的结果）后面加「-免卡试用N日」。"""
+    return base if days is None else f"{base}-免卡试用{days}日"
+
+
+def auto_hook_source(days: int) -> str:
+    """运行时钩子：在入口脚本之前设好 `trial_auto.DAYS`。"""
+    return (
+        "# -*- coding: utf-8 -*-\n"
+        '"""PyInstaller 运行时钩子——由 打包/助手.spec 按环境变量生成，别手改。"""\n'
+        "import wechat_helper.license.trial_auto as _trial_auto\n"
+        f"_trial_auto.DAYS = {days}\n"
     )

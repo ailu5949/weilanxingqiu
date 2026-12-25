@@ -151,10 +151,18 @@ class 新功能真的接进生产装配了Tests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        import dataclasses
+
+        from wechat_helper.config import load_runtime_config
         from wechat_helper.runner import AutomationRunner
         from wechat_helper.runtime import RuntimeController
 
-        cls.runner = AutomationRunner.build(RuntimeController())
+        # 「先打保卫宠物」开着时一启动用的是保卫宠物那套（没有合作券识别、不接邀请），
+        # 而它是使用者随时会拨的开关：这里钉成关。
+        cls.runner = AutomationRunner.build(
+            RuntimeController(),
+            runtime_config=dataclasses.replace(load_runtime_config(), pet_first=False),
+        )
 
     def test_邀请识别器接上了(self):
         self.assertIsNotNone(self.runner._invite_detector)  # noqa: SLF001

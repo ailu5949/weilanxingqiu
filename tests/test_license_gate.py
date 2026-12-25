@@ -80,6 +80,23 @@ class _带缓存目录(unittest.TestCase):
         self.路径 = Path(self.tmp.name) / "授权.json"
 
 
+class 时钟回拨Tests(_带缓存目录):
+    def test_断网时把系统时间调回去不能续宽限(self):
+        _门(_成功答复(), self.路径).activate(卡密)  # 水位 = 现在
+        回拨 = 现在 - dt.timedelta(hours=2)
+
+        d = _门(None, self.路径, now=回拨).refresh("open")
+
+        self.assertIs(d.status, state.LicenseStatus.失效)
+
+    def test_断网且时间正常仍在宽限内放行(self):
+        _门(_成功答复(), self.路径).activate(卡密)
+
+        d = _门(None, self.路径, now=现在 + dt.timedelta(hours=1)).refresh("open")
+
+        self.assertIs(d.status, state.LicenseStatus.宽限中)
+
+
 class 激活Tests(_带缓存目录):
     def test_激活成功会写缓存(self):
         """不写的话下次打开又要重输卡密，而挂机的人可能几周不碰它。"""

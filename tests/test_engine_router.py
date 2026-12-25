@@ -476,16 +476,16 @@ class DetourLifecycleTests(unittest.TestCase):
 
         self.assertEqual(intent.action, ACTION_OPEN_INVITE_LIST)
 
-    def test_没气泡也进去看一眼(self):
-        """使用者 2026-10-10：气泡停久了不会刷新，到点就进矿鼠之家，不再看气泡。"""
+    def test_常规绕道没气泡就不进矿区(self):
+        """使用者 2026-12-19：领地页有气泡，没气泡不白进（开机第一趟除外）。"""
         router, clock = _router()
         clock.now = 31 * 60
         router.step("TEAM_LOBBY_EMPTY", 0.95)
         self.assertTrue(router.detouring)
 
-        intent = router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
-
-        self.assertEqual(intent.action, ACTION_ENTER_MINE)
+        for _ in range(5):
+            intent = router.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+            self.assertTrue(intent is None or intent.action != ACTION_ENTER_MINE)
 
 
 class GameCountTriggerTests(unittest.TestCase):

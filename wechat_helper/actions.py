@@ -105,9 +105,10 @@ class ActionOutcome(Enum):
 
 #: **任何配置下都禁止**自动点击的动作。
 #:
-#: `请离按钮` 会把已加入的队友踢出队伍，不属于自动流程的任何一步，且后果
-#: 不可撤销，因此不提供开关。
-ALWAYS_FORBIDDEN_CLICK_ACTIONS = frozenset({"请离按钮"})
+#: 目前没有。`请离按钮` 曾列在这里（2026-12-22 之前），但「队友进来超过 30 秒
+#: 没准备就请离」是使用者要的功能（彩虹层队员不准备队长就开不了局），
+#: 列进禁令等于该功能从未真正点出去——日志每帧刷「被拒绝」。
+ALWAYS_FORBIDDEN_CLICK_ACTIONS: frozenset[str] = frozenset()
 
 #: **默认禁止、但可由配置显式开启**的动作。
 #:
@@ -277,6 +278,7 @@ class ActionExecutor:
         forbidden_actions: frozenset[str] = FORBIDDEN_CLICK_ACTIONS,
         save_error_screenshots: bool = False,
         on_error: Callable[[ActionIntent, BaseException, int | None], None] | None = None,
+        cooldown_for_intent: Callable[[ActionIntent], float] | None = None,
     ) -> None:
         forbidden = forbidden_actions & click_points.keys()
         if forbidden:
@@ -298,6 +300,7 @@ class ActionExecutor:
         self._dry_run = dry_run
         self._min_confidence = min_confidence
         self._cooldown_seconds = cooldown_seconds
+        self._cooldown_for_intent = cooldown_for_intent
         self._forbidden_actions = forbidden_actions
         self._save_error_screenshots = save_error_screenshots
         self._on_error = on_error
@@ -330,6 +333,7 @@ class ActionExecutor:
         其余构造参数可通过 `**overrides` 覆盖（供测试注入假依赖）。
         """
         config = runtime_config if runtime_config is not None else load_runtime_config(runtime_config_path)
+        effective_cooldown = overrides.get("cooldown_seconds", config.action_cooldown_seconds)
         params: dict[str, object] = dict(
             controller=controller,
             click_points=click_points,
@@ -343,6 +347,9 @@ class ActionExecutor:
                 claim_double_reward=config.claim_double_reward
             ),
             cooldown_seconds=config.action_cooldown_seconds,
+            cooldown_for_intent=lambda intent: config.action_cooldown_for(
+                intent.action, intent.state, default_seconds=effective_cooldown,
+            ),
         )
         if config.save_error_screenshots and "on_error" not in overrides:
             params["on_error"] = make_error_screenshot_hook(
@@ -446,7 +453,8 @@ class ActionExecutor:
             return ActionOutcome.REJECTED_LOW_CONFIDENCE, "置信度低于阈值", None
 
         last_time = self._last_action_time.get(intent.action)
-        if last_time is not None and (self._clock() - last_time) < self._cooldown_seconds:
+        cooldown = self._cooldown_for_intent(intent) if self._cooldown_for_intent is not None else self._cooldown_seconds
+        if last_time is not None and (self._clock() - last_time) < cooldown:
             return ActionOutcome.REJECTED_COOLDOWN, f"动作「{intent.action}」处于冷却期", None
 
         hwnd = self._find_window(self._window_titles)

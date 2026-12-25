@@ -102,3 +102,6 @@ class WorkflowStateTracker:
         result = self._classifier.classify(frame)
         self._last_detection = result
         return self._confirmer.update(result.state, timestamp_ms)
+
+    def diagnostic_lines(self) -> list[str]:
+        return self._classifier.diagnostic_lines()

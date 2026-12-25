@@ -35,6 +35,7 @@ PAUSE_REASONS: dict[str, str] = {
     # ——掉线与重新登录——
     "pause_relogin_off": "被别处登录顶下线了，而「顶号重连」没开",
     "pause_relogin_failed": "点了「进入游戏」几下仍停在登录页",
+    "pause_campaign_done": "主线推完这一轮了（原因见日志），没有别的功能开着",
     "pause_low_confidence": "页面识别的置信度低于阈值，不敢按它下判断",
     # ——窗口——
     "pause_game_window_not_found": "找不到游戏窗口",
@@ -43,7 +44,6 @@ PAUSE_REASONS: dict[str, str] = {
     "pause_tick_error": "处理画面时抛了异常（详见日志里的异常栈）",
     "pause_action_exception": "执行点击时抛了异常（详见日志里的异常栈）",
     # ——票券与额度——
-    "pause_daily_limit_reached": "今天的局数已经打满",
     "pause_no_challenge_ticket": "挑战票不够了",
     "pause_ticket_unknown": "读不出挑战票数量，不敢贸然开局",
     # ——认出了页面但认不出页面里的东西——

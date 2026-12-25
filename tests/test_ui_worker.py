@@ -39,6 +39,9 @@ def _fake_assembled(misc_active: bool, worker: "AutomationWorker"):
         misc_tasks=SimpleNamespace(active=misc_active, retired_requested=False),
         capture_interval_ms=0,
         next_post_action_delay_seconds=lambda: 0.0,
+        next_capture_interval_seconds=lambda state=None: 0.0,
+        describe_battle_pace=lambda: "全部沿用原有等待",
+        merge_rules=SimpleNamespace(loki_copy_enabled=True),
     )
 
     class _FakeStep:

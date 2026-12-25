@@ -11,15 +11,21 @@
 没有倒计时的时候，那个位置是战斗画面的上半部分——盲点下去可能碰到任何东西。
 「认不出就不点」是这个项目一贯的规矩。
 
-## 为什么用模板而不是颜色
+## 模板定位置，颜色分两张脸
 
 那颗按钮是金黄圆角，而战斗页上金黄的东西很多（底部两颗按钮、右侧的技能六边形、
-两边的王座）。模板认的是「准备完成」四个字加按钮的壳，与地图配色无关。
+两边的王座），所以先用模板认「按钮的壳加字」。
+
+但**模板在灰度上匹配，分不开灰按钮**：点过之后它变成灰色的「等待中…」（队友还没
+好），形状一样，实测仍有 0.86（门槛 0.80），于是实机 2026-11-30 一直重复点、合成
+也一直被挡着。再看一眼命中框里的金色占比：金按钮 0.59~0.67，灰按钮 0。
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+import cv2
+import numpy as np
 from PIL import Image
 
 from wechat_helper.cv_matcher import TemplateMatcher
@@ -36,6 +42,11 @@ BUTTON = Region(0.5769, 0.2724, 0.2124, 0.0484)
 SEARCH = Region(0.52, 0.245, 0.33, 0.105)
 #: 认出来的门槛。
 THRESHOLD = 0.80
+
+#: 命中框里金色像素占到这个比例才是可以点的按钮；低于下面那个数是灰的「等待中」。
+#: 中间留空：特效盖住时两边都不认（不点，倒计时走完游戏自己会开）。
+GOLD_BUTTON_RATIO = 0.25
+GREY_BUTTON_RATIO = 0.05
 
 _SOURCE = "合作补充/准备完成_倒计时.png"
 
@@ -62,7 +73,20 @@ class BattleReadyDetector:
         **读不出就是不在**：这一支的误判代价不对称——没看见只是晚点开打（倒计时
         走完游戏自己会开），而看错了是在战斗画面上乱点。
         """
-        found = self._matcher.locate(
-            _to_reference(frame), "准备完成", SEARCH, threshold=THRESHOLD
-        )
-        return found is not None
+        gold = self._gold_ratio(frame)
+        return gold is not None and gold >= GOLD_BUTTON_RATIO
+
+    def waiting(self, frame: Image.Image) -> bool:
+        """点过了、在等队友：同一颗按钮变灰写着「等待中…」。还没开打。"""
+        gold = self._gold_ratio(frame)
+        return gold is not None and gold <= GREY_BUTTON_RATIO
+
+    def _gold_ratio(self, frame: Image.Image) -> float | None:
+        """按钮形状命中框里的金色占比；认不出按钮返回 ``None``。"""
+        frame = _to_reference(frame)
+        found = self._matcher.locate(frame, "准备完成", SEARCH, threshold=THRESHOLD)
+        if found is None:
+            return None
+        hsv = cv2.cvtColor(np.array(frame.convert("RGB").crop(found.box)), cv2.COLOR_RGB2HSV)
+        hue, saturation, value = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+        return float(((hue >= 12) & (hue <= 38) & (saturation > 110) & (value > 150)).mean())

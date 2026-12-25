@@ -83,6 +83,9 @@ class GuildDetector:
     def __init__(self, *, shot_root: Path | None = None) -> None:
         root = shot_root or DEFAULT_SHOT_ROOT
         self._matcher = TemplateMatcher()
+        from wechat_helper.maze_detector import MazeDetector
+
+        self._maze = MazeDetector(shot_root=root)
         for 脸, 文件 in _BARGAIN_SOURCES:
             with Image.open(root / 文件) as source:
                 frame = _to_reference(source.convert("RGB"))
@@ -110,6 +113,22 @@ class GuildDetector:
             else:
                 out.append(None)
         return GuildTasksSnapshot(claimable=tuple(out))
+
+    def maze_tasks(self, frame: Image.Image):
+        """迷宫寻宝任务页（`maze_detector`）。"""
+        return self._maze.tasks(frame)
+
+    def maze_track(self, frame: Image.Image):
+        """迷宫寻宝奖励进度条面板（`maze_detector`）。"""
+        return self._maze.track(frame)
+
+    def maze_map(self, frame: Image.Image):
+        """迷宫寻宝探索页地图上还没翻开的方块（`maze_detector`）。"""
+        return self._maze.map(frame)
+
+    def maze_gift(self, frame: Image.Image):
+        """迷宫寻宝礼包页（`maze_detector`）。"""
+        return self._maze.gift(frame)
 
     def bargain(self, frame: Image.Image) -> GuildBargainSnapshot:
         ref = _to_reference(frame)

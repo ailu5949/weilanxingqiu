@@ -81,19 +81,25 @@ class MemberWaitingDetector:
         shot_root: Path | None = None,
         min_score: float = _MIN_SCORE,
         min_lead: float = _MIN_LEAD,
+        button_region: Region = BUTTON_REGION,
+        click_region: Region = BUTTON_CLICK_REGION,
+        sources=_BUTTON_SOURCES,
     ) -> None:
         self._min_score = min_score
         self._min_lead = min_lead
+        self._button_region = button_region
+        self._click_region = click_region
+        self._sources = dict(sources)
         self._matcher = TemplateMatcher()
         root = shot_root or DEFAULT_SHOT_ROOT
-        for button, filename in _BUTTON_SOURCES.items():
-            self._matcher.register(button.value, _crop(root, filename, BUTTON_REGION))
+        for button, filename in self._sources.items():
+            self._matcher.register(button.value, _crop(root, filename, button_region))
 
     def detect(self, frame: Image.Image) -> MemberWaitingSnapshot:
         scores: dict[ReadyButton, float] = {}
-        for button in _BUTTON_SOURCES:
+        for button in self._sources:
             detection = self._matcher.match_tolerant(
-                frame, button.value, BUTTON_REGION, threshold=0.0, padding=_PADDING
+                frame, button.value, self._button_region, threshold=0.0, padding=_PADDING
             )
             scores[button] = detection.score if detection is not None else 0.0
 
@@ -114,7 +120,7 @@ class MemberWaitingDetector:
             return MemberWaitingSnapshot()
         if (
             best is ReadyButton.READY
-            and scores[ReadyButton.CANCEL_READY] >= self._min_score
+            and scores.get(ReadyButton.CANCEL_READY, 0.0) >= self._min_score
         ):
             # 第三道闸。「取消准备」自己就过线时，无论「准备」分多高都不点——
             # 点错这一张的后果是准备→取消→准备的死循环，而且日志上安静。
@@ -125,6 +131,6 @@ class MemberWaitingDetector:
             )
             return MemberWaitingSnapshot()
 
-        left, top, right, bottom = BUTTON_CLICK_REGION.to_pixels(frame.width, frame.height)
+        left, top, right, bottom = self._click_region.to_pixels(frame.width, frame.height)
         point = ((left + right) // 2, (top + bottom) // 2)
         return MemberWaitingSnapshot(button=best, button_point=point)

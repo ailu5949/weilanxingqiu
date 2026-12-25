@@ -91,16 +91,19 @@ class MainCityBranchTests(unittest.TestCase):
 
         self.assertEqual(intent.action, ACTION_ENTER_MINE)
 
-    def test_没有气泡也照样进去看一眼(self):
-        """使用者 2026-10-10：气泡在一个页面上停久了不会自己刷新（一直停在领地页，矿采完了
-        也没有气泡）。所以到点了不管有没有气泡都进去，进去后看底部那颗按钮。"""
+    def test_没有气泡_连着几帧看不见就不进矿区(self):
+        """使用者 2026-12-19：领地页上有气泡，没气泡就没事做，别每次绕道都白进一趟。"""
         engine = _engine()
+        for _ in range(MISSING_BADGE_FRAMES - 1):
+            self.assertIsNone(engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE))
+        self.assertIsNone(engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE))
+        self.assertFalse(engine._mine_pending)
 
-        with self.assertLogs("wechat_helper.daily_workflow", level="INFO") as logs:
-            intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
-
+    def test_开机那一趟没气泡也进去看一眼(self):
+        engine = _engine()
+        engine.force_mine_visit = True
+        intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
         self.assertEqual(intent.action, ACTION_ENTER_MINE)
-        self.assertIn("仍然进去看一眼", "\n".join(logs.output))
 
     def test_中途看见气泡就照常进去(self):
         """过渡帧看不见、下一帧看见了——必须进去，而不是接着数。"""
@@ -148,11 +151,11 @@ class MainCityBranchTests(unittest.TestCase):
         engine = _engine()
         for _ in range(MAX_ENTER_ATTEMPTS):
             self.assertEqual(
-                _run(engine, "MAIN_CITY", badge=MineBadge.NONE).action, ACTION_ENTER_MINE
+                _run(engine, "MAIN_CITY", badge=MineBadge.ORE).action, ACTION_ENTER_MINE
             )
 
         with self.assertLogs("wechat_helper.daily_workflow", level="WARNING") as logs:
-            intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.NONE)
+            intent = engine.step("MAIN_CITY", 0.95, badge=MineBadge.ORE)
 
         self.assertIsNone(intent)
         self.assertIn("入口", "\n".join(logs.output))

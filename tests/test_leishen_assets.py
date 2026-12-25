@@ -69,13 +69,13 @@ class 技能卡Tests(unittest.TestCase):
 
         cls.detector = UpgradeCardDetector.build()
 
-    def test_雷神十二张技能卡都有模板(self):
+    def test_雷神现有技能卡都有模板(self):
         names = {
             "电弧贯体", "万电齐出", "收放由心", "惊雷炸响", "双雷并落", "雷声再起",
-            "风暴战斧", "雷球环绕", "神力初显", "如臂使指", "雷球连环", "雷球过载",
+            "风暴战斧", "雷球环绕", "神力初显", "如臂使指", "雷球连环", "雷球过载", "雷鸣不绝",
         }
         have = {p.name.rsplit("_", 1)[0] for p in (_ROOT / "技能" / "提取卡片" / "雷神").glob("*.png")}
-        self.assertEqual(have, names)
+        self.assertEqual(have, names | {"雷威震世", "电光四射"})  # 电光四射：2026-12-16 补
 
     def test_十八张整帧的三个卡位全部认对(self):
         """54 个卡位，其中 41 个没参与取材。认错一张（尤其是被别的英雄的卡抢走）就会红。"""

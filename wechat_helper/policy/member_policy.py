@@ -20,7 +20,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -128,6 +128,15 @@ class DifficultyRow:
 
 
 @dataclass(frozen=True)
+class JoinCandidate:
+    """招募列表里一个完整可点的「加入」：点哪里，以及那一行名字的指纹（可能取不到）。"""
+
+    point: tuple[int, int]
+    #: 名字区域灰度小图，见 `team_blacklist`。不参与相等比较。
+    name_crop: object = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
 class RecruitSnapshot:
     """招募频道这一帧的可操作内容，由视觉层产出。
 
@@ -152,10 +161,15 @@ class RecruitSnapshot:
     #:
     #: 保卫宠物亮着时列表里是**别的玩法**的队伍，抢进去就是去打保卫宠物。
     coop_tab_selected: bool | None = None
+    #: 三页签版上亮着的是不是「保卫宠物」。保卫宠物玩法下**只有它是 True 才加入**。
+    pet_tab_selected: bool | None = None
     #: 「选择难度」控件**实际所在**的中心。游戏 2026-09 更新把它往上挪了 60 像素
     #: （参考尺度），原位置变成了合作模式/保卫宠物切换条的中缝——所以点在量出来
     #: 的地方，不点登记坐标。``None`` 时退回登记坐标（只在手搓快照的测试里出现）。
     picker_point: tuple[int, int] | None = None
+    #: 所有完整可见的「加入」，**从下往上**排（第一个就是 `join_point`）。队伍黑名单
+    #: 靠它跳过某一行；手搓快照的老调用方不给就是空，引擎退回只用 `join_point`。
+    join_candidates: tuple[JoinCandidate, ...] = ()
 
 
 def next_layer_to_tick(

@@ -50,6 +50,7 @@ from wechat_helper.team_workflow import (
 from wechat_helper.engine_router import EngineRouter
 from wechat_helper.invite_workflow import INVITE_STATES
 from wechat_helper.relogin_workflow import RELOGIN_STATES
+from wechat_helper.campaign_workflow import CAMPAIGN_STATES
 from wechat_helper.misc_workflow import MISC_STATES
 from wechat_helper.page_signatures import load_page_signatures
 from wechat_helper.runtime import RuntimeState
@@ -62,8 +63,11 @@ class 每个签名页面都必须有主人Tests(unittest.TestCase):
     """加一个页面签名而忘了接引擎 = 静默永久卡死。这条当场就红。"""
 
     def test_签名表里没有无人认领的页面(self):
-        无主 = set(load_page_signatures()) - (
+        # `resolves_to` 的签名不是一个独立页面，引擎收到的是它指向的那个状态。
+        页面 = {名 for 名, 签名 in load_page_signatures().items() if 签名.resolves_to is None}
+        无主 = 页面 - (
             TEAM_STATES | DAILY_STATES | MISC_STATES | INVITE_STATES | RELOGIN_STATES
+            | CAMPAIGN_STATES
         )
 
         self.assertEqual(

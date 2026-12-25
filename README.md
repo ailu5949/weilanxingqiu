@@ -1,20 +1,20 @@
 # 永远的蔚蓝星球 · 合作副本辅助工具
 
 Windows 版微信小游戏《永远的蔚蓝星球》的合作副本辅助。靠**屏幕截图识别 + 外部鼠标
-输入**工作，不注入微信进程、不改游戏文件、不读内存、不碰网络协议。
+输入**工作。
 
 ## 常用命令速查
 
-在项目根目录（`E:\ai\workspace\game\plugins`）用 PowerShell 执行：
+在项目根目录（`D:\dev\ai\workspace\game\plugins`）用 PowerShell 执行。本机默认 Python 3.13 已配置运行依赖；正式打包与发布验证继续使用 Python 3.11：
 
 | 想干什么 | 命令 |
 |---|---|
 | **开跑（配置界面，推荐）** | `python -m wechat_helper.ui` |
 | **开跑（控制台，无界面）** | `python -m wechat_helper` |
-| **开跑前检查** | `python -m wechat_helper --check` |
-| 跑全部测试 | `python -m unittest discover -s tests -v` |
-| 跑单个测试模块 | `python -m unittest tests.test_skill_policy -v` |
-| 装依赖 | `python -m pip install -r requirements.txt` |
+| **开跑前检查** | `py -3.11 -m wechat_helper --check` |
+| 跑全部测试 | `py -3.11 -m unittest discover -s tests -v` |
+| 跑单个测试模块 | `py -3.11 -m unittest tests.test_skill_policy -v` |
+| 装依赖 | `py -3.11 -m pip install -r requirements.txt` |
 
 **两个「开跑」入口都是常驻程序，启动后不会自动点击**——真正的启停是热键：
 

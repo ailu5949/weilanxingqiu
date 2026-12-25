@@ -319,9 +319,10 @@ class OptionalDoubleRewardTests(unittest.TestCase):
     def test_double_reward_is_allowed_when_switched_on(self):
         self.assertNotIn("双倍奖励按钮", resolve_forbidden_actions(claim_double_reward=True))
 
-    def test_kick_stays_forbidden_even_when_double_reward_is_on(self):
-        """开启双倍奖励不得连带放开「请离」——两者的危险性完全不同。"""
-        self.assertIn("请离按钮", resolve_forbidden_actions(claim_double_reward=True))
+    def test_kick_is_allowed_for_not_ready_teammate_feature(self):
+        """队友不准备就请离是使用者要的功能，任何配置下都不在禁令里。"""
+        self.assertNotIn("请离按钮", resolve_forbidden_actions(claim_double_reward=True))
+        self.assertNotIn("请离按钮", resolve_forbidden_actions(claim_double_reward=False))
 
     def test_executor_accepts_double_reward_click_point_when_allowed(self):
         controller = _running_controller()
@@ -377,11 +378,11 @@ class ForbiddenActionTests(unittest.TestCase):
         executor, _env = _build_executor(controller)
         executor.confirm_state("TEAM_READY", version=1)
 
-        executor.execute(_click_intent(action="请离按钮", state="TEAM_READY", version=1))
+        executor.execute(_click_intent(action="双倍奖励按钮", state="TEAM_READY", version=1))
 
         entry = executor.log[-1]
         self.assertEqual(entry.outcome, ActionOutcome.REJECTED_FORBIDDEN_ACTION)
-        self.assertIn("请离按钮", entry.detail)
+        self.assertIn("双倍奖励按钮", entry.detail)
 
     def test_registering_forbidden_action_as_click_point_raises(self):
         controller = _running_controller()

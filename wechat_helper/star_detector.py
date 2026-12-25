@@ -85,8 +85,8 @@ from wechat_helper.board_detector import (
     slot_region_for,
     _sub_patch,
 )
-from wechat_helper.hero_detector import LEISHEN, looks_like_leishen
-from wechat_helper.vision import REFERENCE_CLIENT_SIZE
+from wechat_helper.hero_detector import color_excluded
+from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
 #: 对齐锚点在格内的取材范围：**下沿托板**那一窄条。
 #:
@@ -232,6 +232,12 @@ def _similarity(window: np.ndarray, template: np.ndarray) -> float:
 _STAR_TEMPLATE_ALIAS = {"幻天使": "天使"}
 
 
+#: 本侧最大一致簇的锚点均分低于这个数算「弱」，对侧均分再高出下面那么多就改用
+#: 对侧。实测算错的两组 0.53~0.54、算对的 0.68~0.69；可靠的本侧聚类有 0.80 以上。
+WEAK_CLUSTER_QUALITY = 0.60
+OPPOSITE_CLUSTER_LEAD = 0.08
+
+
 class StarDetector:
     """在已占用的棋盘格子上识别英雄星级与朝向。"""
 
@@ -302,7 +308,8 @@ class StarDetector:
             # 「镜像」可省，缺省是**左侧棋盘**（队长视角）——绝大多数取材都在那边。
             # 加这一项是因为有些星级只在队员那半边出现过（美人鱼 3 星就是），
             # 而写死左侧就等于「有截图也用不上」。
-            patch = _patch_at(gray, entry["格位"], offset, mirrored=mirrored)
+            location = Region(**entry["区域"]) if "区域" in entry else entry["格位"]
+            patch = _patch_at(gray, location, offset, mirrored=mirrored)
             if patch is None:
                 continue
             hero, star, direction = entry["英雄"], int(entry["星级"]), entry["朝向"]
@@ -327,6 +334,51 @@ class StarDetector:
     def estimate_offset(
         self, gray: np.ndarray, *, mirrored: bool = False
     ) -> tuple[int, int] | None:
+        offset = self._strong_offset(gray, mirrored=mirrored)
+        if offset is not None:
+            return offset
+        offset = self._cluster_offset(gray, mirrored=mirrored)
+        if offset is not None:
+            quality = self._cluster_quality(gray, mirrored)
+            # **本侧只有一组弱聚类时要看对侧有没有强得多的证据。** 实机
+            # 2026-11-30：右侧四个 0.49~0.57 的锚点被绿圈带着一起偏到 dx=-8，
+            # 聚类认为它们互相印证，整盘星级全读不出；同一帧左侧那组均分 0.69、
+            # 给出正确答案。本侧聚类本身不弱时不动它——对侧高分锚点也锁错过
+            # （偏出整整一排台座）。
+            if quality >= WEAK_CLUSTER_QUALITY or (
+                self._cluster_quality(gray, not mirrored) - quality < OPPOSITE_CLUSTER_LEAD
+            ):
+                return offset
+        # 两块棋盘同处刚性画面，镜像横向偏移、共用纵向偏移。满屏特效挡住
+        # 己方全部台座时仍须由对侧的实际锚点证明，不能使用历史值或默认值。
+        opposite = self._estimate_side_offset(gray, mirrored=not mirrored)
+        return (-opposite[0], opposite[1]) if opposite is not None else offset
+
+    def _cluster_quality(self, gray: np.ndarray, mirrored: bool) -> float:
+        """一侧最大一致簇的锚点平均分。"""
+        cluster = _largest_consistent(self._anchor_hits(gray, mirrored))
+        return float(np.mean([hit[2] for hit in cluster])) if cluster else 0.0
+
+    def _anchor_hits(self, gray: np.ndarray, mirrored: bool) -> list:
+        return [
+            hit
+            for hit in (
+                _anchor_hit(gray, index, self._anchor, self._padding, mirrored)
+                for index in range(len(CANDIDATE_SLOTS))
+            )
+            if hit is not None
+        ]
+
+    def _estimate_side_offset(
+        self, gray: np.ndarray, *, mirrored: bool = False
+    ) -> tuple[int, int] | None:
+        """只用一侧估计偏移：先信高分锚点，不够再看低分聚类。"""
+        strong = self._strong_offset(gray, mirrored=mirrored)
+        return strong if strong is not None else self._cluster_offset(gray, mirrored=mirrored)
+
+    def _strong_offset(
+        self, gray: np.ndarray, *, mirrored: bool = False
+    ) -> tuple[int, int] | None:
         """估计整盘偏移：取各格锚点命中位置的中位数，只采信高分格。
 
         棋盘是刚性网格，同一帧里所有格子的偏移必然一致（实测 77 个可信格
@@ -339,20 +391,26 @@ class StarDetector:
         「证据从哪来」——前者信单格的匹配分，后者信多个独立来源的一致性。
         两条都不成立才返回 ``None``：画面根本不像棋盘。
         """
-        all_hits = [
-            hit
-            for hit in (
-                _anchor_hit(gray, index, self._anchor, self._padding, mirrored)
-                for index in range(len(CANDIDATE_SLOTS))
-            )
-            if hit is not None
-        ]
+        all_hits = self._anchor_hits(gray, mirrored)
         hits = [hit for hit in all_hits if hit[2] >= self._min_anchor_score]
         if len(hits) >= MIN_ANCHOR_SLOTS:
             return (
                 int(np.median([hit[0] for hit in hits])),
                 int(np.median([hit[1] for hit in hits])),
             )
+        # 两个独立台座同时给出一致位置，比单个高分更可靠；先保留一颗
+        # 达到原门槛的锚点，另一颗至少0.88，并要求二者的位置相互印证。
+        strong = _largest_consistent([hit for hit in all_hits if hit[2] >= 0.88])
+        if len(strong) >= 2 and any(hit[2] >= self._min_anchor_score for hit in strong):
+            return (
+                int(np.median([hit[0] for hit in strong])),
+                int(np.median([hit[1] for hit in strong])),
+            )
+        return None
+
+    def _cluster_offset(
+        self, gray: np.ndarray, *, mirrored: bool = False
+    ) -> tuple[int, int] | None:
         # **退一步：分数够不着门槛，但几个格子互相印证出同一个偏移。**
         #
         # 实机 2026-10-06（彩虹5层、右侧棋盘坐满、满屏特效）：12 格里只有 1 格过
@@ -365,7 +423,7 @@ class StarDetector:
         # 挡住的格子会把锚点锁到别处（那一帧实测 dy=-21~-40），它们不会碰巧聚到
         # 一起；真正对齐的格子天然聚在一起。交叉验证也对得上——同一帧另一侧走的是
         # 高分那条路，两边算出的纵向偏移一致（有测试钉着）。
-        cluster = _largest_consistent(all_hits)
+        cluster = _largest_consistent(self._anchor_hits(gray, mirrored))
         if len(cluster) < MIN_CONSISTENT_SLOTS:
             return None
         return (
@@ -387,6 +445,14 @@ class StarDetector:
         if offset is None:
             return None
         return self._detect_gray(gray, slot_index, hero, offset, mirrored)
+
+    def detect_region(self, frame: Image.Image, region: Region, hero: str, *, mirrored: bool = False) -> StarLevel | None:
+        """识别独立位置的英雄星级；使用同帧棋盘对齐，不把额外位置计入棋盘。"""
+        gray = _to_gray(frame)
+        offset = self.estimate_offset(gray, mirrored=mirrored)
+        if offset is None:
+            return None
+        return self._detect_gray(gray, region, hero, offset, mirrored)
 
     def detect_board(
         self,
@@ -422,14 +488,14 @@ class StarDetector:
                     self._detect_gray(gray, index, identity.hero, offset, mirrored)
                 )
                 continue
-            # 联合判定的候选池里，雷神的模板要先过颜色关（与 `HeroDetector` 同一条理由：
+            # 联合判定的候选池里，雷神、白蛇的模板要先过颜色关（与 `HeroDetector` 同一条理由：
             # 它的灰度模板会去抢妲己等英雄的格子、把领先量压到门槛以下）。
             if rgb is None:
                 rgb = np.array(_as_reference(frame).convert("RGB"))
             slot_region = slot_region_for(index, mirrored=mirrored)
             joint = self._identify_gray(
                 gray, index, offset, mirrored,
-                exclude=(LEISHEN,) if not looks_like_leishen(rgb, slot_region) else (),
+                exclude=color_excluded(rgb, slot_region),
             )
             results.append(
                 StarLevel(star=joint.star, score=joint.score, margin=joint.margin)
@@ -453,10 +519,8 @@ class StarDetector:
         if offset is None:
             return None
         rgb = np.array(_as_reference(frame).convert("RGB"))
-        no_leishen = not looks_like_leishen(rgb, slot_region_for(slot_index, mirrored=mirrored))
-        return self._identify_gray(
-            gray, slot_index, offset, mirrored, exclude=(LEISHEN,) if no_leishen else ()
-        )
+        excluded = color_excluded(rgb, slot_region_for(slot_index, mirrored=mirrored))
+        return self._identify_gray(gray, slot_index, offset, mirrored, exclude=excluded)
 
     def _identify_gray(
         self,
@@ -490,7 +554,7 @@ class StarDetector:
     def _detect_gray(
         self,
         gray: np.ndarray,
-        slot_index: int,
+        slot_index: int | Region,
         hero: str,
         offset: tuple[int, int],
         mirrored: bool = False,
@@ -669,7 +733,7 @@ def _largest_consistent(hits: list[tuple[int, int, float]]) -> list[tuple[int, i
 
 def _patch_at(
     gray: np.ndarray,
-    slot_index: int,
+    slot_index: int | Region,
     offset: tuple[int, int],
     tolerance: int = 0,
     mirrored: bool = False,
@@ -681,7 +745,8 @@ def _patch_at(
     残差——在 47x47 的小块上，2 像素足以把相似度从 0.7 打到 0.38。
     """
     height, width = gray.shape
-    left, top, right, bottom = slot_region_for(slot_index, mirrored=mirrored).to_pixels(
+    region = slot_index if isinstance(slot_index, Region) else slot_region_for(slot_index, mirrored=mirrored)
+    left, top, right, bottom = region.to_pixels(
         width, height
     )
     slot_width, slot_height = right - left, bottom - top

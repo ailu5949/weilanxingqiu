@@ -74,6 +74,10 @@ class PreflightTests(unittest.TestCase):
         _已知缺口: set[tuple[str, int]] = {
             ("天使", 4), ("孙悟空", 4),
             ("妲己", 4), ("强袭", 4), ("死亡骑士", 4),
+            # 11/13已补二星幻洛基取材，三、四星仍缺真实素材。
+            ("幻洛基", 3), ("幻洛基", 4),
+            # 2026-11-30 接入白蛇：手上没有 4 星白蛇的画面。
+            ("白蛇", 4),
         }
         self.assertEqual(
             report["star_class_covered"],

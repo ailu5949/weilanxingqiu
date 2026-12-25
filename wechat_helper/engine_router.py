@@ -53,6 +53,9 @@ from wechat_helper.invite_workflow import (
     ESCAPE_ACTIONS as _INVITE_ESCAPES,
     INVITE_STATES,
 )
+from wechat_helper.campaign_workflow import (
+    ACTIVE_STATES as _CAMPAIGN_ACTIVE, CAMPAIGN_STATES, ESCAPE_ACTIONS as _CAMPAIGN_ESCAPES,
+)
 from wechat_helper.misc_workflow import MISC_STATES
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.invite_policy import invites_apply
@@ -88,6 +91,7 @@ _CLAIMED_STATES = {
     "misc": MISC_STATES,
     "invite": INVITE_STATES,
     "relogin": RELOGIN_STATES,
+    "campaign": CAMPAIGN_STATES,
 }
 
 #: 孤儿页面里能自己走出去的那一类：杂项任务引擎知道这几页各自怎么退
@@ -105,6 +109,7 @@ _ESCAPE_ACTIONS = {
     **_TEAM_ESCAPES,
     **_DAILY_ESCAPES,
     **_INVITE_ESCAPES,
+    **_CAMPAIGN_ESCAPES,
 }
 
 #: 孤儿自愈最多点几下。杂项引擎的逃生动作**故意不吃它自己那份预算**（预算耗尽
@@ -132,7 +137,7 @@ STUCK_RESCUE_RESET_SECONDS = 600.0
 _STUCK_EXEMPT_STATES = (
     frozenset(FINISH_IN_PLACE_STATES)
     | frozenset(RELOGIN_STATES)
-    | frozenset({UNKNOWN_STATE, "ARENA_BATTLE", "TEAM_READY", "MEMBER_WAITING"})
+    | frozenset({UNKNOWN_STATE, "ARENA_BATTLE", "TEAM_READY", "MEMBER_WAITING", "CAMPAIGN_BATTLE"})
 )
 #: router 自己发的救援那两下靠这句理由认出来——它们不回填、也不计数。
 _STUCK_RESCUE_REASON = "同一页连点画面不变，router 换条路：点空白处／退一步"
@@ -169,6 +174,7 @@ class EngineRouter:
         misc_engine=None,
         misc_active: bool = False,
         relogin_engine=None,
+        campaign_engine=None,
         controller=None,
         today=date.today,
     ) -> None:
@@ -185,6 +191,9 @@ class EngineRouter:
         self._misc_active = misc_active
         #: 被顶号之后重新登录的那台引擎。没接就是没这个功能（登录相关页面落到孤儿处理）。
         self._relogin = relogin_engine
+        #: 自动推主线历史关卡。开着时独占，直到它自己停下。
+        self._campaign = campaign_engine
+        self._campaign_intent: tuple[str, str, int] | None = None
         #: 暂停用。**只在孤儿页面上用得到**——其余暂停都由各引擎自己发起。
         #: 允许为 `None`（不少测试直接拼装 router），那时孤儿只记日志不暂停。
         self._controller = controller
@@ -196,6 +205,7 @@ class EngineRouter:
         self._daily_progress = daily_progress
         self._seen_completed = daily_progress.completed if daily_progress else 0
         self._detouring = False
+        self._daily_limit_waiting = False
         self._last_check_at = clock()
         self._games_since_check = 0
         #: 本帧「换引擎交接」时用的状态标识，见 `current_state` 的说明。每帧开头清掉。
@@ -250,7 +260,7 @@ class EngineRouter:
 
     @property
     def _daily_only(self) -> bool:
-        """合作模式关掉、只跑日常任务。"""
+        """合作关闭或今日额度用完时，只跑已开启的日常任务。"""
         return self._daily_enabled and not self._coop_running
 
     @property
@@ -263,6 +273,13 @@ class EngineRouter:
         return self._misc_active and self._misc is not None
 
     @property
+    def _cooperation_limit_reached(self) -> bool:
+        return (
+            self._coop_enabled and not self._misc_only
+            and getattr(self._team, "daily_limit_reached", False) is True
+        )
+
+    @property
     def _coop_running(self) -> bool:
         """合作模式这条流水线这一帧要不要跑。
 
@@ -270,7 +287,7 @@ class EngineRouter:
         邀请）全部不走**。漏掉邀请那条的话这道闸会从侧门漏掉，而邀请限时，
         接了却去洗装备等于白点，与体力门槛那条一字不差。
         """
-        return self._coop_enabled and not self._misc_only
+        return self._coop_enabled and not self._misc_only and not self._cooperation_limit_reached
 
     @property
     def _daily_enabled(self) -> bool:
@@ -361,6 +378,14 @@ class EngineRouter:
         return self._team
 
     @property
+    def ready_fill_only(self) -> bool:
+        return self._team.ready_fill_only
+
+    @property
+    def transforms_remaining(self) -> int:
+        return self._team.transforms_remaining
+
+    @property
     def team_mode(self):
         """转发给合作模式引擎——棋盘镜像判据靠它。
 
@@ -383,11 +408,19 @@ class EngineRouter:
         if self._daily_progress is None:
             return
         completed = self._daily_progress.completed
+        # 保卫宠物的局不进每天局数，但「每打几局去看一眼日常」要数到它。
+        pet_games = getattr(self._team, "pet_games_finished", 0)
+        if isinstance(pet_games, int):
+            completed += pet_games
         if completed > self._seen_completed:
             self._games_since_check += completed - self._seen_completed
         self._seen_completed = completed
 
     # ------------------------------------------------------------------ 分派
+
+    def set_accept_battle_invite(self, on: bool) -> None:
+        """换玩法时开关「接受战斗邀请」：邀请进的是合作副本，打保卫宠物时不接。"""
+        self._accept_battle_invite = on
 
     def step(self, state: str, confidence: float, *args, **kwargs) -> ActionIntent | None:
         """一帧的分派。判过「同一页连点、画面不变」的话，先由 router 自己换条路。"""
@@ -421,6 +454,8 @@ class EngineRouter:
         guild_tasks=None,
         guild_bargain=None,
         coop_ticket=None,
+        campaign_battle=None,
+        campaign_page=None,
     ) -> ActionIntent | None:
         # 合作待机页的红点读数，**按帧记在这里、由 `_team_step` 取**——与 `_hero_detail`
         # 同一路数，`_team_step` 有三处调用，每加一个参数就改三处，漏一处就是间歇性失效。
@@ -455,6 +490,38 @@ class EngineRouter:
                 if intent is not None:
                     self._handoff = (intent.state, intent.state_version)
                 return intent
+
+        if self._campaign is not None:
+            self._campaign.observe(state)
+            if self._campaign_owns(state):
+                return self._step_campaign(
+                    state, confidence, campaign_battle, campaign_page, cards, result,
+                    (lobby, cards, battle, recruit, member_waiting, result, invite_dialog),
+                )
+
+        quota_waiting = self._cooperation_limit_reached
+        if quota_waiting and not self._daily_limit_waiting:
+            self._daily_limit_waiting = True
+            if self._daily_enabled:
+                # 满额接手的这一轮也算启动首轮；否则finished后仍因startup标记
+                # 每帧重置任务，无法按正常间隔停车等待。
+                self._startup_round_pending = False
+                self._reset_budget()
+                self._start_daily_round()
+                logger.info("合作局数已满：转入已开启的日常任务，之后按原有间隔检查，跨天自动恢复合作")
+        elif not quota_waiting:
+            self._daily_limit_waiting = False
+
+        if quota_waiting and state not in FINISH_IN_PLACE_STATES:
+            if not self._daily_enabled and state in TEAM_STATES:
+                # 没有日常可做也保持RUNNING，额度跨天清零后自动接回合作。
+                self._handoff = (state, self._team.state_version)
+                return None
+            if self._daily_enabled and (state in _TEAM_ESCAPES or state in {"TEAM_READY", "MEMBER_WAITING"}):
+                return self._escape(
+                    state, confidence, _TEAM_ESCAPES.get(state, ACTION_BACK_ARROW),
+                    reason="今日合作局数已满，不再开局，返回领地继续日常任务",
+                )
 
         intent = self._step_invite(state, confidence, invite)
         if intent is not None:
@@ -537,6 +604,63 @@ class EngineRouter:
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
             invite_dialog,
         )
+
+    # ------------------------------------------------------- 主线历史关卡
+
+    @property
+    def campaign_engine(self):
+        """底下那台主线引擎。装配层的白盒测试要核对它真的接上了。"""
+        return self._campaign
+
+    def _campaign_owns(self, state: str) -> bool:
+        """开着且没停下时独占；否则只管它自己那几页（关弹窗、把开了头的局打完）。"""
+        if self._campaign.active:
+            return True
+        if state in CAMPAIGN_STATES:
+            return True
+        if not self._campaign.enabled or self._campaign.foreign_battle:
+            return False
+        if self._coop_enabled or self._daily_enabled or self._misc_only:
+            return False
+        # 只开了主线、它又停下了：没有别的事可做，暂停而不是干耗着。
+        return state != UNKNOWN_STATE
+
+    def _step_campaign(self, state, confidence, battle, page, cards, result, team_args):
+        camp = self._campaign
+        if not camp.active and state not in CAMPAIGN_STATES:
+            if self._controller is not None:
+                self._controller.pause("pause_campaign_done")
+            # 再按一次开始就重新推一轮。
+            camp.reset_run()
+            self._handoff = (state, self._team.state_version)
+            return None
+        if camp.foreign_battle and state in FINISH_IN_PLACE_STATES:
+            # 启动时人正在一局合作里：票已经扣了，先让合作引擎打完。
+            intent = self._team_step(state, confidence, *team_args)
+            self._handoff = (state, self._team.state_version)
+            if intent is not None:
+                self._handoff = (intent.state, intent.state_version)
+                self._team_detour_intent = self._handoff_key(intent)
+            return intent
+        if state == "ARENA_BATTLE":
+            self._handoff = (state, self._active.state_version)
+            return None
+        if state not in _CAMPAIGN_ACTIVE and state != UNKNOWN_STATE:
+            # 别的功能的页面：按它自己登记的退法一层层退回去。
+            return self._escape(
+                state, confidence, _stuck_exit_action(state),
+                reason="要去推主线历史关卡，先从这一页退出去",
+            )
+        intent = camp.step(state, confidence, battle=battle, page=page, cards=cards, result=result)
+        self._handoff = (state, camp.state_version)
+        if intent is not None:
+            self._handoff = (intent.state, intent.state_version)
+            self._campaign_intent = self._handoff_key(intent)
+        return intent
+
+    @staticmethod
+    def _handoff_key(intent: ActionIntent) -> tuple[str, str, int]:
+        return (intent.action, intent.state, intent.state_version)
 
     # ------------------------------------------------- 同一页连点、画面不变
 
@@ -623,6 +747,8 @@ class EngineRouter:
             running.append("daily")
         if self._relogin is not None:
             running.append("relogin")
+        if self._campaign is not None:
+            running.append("campaign")
         if self._invite is not None and invites_apply(
             accept_enabled=self._accept_battle_invite,
             coop_enabled=self._coop_running,
@@ -952,6 +1078,7 @@ class EngineRouter:
         一局也打不成。
         """
         self._detouring = False
+        getattr(self._daily, "settle_guild_timers", lambda: None)()
         if self._startup_round_pending:
             # **这一句不能省。** 矿上没气泡时这一趟什么都不用做，本方法一声不响就
             # 结束了——日志上看就是「绕了一下、马上回去打副本」，与「这个开关压根
@@ -969,6 +1096,7 @@ class EngineRouter:
     def _start_daily_round(self) -> None:
         # 记开始日期；昨天开始的任务今天结束时不能当成今天已检查完一轮。
         self._checked_day = self._today()
+        self._daily.force_mine_visit = self._startup_round_pending
         self._daily.reset_round()
 
     def _back_arrow(self, state: str, confidence: float) -> ActionIntent:
@@ -1000,6 +1128,16 @@ class EngineRouter:
             # router 自己换路的那两下：不计数，也不回填给任何引擎（它们没发过这一下）。
             return
         self._count_click(intent, outcome)
+        if self._campaign is not None and self._handoff_key(intent) == self._campaign_intent:
+            self._campaign_intent = None
+            self._campaign.notify_result(intent, outcome)
+            return
+        if self._campaign is not None and self._campaign.active and (
+            intent.action not in RELOGIN_ACTIONS
+            and self._handoff_key(intent) != getattr(self, "_team_detour_intent", None)
+        ):
+            # 退出别的页面的那一下是 router 自己发的，不归任何引擎。
+            return
         if (intent.action, intent.state, intent.state_version) == getattr(
             self, "_team_detour_intent", None
         ):
@@ -1092,4 +1230,8 @@ def _any_guild(guild) -> bool:
     """工会任务那一节里有没有哪一样开着。整节可缺（老配置），缺了就是都不做。"""
     if guild is None:
         return False
-    return bool(guild.claim_tasks or guild.donate or guild.bargain)
+    return bool(
+        guild.claim_tasks or guild.donate or guild.bargain
+        or getattr(guild, "maze_tasks", False) or getattr(guild, "maze_gift", False)
+        or getattr(guild, "maze_explore", False)
+    )

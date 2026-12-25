@@ -213,6 +213,53 @@ class TextRecognizer:
             digits.append(digit)
         return int("".join(digits))
 
+    def read_before_slash(self, frame: Image.Image, region: Region) -> int | None:
+        """读「750/80」斜杠左边那个数。
+
+        斜杠认不出、拿它当分隔：要求整段**恰好一个**认不出的字形且两边都有数字，
+        否则返回 ``None``——左边某一位读不出时绝不能把前半截当成整个数。
+        """
+        rgb = np.asarray(frame.convert("RGB").crop(region.to_pixels(*frame.size)))
+        digits = [self._match(glyph.image) for glyph in _segment(rgb, self._mask)]
+        if digits.count(None) != 1:
+            return None
+        cut = digits.index(None)
+        if cut == 0 or cut == len(digits) - 1:
+            return None
+        return int("".join(digits[:cut]))
+
+    def learn_wave_digit(self, frame: Image.Image, region: Region, digit: str) -> None:
+        """拿「波次」行第一个字形补一张字模。
+
+        这行字号下 6 和 5 原字模分不开（实机 6 得 0.606、5 得 0.630，把第 6 波读成 5）。
+        """
+        rgb = np.asarray(frame.convert("RGB").crop(region.to_pixels(*frame.size)))
+        glyph = _segment(rgb, self._mask)[0]
+        self._templates = {**self._templates,
+                           digit: [*self._templates.get(digit, ()), _normalize(glyph.image)]}
+
+    def read_wave(self, frame: Image.Image, region: Region) -> int | None:
+        """读主线顶部「波次: 3/10」里斜杠左边那个数。
+
+        斜杠比数字高一截（实测 17 对 13），有时切不出来、有时被认成 7，所以按高度认它；
+        切不出来时靠末尾的「10」（主线一关十波）。两样都对不上就返回 ``None``。
+        """
+        rgb = np.asarray(frame.convert("RGB").crop(region.to_pixels(*frame.size)))
+        glyphs = _segment(rgb, self._mask)
+        if len(glyphs) < 2:
+            return None
+        height = glyphs[0].image.shape[0]
+        cut = next((i for i, g in enumerate(glyphs) if g.image.shape[0] >= height + 3), None)
+        digits = [self._match(g.image) for g in (glyphs if cut is None else glyphs[:cut])]
+        if not digits or None in digits:
+            return None
+        text = "".join(digits)
+        if cut is None:
+            if len(text) < 3 or not text.endswith("10"):
+                return None
+            text = text[:-2]
+        return int(text)
+
     def _match(self, glyph: np.ndarray) -> str | None:
         normalized = _normalize(glyph)
         best_digit, best_score = None, 0.0

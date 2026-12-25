@@ -454,6 +454,12 @@ class DailyTaskEngine:
             bargain_progress=guild_bargain_progress,
             bargain_after_hour=getattr(_g, "bargain_after_hour", 0) if _g else 0,
             claim_interval_minutes=getattr(_g, "claim_interval_minutes", 120),
+            maze_tasks=bool(getattr(_g, "maze_tasks", False)),
+            maze_gift=bool(getattr(_g, "maze_gift", False)),
+            maze_interval_minutes=getattr(_g, "maze_interval_minutes", 120),
+            maze_explore=bool(getattr(_g, "maze_explore", False)),
+            maze_explore_max=getattr(_g, "maze_explore_max", 10),
+            ad_member=bool(getattr(_g, "ad_member", False)),
             clock=self._clock,
         )
         self._state = ""
@@ -465,14 +471,23 @@ class DailyTaskEngine:
         """本次启动期间还认不认为身上一个罗盘都没有。"""
         return self._no_compass
 
+    def settle_guild_timers(self) -> None:
+        if self._guild_flow.settle_timers():
+            logger.warning("这一轮绕道结束时公会／迷宫仍显示到点（没轮到），已重新计时，避免立刻再绕一趟")
+
     def guild_tasks_due(self) -> bool:
         """公会领奖自己的计时器，可独立触发一轮安全绕道。"""
-        return bool(self._settings.enabled and self._guild_flow.tasks_due())
+        return bool(
+            self._settings.enabled
+            and (self._guild_flow.tasks_due() or self._guild_flow.maze_due())
+        )
 
     # ------------------------------------------------------------------ 状态
 
     #: 收工后要不要回首页停着。由路由器按「只跑日常任务」设置，默认关（行为与从前相同）。
     park_when_finished = False
+    #: 开机第一趟（`启动时先做一遍`）不看气泡、一定进矿区看一眼。由路由器设置。
+    force_mine_visit = False
 
     def reset_round(self) -> None:
         """开一轮新的。调用方在决定「该去看一眼了」时调它。"""
@@ -1072,12 +1087,25 @@ class DailyTaskEngine:
                 return None
             return self._make_intent(ACTION_ENTER_MINE, state, confidence)
 
-        # **不再看气泡（使用者 2026-10-10 方案一）**：到点了、手头没有别的任务，不管有没有气泡
-        # 都进矿鼠之家去看——气泡在一个页面上停久了不会自己刷新（实机：一直停在领地页，矿采完了
-        # 也没有气泡，于是永远进不去），而进去之后底部那颗按钮才是权威（收矿／雇佣／没有就走）。
-        # 代价是每轮多点几下进出，值得。没看见气泡时说一声，免得日志上看不出为什么进去。
-        if badge is MineBadge.NONE and not self._enter_attempts:
-            logger.info("领地页上没看见矿鼠之家的气泡，仍然进去看一眼（气泡停久了不会自己刷新）")
+        # **气泡重新当依据（使用者 2026-12-19）**：领地页上矿鼠之家图标自带气泡（矿石＝有矿可收、
+        # 罗盘＝有空坑），没气泡就没事做，不必每次绕道都进去白跑一趟（实机 2026-12-19 就是
+        # 每轮都进、每轮都空手出来）。2.10.14 当初不看气泡，是因为人一直停在领地页、气泡不刷新；
+        # 现在只跑日常时收工会回首页停靠、下一轮重新进领地页，合作模式的绕道也是刚从待机页退回
+        # 来的新画面，那个前提已经不在了。
+        # **例外：开机那一趟不看气泡**（`force_mine_visit`），启动后至少进去看一眼。
+        if (
+            badge is MineBadge.NONE
+            and not self.force_mine_visit
+            and not self._enter_attempts
+        ):
+            # **别拿一帧下结论**：刚落到主城那一帧气泡可能还没画出来。
+            self._missing_badge_frames += 1
+            if self._missing_badge_frames < MISSING_BADGE_FRAMES:
+                return None
+            self._mine_pending = False
+            logger.info("领地页连着 %s 帧没看见矿鼠之家的气泡，这一轮不进矿区", self._missing_badge_frames)
+            self._finish_if_nothing_left()
+            return None
         self._missing_badge_frames = 0
         if self._enter_attempts >= MAX_ENTER_ATTEMPTS:
             # 入口点了几次都没进去。**必须收手**：主城这一支没有别的上限，
@@ -1473,7 +1501,11 @@ class DailyTaskEngine:
         绕道结束得越早，回去打副本就越早。而「一帧」在这里不是小事——那一帧要
         等页面认成 MAIN_CITY，万一返回箭头落到了别的页面，就要多绕一圈自愈。
         """
-        if not (self._arena_pending or self._battle_pending or self._mine_pending or self._idle_pending):
+        # **后面还排着队的支线也要算**（玩法大厅、好友喂养、强化洗炼、公会）：原先只看前四样，
+        # 挂机奖励做完、从首页回领地页那一下就把整轮收了，公会永远轮不到，而公会自己的计时器
+        # 一直「到点」——于是每次回到合作待机页立刻又绕道，合作模式一局都打不成（实机 2026-12-19）。
+        if not (self._arena_pending or self._battle_pending or self._mine_pending or self._idle_pending
+                or self._feed_pending or self._hall_pending or self._gear_pending or self._guild_pending):
             self._finished = True
 
     def _settle_arena(self, intent: ActionIntent) -> None:
@@ -1556,7 +1588,7 @@ class _NoCounter:
 _BRANCH_BLANK_POINTS = {
     **{s: _feed.ACTION_REWARD_BLANK for s in _feed.FEED_STATES},
     **{s: _hall.ACTION_RELIC_REWARD_BLANK for s in _hall.HALL_STATES},
-    **{s: _guild.ACTION_REWARD_BLANK for s in _guild.GUILD_STATES},
+    **{s: _guild.blank_action(s) for s in _guild.GUILD_STATES},
 }
 
 #: 竞技场对战流程产生的动作（按动作名转交）。返回箭头不在里面——它按**页面**转交。
@@ -1623,6 +1655,7 @@ _GUILD_ACTIONS = frozenset(
         _guild.ACTION_REWARD_BLANK,
         *_guild.ACTION_CLAIM_ROWS,
         *_guild.ACTION_CLAIM_CHESTS,
+        *_guild.MAZE_ACTIONS,
     }
 )
 

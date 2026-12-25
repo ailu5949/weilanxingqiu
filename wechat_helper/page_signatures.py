@@ -31,7 +31,7 @@ import json
 from PIL import Image
 
 from wechat_helper.config import ConfigError
-from wechat_helper.cv_matcher import Detection, TemplateMatcher
+from wechat_helper.cv_matcher import Detection, TemplateMatcher, pil_to_gray_ndarray
 from wechat_helper.vision import Region
 
 #: 未能判定为任何已知页面状态时返回的状态名。
@@ -102,6 +102,9 @@ class PageStateSignature:
     min_anchor_hits: int
     confirm_frames: int
     timeout_ms: int
+    #: 这个签名只是另一页的**另一种版式**：命中后按那个状态报出去，下游一个字都不用改。
+    #: 与往原签名里加锚点的区别：不抬高原页面的命中数上限、不会压过盖在它上面的弹框。
+    resolves_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,15 @@ class PageDetectionResult:
     state: str
     confidence: float
     anchor_hits: dict[str, Detection]
+
+
+@dataclass(frozen=True)
+class PageCandidateDiagnostic:
+    state: str
+    required_hits: int
+    threshold: float
+    hits: tuple[tuple[str, float], ...]
+    missing: tuple[str, ...]
 
 
 def _anchor_key(state: str, anchor_name: str) -> str:
@@ -240,7 +252,12 @@ def _parse_state(state: str, value: object, *, default_min_confidence: float) ->
     if not _is_number(min_confidence) or not (0.0 <= float(min_confidence) <= 1.0):
         raise ConfigError(f"状态「{state}」的 min_confidence 必须在 0.0～1.0 之间")
 
+    resolves_to = value.get("resolves_to")
+    if resolves_to is not None and (not isinstance(resolves_to, str) or not resolves_to.strip()):
+        raise ConfigError(f"状态「{state}」的 resolves_to 必须是另一个状态名")
+
     return PageStateSignature(
+        resolves_to=resolves_to,
         state=state,
         anchors=anchors,
         min_confidence=float(min_confidence),
@@ -286,6 +303,11 @@ def load_page_signatures(
         if state == UNKNOWN_STATE:
             raise ConfigError(f"状态名不得为保留字「{UNKNOWN_STATE}」")
         signatures[state] = _parse_state(state, value, default_min_confidence=default_min_confidence)
+
+    for state, signature in signatures.items():
+        target = signature.resolves_to
+        if target is not None and (target not in signatures or signatures[target].resolves_to):
+            raise ConfigError(f"状态「{state}」的 resolves_to「{target}」不是一个现有的页面状态")
 
     return signatures
 
@@ -352,9 +374,23 @@ class AnchorPageClassifier:
     def __init__(self, signatures: dict[str, PageStateSignature], matcher: TemplateMatcher):
         self._signatures = signatures
         self._matcher = matcher
+        self._last_diagnostics: tuple[PageCandidateDiagnostic, ...] = ()
+
+    def diagnostic_lines(self) -> list[str]:
+        """复用本帧匹配结果，不重新扫描，也不改变任何识别门槛。"""
+        return [
+            f"{item.state} 锚点{len(item.hits)}/{item.required_hits} 门槛{item.threshold:.3f}；"
+            f"命中={','.join(f'{name}:{score:.3f}' for name, score in item.hits) or '无'}；"
+            f"未命中={','.join(item.missing[:6]) or '无'}"
+            for item in self._last_diagnostics
+        ]
 
     def classify(self, frame: Image.Image) -> PageDetectionResult:
         best: PageDetectionResult | None = None
+        diagnostics = []
+        # **整帧只转一次灰度。** 原先每个锚点各转一次（254 次），认一页要 470ms 左右，
+        # 其中八成花在重复转换上——开局召唤一下等一下，慢就慢在这里。
+        frame_gray = pil_to_gray_ndarray(frame)
 
         for state, signature in self._signatures.items():
             hits: dict[str, Detection] = {}
@@ -369,16 +405,24 @@ class AnchorPageClassifier:
                         if anchor.search_padding is not None
                         else ANCHOR_SEARCH_PADDING
                     ),
+                    frame_gray=frame_gray,
                 )
                 if detection is not None:
                     hits[anchor.name] = detection
 
             required_hits = max(signature.min_anchor_hits, HARD_MINIMUM_ANCHOR_HITS)
+            diagnostics.append(PageCandidateDiagnostic(
+                state=state, required_hits=required_hits, threshold=signature.min_confidence,
+                hits=tuple((name, hit.score) for name, hit in hits.items()),
+                missing=tuple(anchor.name for anchor in signature.anchors if anchor.name not in hits),
+            ))
             if len(hits) < required_hits:
                 continue  # 命中锚点数不足，不得判定为该状态（哪怕只差一个）
 
             confidence = sum(detection.score for detection in hits.values()) / len(hits)
-            candidate = PageDetectionResult(state=state, confidence=confidence, anchor_hits=hits)
+            candidate = PageDetectionResult(
+                state=signature.resolves_to or state, confidence=confidence, anchor_hits=hits
+            )
 
             if best is None:
                 best = candidate
@@ -388,6 +432,9 @@ class AnchorPageClassifier:
             elif len(hits) == len(best.anchor_hits) and confidence > best.confidence:
                 best = candidate
 
+        self._last_diagnostics = tuple(sorted(diagnostics, key=lambda item: (
+            -len(item.hits), -sum(score for _, score in item.hits) / max(1, len(item.hits)),
+        ))[:3])
         if best is None:
             return PageDetectionResult(state=UNKNOWN_STATE, confidence=0.0, anchor_hits={})
         return best

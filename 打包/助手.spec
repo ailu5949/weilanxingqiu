@@ -42,7 +42,14 @@ from tools.asset_manifest import (
     files_under_directory_rules,
     load_manifest,
 )
-from tools.trial_build import dist_name, hook_source, trial_days_from_env
+from tools.trial_build import (
+    auto_dist_name,
+    auto_hook_source,
+    auto_trial_days_from_env,
+    dist_name,
+    hook_source,
+    trial_days_from_env,
+)
 from tools.frame_build import build_factory_config, dist_suffix, profile_from_env
 from wechat_helper.version import APP_NAME, AUTHOR, EXE_BASENAME, __version__
 
@@ -131,6 +138,10 @@ if not MANIFEST_PATH.exists():
 # `tools/trial_build.py`。**两次构建之间仍然要带 `--clean`。**
 TRIAL_DAYS = trial_days_from_env(os.environ)
 
+# 免卡试用包：`set AUTO_TRIAL_DAYS=3`，打开即在本机试用 3 天、到期才要激活码。
+# 不设就是正式包，那条代码路径一步都不走。同样靠运行时钩子注入、同样要 `--clean`。
+AUTO_TRIAL_DAYS = auto_trial_days_from_env(os.environ)
+
 # 画面规格按**包**注入：`set FRAME_PROFILE=916` 打「9:16 版」，不设就是标准版。
 # 改的是出厂配置的**副本**（`build/config出厂_9比16`），仓库里那份不动；两个包代码一样，
 # 差别只在「画面规格」的默认值与文件夹名。详见 `tools/frame_build.py`。
@@ -147,6 +158,11 @@ if TRIAL_DAYS is not None:
     钩子.parent.mkdir(parents=True, exist_ok=True)
     钩子.write_text(hook_source(TRIAL_DAYS), encoding="utf-8")
     RUNTIME_HOOKS.append(str(钩子))
+if AUTO_TRIAL_DAYS is not None:
+    自动钩子 = PROJECT_ROOT / "build" / "免卡试用钩子.py"
+    自动钩子.parent.mkdir(parents=True, exist_ok=True)
+    自动钩子.write_text(auto_hook_source(AUTO_TRIAL_DAYS), encoding="utf-8")
+    RUNTIME_HOOKS.append(str(自动钩子))
 
 
 a = Analysis(
@@ -228,5 +244,5 @@ coll = COLLECT(
     # 而朋友那边多半会同时存着两三个版本；名字一样的话，谁也说不清正在跑的是哪个，
     # 覆盖解压还会把两版的文件混在一起。exe 本身不带版本号——路径里已经有了，
     # 而快捷方式与「找不到 xx.exe」这类提示照着固定名字说更省事。
-    name=dist_suffix(dist_name(APP_NAME, __version__, TRIAL_DAYS), FRAME_PROFILE),
+    name=dist_suffix(auto_dist_name(dist_name(APP_NAME, __version__, TRIAL_DAYS), AUTO_TRIAL_DAYS), FRAME_PROFILE),
 )

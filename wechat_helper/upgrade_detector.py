@@ -107,6 +107,14 @@ DEFAULT_MIN_MARGIN = 0.10
 #: 认出来，0.899 那张必须仍然认不出——**往下调之前先过负例那一关**。
 DEFAULT_HIGH_CONFIDENCE = 0.92
 
+#: 选卡面板弹出时整张卡会有几个百分点的缩放，原尺度模板只能对到 0.88~0.90。
+#: 原尺度认不出时再按这些倍率缩放搜索条比一遍（`_match_scaled`）。
+SCALE_FACTORS = (0.90, 0.94, 0.98, 1.02, 1.06, 1.10)
+#: 缩放兜底的门槛。留出数据：稳定面板与整批近失共 141 张真值全部 ≥0.935／领先 ≥0.029，
+#: 而没有模板的新技能被大片底色模板打到 0.901／领先 0.007。
+SCALED_MIN_SCORE = 0.93
+SCALED_MIN_MARGIN = 0.025
+
 
 @dataclass(frozen=True)
 class _CardTemplate:
@@ -237,6 +245,21 @@ class UpgradeCardDetector:
         # 搜索条比标题条高，让标题模板可以在其中上下滑动，吸收几像素的偏移。
         search = _to_gray(rgb[top : top + int((bottom - top) * SEARCH_BOTTOM), left:right])
 
+        best, best_score, runner_up = self._scan(search)
+        if best is None or best_score < self._threshold:
+            return None
+        if best_score - runner_up < self._min_margin and best_score < self._high_confidence:
+            # 领先幅度不足，说明画面上这张卡与库里两个技能都只是"有点像"，
+            # 多半是个还没入库的新技能。宁可认不出，也不要认错。
+            #
+            # **接近满分是例外**：库里技能一多，近亲（金光剑↔紫云剑之类）的领先幅度
+            # 天然就小，实测只有 0.063~0.095，而它们是逐像素吻合的真匹配。没有模板的
+            # 卡拿不到 0.98——那次真·误配只有 0.764。详见 `DEFAULT_HIGH_CONFIDENCE`。
+            return self._match_scaled(search)
+        return best
+
+    def _scan(self, search: np.ndarray) -> tuple[tuple[str, str] | None, float, float]:
+        """搜索条与全部模板比一遍：返回（最高分技能，最高分，不同技能的次高分）。"""
         best: tuple[str, str] | None = None
         best_score = 0.0
         # 记录**不同技能**中的次高分。同一技能的多个模板不算竞争对手，否则
@@ -259,14 +282,29 @@ class UpgradeCardDetector:
             elif best != candidate and score > runner_up:
                 runner_up = score
 
-        if best is None or best_score < self._threshold:
-            return None
-        if best_score - runner_up < self._min_margin and best_score < self._high_confidence:
-            # 领先幅度不足，说明画面上这张卡与库里两个技能都只是"有点像"，
-            # 多半是个还没入库的新技能。宁可认不出，也不要认错。
-            #
-            # **接近满分是例外**：库里技能一多，近亲（金光剑↔紫云剑之类）的领先幅度
-            # 天然就小，实测只有 0.063~0.095，而它们是逐像素吻合的真匹配。没有模板的
-            # 卡拿不到 0.98——那次真·误配只有 0.764。详见 `DEFAULT_HIGH_CONFIDENCE`。
-            return None
-        return best
+        return best, best_score, runner_up
+
+    def _match_scaled(self, search: np.ndarray) -> tuple[str, str] | None:
+        """原尺度认不出时的兜底：把搜索条缩放几档再比（吸收选卡面板弹出时的整体缩放）。
+
+        **只在原尺度认不出时才走**，原尺度认得出的结果一字不变。门槛比原尺度严：
+        分数要 ≥ `SCALED_MIN_SCORE`、领先次高分 ≥ `SCALED_MIN_MARGIN`。库里没有的新技能
+        也会被「身形渐长」这类大片底色的模板打到 0.90（领先只有 0.007），所以不能
+        沿用原尺度的 0.75 门槛。
+        """
+        best_hit: tuple[str, str] | None = None
+        best_score = 0.0
+        for factor in SCALE_FACTORS:
+            scaled = cv2.resize(
+                search, None, fx=factor, fy=factor,
+                interpolation=cv2.INTER_AREA if factor < 1 else cv2.INTER_LINEAR,
+            )
+            hit, score, runner_up = self._scan(scaled)
+            if (
+                hit is not None
+                and score >= SCALED_MIN_SCORE
+                and score - runner_up >= SCALED_MIN_MARGIN
+                and score > best_score
+            ):
+                best_hit, best_score = hit, score
+        return best_hit

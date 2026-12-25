@@ -274,7 +274,8 @@ class 英雄模板Tests(unittest.TestCase):
         星级 = sorted(
             t.star for t in self.detector._templates if t.hero == "天使" and not t.mirrored
         )
-        self.assertEqual([1, 2, 3], 星级)
+        # 12-13 补了两张 3 星姿态（幻天使/粉发天使），所以按「有哪几种星级」比。
+        self.assertEqual([1, 2, 3], sorted(set(星级)))
 
     def test_每一格天使都认得出(self) -> None:
         """含建模板的那几格；留出格另有下面一条单独钉。"""

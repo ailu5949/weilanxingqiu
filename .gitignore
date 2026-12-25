@@ -13,6 +13,7 @@ build/
 !打包/*.spec
 docs/logs.txt
 战斗记录/
+运行日志/
 
 # 授权服务端的数据与导出件。**卡密就是要卖的库存**，进了 git 历史就只能
 # 作废整批重发，所以连带 CSV 一起挡掉。
@@ -25,3 +26,17 @@ license_server/*.db-wal
 license_server/*.db-shm
 license_server/data/
 license_server/*.csv
+
+# 白蛇推荐独立工具：只记文档与源码包，打出来的程序与依赖不进版本库。
+独立工具/**/*.exe
+独立工具/**/_internal/
+独立工具/**/base_library.zip
+独立工具/**/白蛇公共依赖.zip
+
+# 宣传素材与本机快捷方式，与程序功能无关。
+产品说明/淘宝宣传/
+*.lnk
+
+# 卡密清单：就是要卖的库存，只留本机。
+打包/未使用码.txt
+打包/*码*.txt

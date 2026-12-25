@@ -102,6 +102,34 @@ class GuildPage(QWidget):
             "恰好在跑，所以之后的任何一轮日常都会把它做掉，每天仍只砍一次",
         )
 
+        self._maze_tasks = Switch()
+        self._maze_tasks.toggled.connect(lambda on: self._set("迷宫:领取任务奖励", on))
+        self._row(
+            grid, 5, "迷宫·任务奖励", self._maze_tasks,
+            "公会 → 远征大厅 → 迷宫寻宝 → 任务页，只点金黄的「领取」，不点「前往」。"
+            "只做任务与礼包，不走格子、不打怪",
+        )
+
+        self._maze_gift = Switch()
+        self._maze_gift.toggled.connect(lambda on: self._set("迷宫:领取礼包", on))
+        self._row(
+            grid, 6, "迷宫·免费礼包", self._maze_gift,
+            "只领礼包页最上面的免费项（每日福利；开了「广告会员」才领每日特权礼）。"
+            "**付费礼包连坐标都没登记，点不到**",
+        )
+
+        self._maze_interval = Spin()
+        self._maze_interval.setObjectName("迷宫检查间隔分钟")
+        self._maze_interval.setRange(1, 1440)
+        self._maze_interval.setSuffix(" 分钟")
+        self._maze_interval.valueChanged.connect(
+            lambda value: self._set("迷宫:检查间隔分钟", value)
+        )
+        self._row(
+            grid, 7, "迷宫检查间隔", self._maze_interval,
+            "默认 120 分钟。迷宫每周二 10:00 开放到周日 23:00，关闭期间进不去会放弃本轮",
+        )
+
         outer.addLayout(grid)
         outer.addStretch(1)
 
@@ -125,6 +153,11 @@ class GuildPage(QWidget):
             self._bargain.setChecked(bool(v["美人鱼砍价"]))
             i = self._bargain_hour.findData(int(v["砍价时间"]))
             self._bargain_hour.setCurrentIndex(i if i >= 0 else 0)
+            m = {"领取任务奖励": False, "领取礼包": False, "检查间隔分钟": 120,
+                 **(v.get("迷宫寻宝") or {})}
+            self._maze_tasks.setChecked(bool(m["领取任务奖励"]))
+            self._maze_gift.setChecked(bool(m["领取礼包"]))
+            self._maze_interval.setValue(int(m["检查间隔分钟"]))
         finally:
             self._loading = False
 
@@ -138,7 +171,13 @@ class GuildPage(QWidget):
         section["每日捐献"] = self._donate.isChecked()
         section["美人鱼砍价"] = self._bargain.isChecked()
         section["砍价时间"] = self._bargain_hour.currentData()
-        section[key] = value
+        section["迷宫寻宝"] = {
+            "领取任务奖励": self._maze_tasks.isChecked(),
+            "领取礼包": self._maze_gift.isChecked(),
+            "检查间隔分钟": self._maze_interval.value(),
+        }
+        if not key.startswith("迷宫:"):
+            section[key] = value
         self.changed.emit()
 
     # 供测试
@@ -159,6 +198,15 @@ class GuildPage(QWidget):
 
     def set_claim_interval(self, minutes: int) -> None:
         self._claim_interval.setValue(minutes)
+
+    def set_maze(self, tasks: bool, gift: bool, minutes: int = 120) -> None:
+        self._maze_tasks.setChecked(tasks)
+        self._maze_gift.setChecked(gift)
+        self._maze_interval.setValue(minutes)
+
+    def maze_values(self) -> tuple:
+        return (self._maze_tasks.isChecked(), self._maze_gift.isChecked(),
+                self._maze_interval.value())
 
     def set_donate(self, on: bool) -> None:
         self._donate.setChecked(on)

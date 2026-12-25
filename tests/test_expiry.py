@@ -65,7 +65,7 @@ class 到期判定Tests(unittest.TestCase):
         补丁.start()
         self.addCleanup(补丁.stop)
 
-    def test_到期日就是_2027_11_07(self) -> None:
+    def test_到期日就是_2028_01_05(self) -> None:
         """这个数要与发行说明里写给朋友的那一天一致，所以钉死它。
 
         别的版本号类断言刻意不钉具体值（免得每次发版都来改绿），这一条相反：
@@ -74,7 +74,7 @@ class 到期判定Tests(unittest.TestCase):
         2026-10-01 那个旧值是**授权方案之前的临时日期**（使用者 2026-09-03 确认
         没有对任何客户承诺过），它比年卡还短。
         """
-        self.assertEqual(date(2027, 11, 7), expiry.EXPIRES_ON)
+        self.assertEqual(date(2028, 1, 5), expiry.EXPIRES_ON)
 
     def test_到期当天仍可用(self) -> None:
         self.assertFalse(expiry.is_expired(expiry.EXPIRES_ON))

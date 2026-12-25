@@ -72,6 +72,11 @@ def pin_feature_switches(user: dict) -> dict:
     # 「画面规格」是使用者按自己的窗口选的（小程序／9:16），可缺省 = 小程序窗口；
     # 钉回缺省，免得「首帧量壳」这类只在小程序规格下成立的用例跟着使用者的选择红。
     user.pop("画面规格", None)
+    # 「历史关卡」（自动推主线）开着时独占窗口，缺省 = 关。
+    user.pop("历史关卡", None)
+    # 「先打保卫宠物」同样是使用者随时会拨的，缺省 = 关。
+    if isinstance(user.get("合作模式"), dict):
+        user["合作模式"].pop("先打保卫宠物", None)
     return user
 
 

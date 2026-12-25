@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 
+from wechat_helper.policy.campaign_policy import MODE_MAIN, TRIGGER_WAVE
 from wechat_helper.assets.catalog import AssetCatalog
 from wechat_helper.config import load_runtime_config
 from wechat_helper.loop_assembly import EXECUTED_OUTCOMES, build_capture_step
@@ -381,6 +382,31 @@ def describe_arena(a, *, missing_digits) -> list[str]:
     return lines
 
 
+def describe_campaign(c, coverage) -> list[str]:
+    """`--check` 里推图那几行。"""
+    if not c.enabled:
+        return ["主线历史关卡：不推"]
+    局数 = f"这次最多打 {c.max_battles} 局" if c.max_battles else "不限局数"
+    停手 = (f"连着输 {c.attempts_per_level} 局就停" if c.mode == MODE_MAIN
+            else f"同一关最多打 {c.attempts_per_level} 次")
+    lines = [
+        f"主线历史关卡：开着（推{c.mode}），独占窗口先推图｜{停手}｜{局数}"
+        "｜选卡与合成用合作模式当前方案",
+        "  机关："
+        + "、".join(
+            f"{name}{rule.when}" + (f"（第 {rule.wave} 波起）" if rule.when == TRIGGER_WAVE else "")
+            for name, rule in (("爆燃改装", c.fire), ("定格时钟", c.clock))
+        )
+        + "｜宠物：" + (f"第 {c.pet_wave} 波起全放" if c.pet_wave else "不放")
+        + "｜结算双倍：" + ("领（需广告会员）" if c.claim_double else "不领"),
+    ]
+    if coverage:
+        lines.append("  英雄取材：" + "、".join(
+            f"{hero}{'/'.join(map(str, stars))}星" for hero, stars in sorted(coverage.items())
+        ) + "　← 别的英雄退回合作棋盘的模板，准头差一些")
+    return lines
+
+
 def describe_transform(t) -> str:
     """`--check` 里变身术那一行（用户设置「变身术」，账号能力）。"""
     if not t.active:
@@ -417,6 +443,7 @@ def preflight_check() -> dict:
     report["team_mode"] = config.team_mode.value
     report["accept_battle_invite"] = config.accept_battle_invite
     report["record_battle_results"] = config.record_battle_results
+    report["pet_first"] = config.pet_first
     report["play_as_captain"] = config.play_as_captain
     # **两个角色都要放进报告**。只放队长那个的话，凡是「只对队员有意义」的
     # 行（抢队节奏）会永远打不出来——而漏打是静默的，报告看着一切正常。
@@ -437,6 +464,14 @@ def preflight_check() -> dict:
     report["transform"] = config.transform
     report["frame_profile"] = config.frame_profile
     report["arena"] = config.arena
+    report["campaign"] = config.campaign
+    report["campaign_coverage"] = {}
+    try:
+        from wechat_helper.campaign_board import CampaignDetector
+
+        report["campaign_coverage"] = CampaignDetector.build().coverage()
+    except Exception as exc:  # noqa: BLE001 —— 报告要照常打完，把坏在哪说出来
+        report["campaign_error"] = str(exc)
     try:
         from wechat_helper.arena_detector import ArenaDetector
 
@@ -505,6 +540,12 @@ def preflight_check() -> dict:
         "每日捐献": _guild.donate,
         "美人鱼砍价": _guild.bargain,
         "砍价时间": _guild.bargain_after_hour,
+        "迷宫寻宝": {
+            "领取任务奖励": _guild.maze_tasks,
+            "领取礼包": _guild.maze_gift,
+            "检查间隔分钟": _guild.maze_interval_minutes,
+        },
+        "广告会员": _guild.ad_member,
     }
     # 顺手领的那两样。**键恒存在**，理由同上：整节可缺，而「没这一节」与
     # 「配了但关着」在报告里必须长得一样，消费方不该去猜默认值。
@@ -595,6 +636,8 @@ def preflight_check() -> dict:
         config.post_action_delay_min_ms,
         config.post_action_delay_max_ms,
     )
+    report["battle_pace_description"] = config.describe_battle_pace()
+    report["loki_copy_enabled"] = config.merge_rules.loki_copy_enabled
     from wechat_helper.daily_progress import DailyProgress
 
     from wechat_helper.daily_progress import role_progress_path
@@ -652,11 +695,20 @@ def preflight_check() -> dict:
 
 
 def run_resident() -> int:
+    from wechat_helper.paths import is_frozen
+
+    if is_frozen():
+        # 控制台常驻入口不经过授权门；打包版只许走带授权的界面入口。
+        print("发布版请使用图形界面启动（直接双击程序），不提供控制台常驻入口。")
+        return 2
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
         encoding="utf-8",
     )
+    from wechat_helper import log_file
+
+    log_file.install()
     # 必须在任何窗口查询或截图之前声明，否则 Windows 会对本进程做显示器
     # 虚拟化：GetClientRect 返回逻辑像素、ImageGrab 抓到降采样画面。实测在
     # 125% 缩放下真实 602x1125 的窗口被报成 482x900，锚点模板反而比搜索区大，
@@ -697,6 +749,7 @@ def run_resident() -> int:
     step = assembled.step
 
     logging.info("组队路线：%s", runtime_config.team_mode.value)
+    logging.info("战斗节奏：%s；幻洛基复制：%s", runtime_config.describe_battle_pace(), "开启" if runtime_config.merge_rules.loki_copy_enabled else "关闭")
     misc_notice = describe_misc_startup_notice(
         runtime_config.misc_tasks.active,
         retired_requested=runtime_config.misc_tasks.retired_requested,
@@ -727,10 +780,11 @@ def run_resident() -> int:
                 # 扫源码盯着（漏一处的表现是「那个入口下速度档完全不生效」）。
                 time.sleep(
                     runtime_config.next_post_action_delay_seconds(
-                        report.intent.action if report.intent is not None else None
+                        report.intent.action if report.intent is not None else None,
+                        state=report.pace_state,
                     )
                 )
-            time.sleep(runtime_config.capture_interval_ms / 1000.0)
+            time.sleep(runtime_config.next_capture_interval_seconds(report.pace_state if report is not None else None))
 
     thread = threading.Thread(target=worker, name="game-worker", daemon=True)
     thread.start()
@@ -914,6 +968,14 @@ def run_window_check() -> int:
     return 0
 
 
+def _print_trial_line() -> None:
+    """免卡试用包才印一行（正式包什么都不印），用来验「这个包是哪一种」。"""
+    from wechat_helper.license import trial_auto
+
+    if trial_auto.enabled():
+        print(f"免卡试用：首次打开起 {trial_auto.DAYS} 天，到期后需激活码")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="永远的蔚蓝星球窗口辅助工具")
     parser.add_argument("--check", action="store_true", help="只检查素材，不启动常驻程序")
@@ -946,6 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
         # 排在 `ensure_user_config()` 之前：报个版本号不该顺带在 exe 旁边
         # 铺开一份配置——那是「要跑起来了」才该做的事。
         print(credit_line())
+        _print_trial_line()
         return 0
     # 打包版首次启动时，exe 旁边还没有 config/。**三条支路都要在读配置之前铺**
     # ——`--check` 与常驻入口同样会读配置。源码模式下这一句什么都不做。
@@ -963,6 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = build_asset_summary(project_root / "英雄")
     # 抬头印版本：这份报告多半是复制给别人看的，而「哪一版」是读它的人第一个要问的。
     print(credit_line())
+    _print_trial_line()
     print("素材检查完成")
     print(f"单格英雄模板：{summary['hero_template_count']} 张")
     print(f"棋盘参考图：{summary['board_reference_count']} 张")
@@ -996,6 +1060,9 @@ def main(argv: list[str] | None = None) -> int:
         f"组队路线：{report['team_mode']}；"
         f"窗口标题：{'、'.join(report['window_titles'])}"
     )
+    if report.get("pet_first"):
+        print("先打保卫宠物：宠物币打满后转打合作模式，跨天再从保卫宠物开始"
+              "（打保卫宠物的局不算进每天局数；领双倍、接受邀请、难度筛选不生效）")
     if "role_rotation_pending" in report:
         print(f"⚠ {report['role_rotation_pending']}")
     print(
@@ -1190,7 +1257,8 @@ def main(argv: list[str] | None = None) -> int:
     if rules.main_carry:
         print(
             f"  主C：{rules.main_carry}　← 场上还没有 3 星{rules.main_carry}时改成"
-            "「先合高星」（冲三星），同星级再按合成优先级；有了就回到上面那条。"
+            "「先合2星升3星，其次合1星」（冲三星），3星对子不因此提前；"
+            "同星级再按合成优先级，有了三星主C就回到上面那条。"
             "开了「需要相连」的英雄不冲三星，仍从最低星合起"
         )
     if rules.main_carry and rules.carry_enough_count:
@@ -1201,6 +1269,10 @@ def main(argv: list[str] | None = None) -> int:
     print(describe_transform(report["transform"]))
     for line in describe_arena(report["arena"], missing_digits=report.get("arena_missing_digits", ())):
         print(line)
+    for line in describe_campaign(report["campaign"], report.get("campaign_coverage")):
+        print(line)
+    if report.get("campaign_error"):
+        print(f"  ⚠ 主线历史关卡识别素材有问题：{report['campaign_error']}")
     if report.get("arena_error"):
         print(f"  ⚠ 竞技场识别素材有问题：{report['arena_error']}")
     print(
@@ -1209,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"今日局数：{report['daily_progress']}"
-        "　← 按角色各算各的：打满就不再匹配合作战斗（队长满了且开着当队员则改当队员，都满了才暂停），票券还有也不打，跨天自动清零"
+        "　← 按角色各算各的：打满就不再匹配合作战斗（队长满了且开着当队员则改当队员），日常任务照常运行，票券还有也不打，跨天自动恢复合作"
     )
     print(
         f"体力门槛：打一局 {STAMINA_PER_BATTLE} 点，领双倍再额外 {STAMINA_PER_DOUBLE_REWARD} 点"
@@ -1247,6 +1319,7 @@ def main(argv: list[str] | None = None) -> int:
         else "详细日志：关　← 只留结果（点成了什么、合成了什么、这一局完了、为什么停手）；"
         "查问题时打开它。警告与错误不受影响"
     )
+    print(f"战斗节奏：{report['battle_pace_description']}；幻洛基复制：{'开启' if report['loki_copy_enabled'] else '关闭'}")
     report_misc_tasks(report["misc_tasks"])
     if report["runner_ok"]:
         print("主循环装配：通过（识别、决策、执行三层均可加载）")

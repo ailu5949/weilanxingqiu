@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import time
 
 from wechat_helper.actions import ActionOutcome
 from wechat_helper.capture_loop import CaptureLoopStep
@@ -24,6 +25,7 @@ from wechat_helper.frame_profile import PROFILE_916
 from wechat_helper.window import (
     ForegroundKeeper,
     capture_client,
+    describe_capture_environment,
     find_window_by_title,
     set_client_insets,
     set_frame_profile,
@@ -37,6 +39,9 @@ from wechat_helper.window import (
 EXECUTED_OUTCOMES = frozenset({ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN})
 
 logger = logging.getLogger(__name__)
+
+#: 多久看一次窗口比例（秒）。
+ASPECT_CHECK_SECONDS = 20.0
 
 
 def normalize_window(hwnd: int, target: tuple[int, int]) -> None:
@@ -170,12 +175,43 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
             runner.check_client_size(frame.size)
             size_checked = True
 
+    aspect_checked_at = [-1e9]
+
+    def _keep_aspect(hwnd) -> None:
+        """窗口比例歪了就拉回来（2.10.47）。**只管小程序窗口**：9:16 应用窗口与模拟器
+        的壳不是游戏区，按它们的客户区去调会把窗口硬拉变形。每 `ASPECT_CHECK_SECONDS`
+        秒看一次，调整失败只告警不中断。"""
+        if not runtime_config.auto_fix_window_aspect or 九比十六 or runtime_config.normalize_window_size:
+            return
+        now = time.monotonic()
+        if now - aspect_checked_at[0] < ASPECT_CHECK_SECONDS:
+            return
+        aspect_checked_at[0] = now
+        from wechat_helper.window import fit_client_aspect, get_client_bounds, get_window_title, inset_for_title
+
+        try:
+            title = get_window_title(hwnd)
+            if not title or inset_for_title(title) != (0, 0, 0, 0):
+                return
+            _b = get_client_bounds(hwnd)
+            before = (_b.width, _b.height)
+            actual = fit_client_aspect(hwnd)
+        except Exception as exc:  # noqa: BLE001 —— 调窗口失败不能拖垮主循环
+            logger.warning("自动校正窗口比例失败（不影响继续运行）：%s", exc)
+            return
+        if actual is not None:
+            logger.info(
+                "游戏窗口宽高比偏离标准，已自动校正：%sx%s → %sx%s（比例 %.4f，标准 0.5358）",
+                before[0], before[1], actual[0], actual[1], actual[0] / actual[1],
+            )
+
     def _capture(hwnd):
         nonlocal inset_probed
         # 9:16 应用窗口**不调窗口大小**：调成 598x1116 的客户区等于把那个软件的窗口
         # 硬拉成小程序的比例，壳与游戏区一起变形。
         if not size_checked and runtime_config.normalize_window_size and not 九比十六:
             normalize_window(hwnd, runtime_config.client_size)
+        _keep_aspect(hwnd)
         if not inset_probed:
             # 量壳要在首帧自检**之前**，否则第一帧报的是没裁的尺寸，
             # 而那条告警恰恰是「比例不对」——自己把自己修好了还在喊。
@@ -195,5 +231,6 @@ def build_capture_step(controller: RuntimeController) -> AssembledLoop:
         window_titles=runtime_config.window_titles,
         focus_game_window=runtime_config.focus_game_window,
         on_frame=_first_frame_check,
+        window_diagnostic=describe_capture_environment,
     )
     return AssembledLoop(step=step, runner=runner, config=runtime_config)

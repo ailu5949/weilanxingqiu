@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import copy
 import logging
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QScrollArea,
     QApplication,
     QComboBox,
     QFrame,
@@ -97,6 +99,9 @@ _NAV_ITEMS = (
     ("guild", "工会任务"),
     # 竞技场对战：与日常任务一样是绕道流水线，放在它下面（使用者 2026-10-05）。
     ("arena", "竞技场"),
+    ("campaign", "主线关卡"),
+    # 全部战斗共用的等待设置。
+    ("pace", "战斗节奏"),
     # 与日常任务并列：杂项任务不分角色，且它开着时合作模式整块不跑——
     # 放在合作模式下面会让人以为它是合作模式的一部分。
     ("misc", "杂项任务"),
@@ -106,6 +111,9 @@ _NAV_ITEMS = (
 
 
 class MainWindow(QMainWindow):
+    #: 心跳线程发现授权没了，借它回到界面线程再弹框（后台线程不许碰控件）。
+    _license_lost = Signal(object)
+
     def __init__(
         self, user_path=DEFAULT_USER_CONFIG_PATH, preset_root=DEFAULT_PRESET_ROOT
     ) -> None:
@@ -145,6 +153,8 @@ class MainWindow(QMainWindow):
         self._heartbeat = None
         #: 最近一次授权判定。`None` = 源码模式，`可以启动()` 恒放行。
         self._license_decision = None
+        self._renew_box = None
+        self._license_lost.connect(self._prompt_renew)
 
         #: 运行状态与工作线程。controller 是界面与自动化之间唯一的共享状态。
         self._controller = RuntimeController()
@@ -446,6 +456,14 @@ class MainWindow(QMainWindow):
 
         layout.addStretch(1)
 
+        # 白蛇推荐只给本地源码运行使用：打包发布版（冻结）一律不出现这个入口。
+        self._white_button = None
+        if not getattr(sys, "frozen", False):
+            from wechat_helper.ui.white_entry import make_white_button
+
+            self._white_button = make_white_button()
+            layout.addWidget(self._white_button)
+
         self._update_button = QPushButton()
         self._update_button.setVisible(False)
         self._update_button.clicked.connect(self._on_update_clicked)
@@ -491,6 +509,10 @@ class MainWindow(QMainWindow):
                 page = self._build_guild_page()
             elif key == "arena":
                 page = self._build_arena_page()
+            elif key == "campaign":
+                page = self._build_campaign_page()
+            elif key == "pace":
+                page = self._build_pace_page()
             elif key == "log":
                 page = self._build_log_page()
             elif key == "diag":
@@ -660,6 +682,55 @@ class MainWindow(QMainWindow):
         self._arena_page = ArenaPage(self._doc)
         self._arena_page.changed.connect(self._refresh_dirty)
         layout.addWidget(self._arena_page, stretch=1)
+        return page
+
+    def _build_pace_page(self) -> QWidget:
+        """战斗节奏页 = 顶部保存行 + 可滚动的 `BattlePaceWidget`。"""
+        from wechat_helper.ui.widget_battle_pace import BattlePaceWidget
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_save_bar(secondary=True))
+        if self._doc is None:
+            hint = QLabel("用户设置读不出来，先修好配置再回来")
+            hint.setProperty("role", "error")
+            box = QVBoxLayout()
+            box.setContentsMargins(14, 14, 14, 14)
+            box.addWidget(hint)
+            box.addStretch(1)
+            layout.addLayout(box)
+            return page
+        self._pace_page = BattlePaceWidget(self._doc)
+        self._pace_page.changed.connect(self._refresh_dirty)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self._pace_page)
+        layout.addWidget(scroll, stretch=1)
+        return page
+
+    def _build_campaign_page(self) -> QWidget:
+        """主线关卡页 = 顶部保存行 + `CampaignPage`。与竞技场页同构。"""
+        from wechat_helper.ui.page_campaign import CampaignPage
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_save_bar(secondary=True))
+        if self._doc is None:
+            hint = QLabel("用户设置读不出来，先修好配置再回来")
+            hint.setProperty("role", "error")
+            box = QVBoxLayout()
+            box.setContentsMargins(14, 14, 14, 14)
+            box.addWidget(hint)
+            box.addStretch(1)
+            layout.addLayout(box)
+            return page
+        self._campaign_page = CampaignPage(self._doc)
+        self._campaign_page.changed.connect(self._refresh_dirty)
+        layout.addWidget(self._campaign_page, stretch=1)
         return page
 
     def _build_guild_page(self) -> QWidget:
@@ -859,6 +930,7 @@ class MainWindow(QMainWindow):
             self._on_license_changed(决定)
         if 可以启动(决定):
             return True
+        self._prompt_renew(决定)
         self._select("license")
         return False
 
@@ -878,6 +950,36 @@ class MainWindow(QMainWindow):
             self._heartbeat.stop()
             self._heartbeat = None
 
+    def _prompt_renew(self, decision) -> None:
+        """授权到期：弹框提示续费，点「立即购买」用系统浏览器打开购买页。
+
+        用 `open()`（非阻塞）而不是 `exec()`：界面线程不能被卡住，测试也不会挂住。
+        已经有一个框开着就不重复弹。
+        """
+        if getattr(decision, "error_code", None) != license_errors.EXPIRED:
+            return
+        if self._renew_box is not None and self._renew_box.isVisible():
+            return
+        from wechat_helper.ui.page_license import 续费网址, _系统浏览器打开
+
+        box = QMessageBox(self)
+        from wechat_helper.license import trial_auto
+
+        试用 = getattr(decision, "reason", None) == trial_auto.ENDED_REASON
+        box.setWindowTitle("试用已结束" if 试用 else "授权已到期")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("免费试用已结束，已停止运行。" if 试用 else "授权已到期，已停止运行。")
+        box.setInformativeText(
+            ("购买后在「授权」页输入激活码即可继续使用。" if 试用
+             else "续费后输入新的激活码即可继续使用。")
+            + "点「立即购买」打开购买页面。"
+        )
+        buy = box.addButton("立即购买", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        buy.clicked.connect(lambda: _系统浏览器打开(续费网址))
+        self._renew_box = box
+        box.open()
+
     def _on_license_lost(self, decision) -> None:
         """心跳发现授权没了。**跑在后台线程里，所以只碰 controller、不碰控件。**
 
@@ -895,6 +997,7 @@ class MainWindow(QMainWindow):
         （那条扫描连注释里的写法都会算进去，所以这段话里不能出现示例。）
         """
         码 = getattr(decision, "error_code", None)
+        self._license_lost.emit(decision)
         if 码 == license_errors.KICKED:
             self._controller.pause("pause_license_kicked")
         elif 码 == license_errors.EXPIRED:
@@ -1156,7 +1259,8 @@ class MainWindow(QMainWindow):
     def _reload_pages(self) -> None:
         # 漏掉一页的表现是：撤销修改之后 `doc.data` 已经回到旧值，而那一页的控件
         # 还显示着新值——界面与配置从此对不上，而且不会有任何提示。
-        for attr in ("_basic_page", "_coop_page", "_daily_page", "_misc_page", "_arena_page"):
+        for attr in ("_basic_page", "_coop_page", "_daily_page", "_misc_page", "_arena_page",
+                     "_campaign_page", "_pace_page"):
             page = getattr(self, attr, None)
             if page is not None:
                 page.reload_from_document()

@@ -1091,10 +1091,24 @@ class 队友不准备就请离Tests(unittest.TestCase):
         engine.step("TEAM_READY", confidence=0.95,
                     lobby=self._lobby(challenge_enabled=False))
 
-        clock.advance(61)
+        clock.advance(31)
         intent = engine.step("TEAM_READY", confidence=0.95,
                              lobby=self._lobby(challenge_enabled=False))
 
+        self.assertEqual(intent.action, ACTION_KICK_TEAMMATE)
+
+    def test_30秒内不请离_与等待队友超时无关(self):
+        """使用者 2026-12-21：队友进来 30 秒没准备就踢，不再复用 60 秒的邀请超时。"""
+        engine, _controller, clock = _build_engine(invite_timeout_seconds=600)
+        engine.step("TEAM_READY", confidence=0.95,
+                    lobby=self._lobby(challenge_enabled=False))
+
+        clock.advance(25)
+        self.assertIsNone(engine.step("TEAM_READY", confidence=0.95,
+                                      lobby=self._lobby(challenge_enabled=False)))
+        clock.advance(6)
+        intent = engine.step("TEAM_READY", confidence=0.95,
+                             lobby=self._lobby(challenge_enabled=False))
         self.assertEqual(intent.action, ACTION_KICK_TEAMMATE)
 
     def test_准备好了就挑战_不请离(self):
@@ -1702,12 +1716,8 @@ class DailyBattleLimitTests(unittest.TestCase):
 
         self.assertEqual(progress.recorded, 0)
 
-    def test_pauses_once_the_limit_is_reached(self):
-        """打满了就暂停。
-
-        暂停之后主循环不会再截图（只在 RUNNING 时抓帧），因此不会继续产生
-        缓存文件，也不会再点击。
-        """
+    def test_keeps_running_for_daily_tasks_once_the_limit_is_reached(self):
+        """打满后不再挑战，保持运行让路由器继续日常任务。"""
         progress = _FakeDailyProgress(reached=True)
         engine, controller = self._engine(progress)
         lobby = self._lobby()
@@ -1716,11 +1726,11 @@ class DailyBattleLimitTests(unittest.TestCase):
             intent = engine.step("TEAM_READY", confidence=0.95, lobby=lobby)
 
         self.assertIsNone(intent, msg="打满了就不该再点挑战，哪怕票还有")
-        self.assertEqual(controller.state, RuntimeState.PAUSED)
-        self.assertEqual(controller.last_action, "pause_daily_limit_reached")
+        self.assertEqual(controller.state, RuntimeState.RUNNING)
+        self.assertNotEqual(controller.last_action, "pause_daily_limit_reached")
         self.assertTrue(
             any("上限" in line for line in captured.output),
-            msg=f"暂停必须说明原因，实际：{captured.output}",
+            msg=f"停止合作必须说明原因，实际：{captured.output}",
         )
 
     def test_challenges_normally_below_the_limit(self):
@@ -1827,4 +1837,5 @@ class BattleFailureTests(unittest.TestCase):
         )
 
         self.assertIsNone(intent)
-        self.assertEqual(controller.last_action, "pause_daily_limit_reached")
+        self.assertEqual(controller.state, RuntimeState.RUNNING)
+        self.assertNotEqual(controller.last_action, "pause_daily_limit_reached")

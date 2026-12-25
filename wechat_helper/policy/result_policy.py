@@ -72,6 +72,8 @@ class ResultSnapshot:
     #: 表现是一个劲点返回、永远回不去匹配页。
     chest_point_left: tuple[int, int] | None = None
     chest_point_right: tuple[int, int] | None = None
+    #: 队友头像右侧那个点赞的大拇指（合作、保卫宠物的结算页都有）；这一帧没有就是 ``None``。
+    like_point: tuple[int, int] | None = None
 
 
 def next_result_action(

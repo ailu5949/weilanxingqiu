@@ -39,7 +39,8 @@ import numpy as np
 from PIL import Image
 
 from wechat_helper.cv_matcher import TemplateMatcher
-from wechat_helper.policy.member_policy import DifficultyRow, RecruitSnapshot
+from wechat_helper.policy.member_policy import DifficultyRow, JoinCandidate, RecruitSnapshot
+from wechat_helper.team_blacklist import name_crop
 from wechat_helper.config import load_regions_config
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE, Region
 
@@ -54,6 +55,8 @@ JOIN_MATCH_THRESHOLD = 0.70
 #: 一屏最多找几个「加入」——搜索区间只有一个多卡片间距高，正常 1~2 个。
 #: 封顶是防止阈值配歪时返回上万个框（这是个常驻程序）。
 JOIN_MATCH_LIMIT = 6
+#: 招募列表最上沿（占帧高比例），队伍黑名单找候选时用。
+JOIN_LIST_TOP = 0.20
 
 #: 「选择难度」控件在不在的阈值。实测有控件 0.948~1.000，无控件账号 0.209。
 PICKER_MATCH_THRESHOLD = 0.60
@@ -146,6 +149,12 @@ def _is_single_digit(layer: str | None) -> bool:
 #: 不会咬到相邻行的字——**上限来自行距而不是拍脑袋**。
 ROW_SEARCH_PADDING = 0.018
 
+#: 行形态（量偏移用）的搜索余量：**取半个行距**（行距 0.053，半行 0.026）。列表停在半行
+#: 位置时偏移可达 22~29 像素（实机 2026-12-20 18:04：偏 −22~−24，0.018 够不着，整屏一行都
+#: 读不出，拖了几十下）；半个行距以内每个偏移都有且只有一行能落进窗口，不会咬到邻行。
+#: 对齐之后层名、勾选再按原来的 0.018 读。
+FORM_SEARCH_PADDING = 0.026
+
 #: 字模取材：(参考截图相对 `用户游戏截图/` 的路径, 行号, 该行显示的层名)。
 #:
 #: **游戏里一共 25 层**：第1~12层 + 彩虹1~13层。此前只取了 8 层，其余 17 层的表现
@@ -203,7 +212,27 @@ _LAYER_SAMPLES = (
     # 彩虹18、19 只有这一张，没有留出集。
     ("难度关卡选择/应用窗口_彩虹15~19层.png", 3, "彩虹18层"),
     ("难度关卡选择/应用窗口_彩虹15~19层.png", 4, "彩虹19层"),
+    # 彩虹20~22层（2026-12-12）：取自一张小程序窗口截图（611×1143，缩到参考尺度）。
+    # 同一屏第 0、1 行彩虹18、19 用的是 9:16 截图的字模，读得对，是**跨来源留出验证**；
+    # 20~22 只有这一张，没有留出集。
+    ("难度关卡选择/小程序_彩虹18~22层.png", 2, "彩虹20层"),
+    ("难度关卡选择/小程序_彩虹18~22层.png", 3, "彩虹21层"),
+    ("难度关卡选择/小程序_彩虹18~22层.png", 4, "彩虹22层"),
 )
+
+#: 同一层的**第二份取材**（不同窗口来源）：只参与比分、不增加可认的层名。
+#: 彩虹18、19（2026-12-20）：9:16 截图上的字模在小程序窗口（650x1216）里只有 0.879／0.883，
+#: 够不上两位数 0.90 的门槛，实机 18、19 层读不出（勾满了也判「还差」）。补这张小程序实机
+#: 帧后同屏 15、16、17 行（别的取材）是留出验证（0.907~0.96）；新取材自己的行当然是自比。
+_EXTRA_LAYER_SAMPLES = (
+    ("难度关卡选择/小程序_彩虹15~19层_1220.png", 3, "彩虹18层"),
+    ("难度关卡选择/小程序_彩虹15~19层_1220.png", 4, "彩虹19层"),
+)
+
+
+def _extra_name(layer: str, k: int) -> str:
+    return f"{layer}~额外{k}"
+
 
 #: 有字模、因而**真的能认出来**的层名。由 `_LAYER_SAMPLES` 派生，不另抄一份。
 #:
@@ -331,6 +360,10 @@ class RecruitDetector:
             register(f"层名_{layer}", image, _sub_box(row, wide_box))
             if _is_single_digit(layer):
                 register(f"层名窄_{layer}", image, _sub_box(row, _narrow(wide_box)))
+        for k, (filename, index, layer) in enumerate(_EXTRA_LAYER_SAMPLES):
+            image = reference(filename)
+            row = probe._align_row(image, nominal_row(index), "彩虹")
+            register(f"层名_{_extra_name(layer, k)}", image, _sub_box(row, _RAINBOW_DIGIT_BOX))
 
         return probe
 
@@ -345,14 +378,20 @@ class RecruitDetector:
         # 那一支会去拖。
         scroll_from, scroll_to = self._scroll_gesture(frame)
         picker_point = self._picker_point(frame)
+        join_point = self._join_point(frame)
+        # 老搜索带里没有「加入」就等于没有——放宽只用来在黑名单里换一支，不改变这一点。
+        join_candidates = self._join_candidates(frame) if join_point is not None else ()
+        coop_tab, pet_tab = self._tab_states(frame)
         return RecruitSnapshot(
             picker_present=picker_point is not None,
             picker_point=picker_point,
-            join_point=self._join_point(frame),
+            join_point=join_point,
+            join_candidates=join_candidates,
             visible_layers=rows,
             scroll_from=scroll_from,
             scroll_to=scroll_to,
-            coop_tab_selected=self._coop_tab_selected(frame),
+            coop_tab_selected=coop_tab,
+            pet_tab_selected=pet_tab,
         )
 
     def _yellow_ratio(self, frame: Image.Image, region_name: str) -> float:
@@ -373,13 +412,23 @@ class RecruitDetector:
         )
         return float(mask.mean())
 
-    def _coop_tab_selected(self, frame: Image.Image) -> bool | None:
-        """底部切换条亮着的是哪一半。见 `COOP_TAB_YELLOW_RATIO`。"""
-        coop = self._yellow_ratio(frame, "招募频道合作模式页签") >= COOP_TAB_YELLOW_RATIO
-        pet = self._yellow_ratio(frame, "招募频道保卫宠物页签") >= COOP_TAB_YELLOW_RATIO
-        if coop == pet:
-            return None
-        return coop
+    def _tab_states(self, frame: Image.Image) -> tuple[bool | None, bool | None]:
+        """底部切换条：``(合作模式亮着吗, 保卫宠物亮着吗)``；认不出是 ``(None, None)``。
+
+        游戏 2026-11 又加了第三个页签「共战蛇妖」，页签整体左移：旧的「保卫宠物」
+        登记区域横跨在新的两个页签中间，**单靠两半判会把「宠物亮着」判成旧版界面**，
+        合作队员就此抢进宠物队。所以只要合作以外的任何一处亮着，就不是合作模式。
+        """
+        def lit(name: str) -> bool:
+            return self._yellow_ratio(frame, name) >= COOP_TAB_YELLOW_RATIO
+
+        coop = lit("招募频道合作模式页签")
+        pet = lit("招募频道三页签_保卫宠物")
+        snake = lit("招募频道三页签_共战蛇妖")
+        other = pet or snake or lit("招募频道保卫宠物页签")
+        if coop == other:
+            return None, None
+        return coop, pet and not snake
 
     def _picker_point(self, frame: Image.Image) -> tuple[int, int] | None:
         """「选择难度」控件的中心；这一帧上没有就是 ``None``。
@@ -405,6 +454,31 @@ class RecruitDetector:
                 left, top, right, bottom = detection.box
                 return ((left + right) // 2, (top + bottom) // 2)
         return None
+
+    def _join_candidates(self, frame: Image.Image) -> tuple[JoinCandidate, ...]:
+        """所有**完整**「加入」按钮，从下往上，各带名字指纹（队伍黑名单用）。
+
+        搜索带向上放宽到整个列表：最底下那支被拉黑时要能点上面的。最底下那个
+        （`join_point`）不受影响——放宽只多出上方的候选。
+        """
+        base = self._regions["加入按钮搜索带"]
+        top = min(base.y, JOIN_LIST_TOP)
+        band = Region(base.x, top, base.width, base.y + base.height - top)
+        scale = frame.width / self._join_reference_width
+        found = self._matcher.locate_all(
+            frame,
+            "加入按钮",
+            band,
+            threshold=JOIN_MATCH_THRESHOLD,
+            limit=JOIN_MATCH_LIMIT,
+            scale=scale,
+        )
+        result = []
+        for detection in sorted(found, key=lambda d: d.box[3], reverse=True):
+            left, top, right, bottom = detection.box
+            center = ((left + right) // 2, (top + bottom) // 2)
+            result.append(JoinCandidate(center, name_crop(frame, center)))
+        return tuple(result)
 
     def _join_point(self, frame: Image.Image) -> tuple[int, int] | None:
         """最底部那个**完整**「加入」按钮的中心。
@@ -441,8 +515,11 @@ class RecruitDetector:
             row = self._row_region(index)
             form = self._row_form(frame, row)
             if form is None:
-                # 这一行不是难度行——弹框没开时那块地方是别人的队伍卡片。
-                return ()
+                # 这一行读不出形态：弹框没开时那块地方是别人的队伍卡片；列表停在
+                # 半行位置时，头或尾那一行被弹框边缘裁掉一半也是这样——
+                # **一行读不出不能让整屏作废**（实机 2026-12-20 18:04 整屏一行都读不出，
+                # 拖了几十下）。先跳过，最后看读到了几行。
+                continue
             # **先对齐再读。** 列表常停在半行位置（实测整屏偏移 16~20 像素），
             # 而只有形态那一步会跟着偏移走（靠 `match_tolerant` 的搜索余量滑
             # 过去）。层名、勾选、点击点原先都还按登记位置算，后果各不相同：
@@ -458,6 +535,9 @@ class RecruitDetector:
                     point=self._checkbox_point(frame, aligned),
                 )
             )
+        # 弹框没开时偶尔有一两处碰巧像形态字模，至少读到两行才算弹框开着。
+        if len(rows) < 2:
+            return ()
         return tuple(rows)
 
     def _align_row(self, frame: Image.Image, row: Region, form: str) -> Region:
@@ -468,7 +548,7 @@ class RecruitDetector:
         """
         box = _sub_box(row, _FORM_BOX)
         detection = self._matcher.match_tolerant(
-            frame, f"行形态_{form}", box, threshold=0.0, padding=ROW_SEARCH_PADDING
+            frame, f"行形态_{form}", box, threshold=0.0, padding=FORM_SEARCH_PADDING
         )
         if detection is None:
             return row
@@ -485,7 +565,7 @@ class RecruitDetector:
         best_form, best_score = None, 0.0
         for form in ("彩虹", "第"):
             detection = self._matcher.match_tolerant(
-                frame, f"行形态_{form}", box, threshold=0.0, padding=ROW_SEARCH_PADDING
+                frame, f"行形态_{form}", box, threshold=0.0, padding=FORM_SEARCH_PADDING
             )
             score = detection.score if detection is not None else 0.0
             if score > best_score:
@@ -543,6 +623,19 @@ class RecruitDetector:
                 frame, f"{prefix}{layer}", box, threshold=0.0, padding=ROW_SEARCH_PADDING
             )
             scores.append((detection.score if detection is not None else 0.0, layer))
+        if prefix == "层名_":
+            for k, (_filename, _index, layer) in enumerate(_EXTRA_LAYER_SAMPLES):
+                if not layer.startswith(form) or not eligible(layer):
+                    continue
+                detection = self._matcher.match_tolerant(
+                    frame,
+                    f"{prefix}{_extra_name(layer, k)}",
+                    box,
+                    threshold=0.0,
+                    padding=ROW_SEARCH_PADDING,
+                )
+                if detection is not None:
+                    scores.append((detection.score, layer))
         if not scores:
             return (None, 0.0, 0.0) if want_runner_up else (None, 0.0)
         scores.sort(reverse=True)

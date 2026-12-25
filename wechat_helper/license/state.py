@@ -82,6 +82,15 @@ def decide(cached, reply, now: dt.datetime, *, verifier=None) -> Decision:
                     LicenseStatus.失效,
                     "服务器返回的授权签名不对——可能是网络被劫持，请检查网络环境",
                 )
+            # **服务器说 ok 也要自己核一遍到期**：签名只证明这份载荷是真的，不证明
+            # 它没过期——被录下来重放的旧答复（改 hosts 指向假服务器）签名照样对。
+            到期 = parse_aware(payload.get("expires_at"))
+            if 到期 is not None and now > 到期:
+                return Decision(
+                    LicenseStatus.失效,
+                    errors.describe(errors.EXPIRED),
+                    error_code=errors.EXPIRED,
+                )
             return Decision(LicenseStatus.有效, "授权有效", payload)
         码 = reply.get("error") or ""
         return Decision(LicenseStatus.失效, errors.describe(码), error_code=码)

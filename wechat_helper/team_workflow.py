@@ -81,6 +81,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Callable, Mapping
 import logging
+from datetime import date
 import time
 
 from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
@@ -92,7 +93,10 @@ from wechat_helper.daily_workflow import ACTION_BACK_ARROW, ACTION_CLOSE_MODE_SE
 from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.battle_policy import BattleSnapshot, choose_battle_action
+from wechat_helper.policy import spend_policy
+from wechat_helper.policy.spend_policy import SpendPacer
 from wechat_helper.policy.mount_policy import MountSnapshot, should_release
+from wechat_helper.policy.mechanism_policy import MechanismPlan, MechanismTracker
 from wechat_helper.policy.transform_policy import (
     MAX_TRANSFORMS_PER_BATTLE,
     HeroDetailSnapshot,
@@ -128,6 +132,7 @@ from wechat_helper.policy.member_policy import (
     should_press_ready,
 )
 from wechat_helper.runtime import RuntimeController
+from wechat_helper.team_blacklist import DEFAULT_BLACKLIST_SECONDS, TeamBlacklist
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +151,8 @@ ACTION_PICK_COOP_MODE = "模式选择合作模式卡片"
 #: 战斗中弹出的「单卡浮窗」（套装徽标集满后那张紫色标题条的大卡）。**点一下才会
 #: 消失**，所以点卡片正中。使用者 2026-09-11：「发现单卡的就先点一下再说」。
 ACTION_DISMISS_SINGLE_CARD = "单卡浮窗点击"
+#: 战斗中掉线后的「多次重连失败，是否继续重连？」提示框：点「确定」继续重连。
+ACTION_CONFIRM_RECONNECT = "重连确定"
 #: 变身术三步：战斗页点那一格英雄（坐标现算）→ 英雄详情页点「变身术」（坐标现量）
 #: → 不变的时候点空白处关面板（固定坐标，登记在 regions.json）。
 ACTION_PICK_HERO = "点英雄准备变身"
@@ -157,9 +164,23 @@ TRANSFORM_WAIT_FRAMES = 3
 #: 点了英雄之后连着几帧认不出页面，就点战场空白处把面板关掉（保底，见
 #: `_handle_unknown_state`）。取 2 而不是 1：换页途中本来就常有一帧认不出。
 TRANSFORM_UNKNOWN_FRAMES = 2
+#: 保卫宠物玩法：「模式选择」框的右侧卡片、招募频道三页签中间那个。
+ACTION_PICK_PET_MODE = "模式选择保卫宠物卡片"
+ACTION_SELECT_PET_TAB = "招募频道宠物页签"
+#: 停在这几页上＝站在另一种玩法的大厅，没投入任何东西，退出去走对的入口。
+#: 合作玩法下是 `PET_LOBBY_EMPTY`，保卫宠物玩法下是改写出来的 `OTHER_MODE_LOBBY`。
+OTHER_LOBBY_STATES = frozenset({"PET_LOBBY_EMPTY", "OTHER_MODE_LOBBY"})
+#: 另一种玩法的组队中页面：只可能是人手动进去的，什么都不点。
+OTHER_TEAM_STATES = frozenset({"PET_TEAM_READY", "PET_MEMBER_WAITING", "OTHER_MODE_TEAM"})
+
 #: 招募频道底部「合作模式 / 保卫宠物」切换条上的「合作模式」那一半（游戏 2026-09
 #: 更新后才有）。保卫宠物亮着时先点它，列表里才是合作模式的队伍。
 ACTION_SELECT_COOP_TAB = "招募频道合作模式页签"
+#: 招募频道里切页签的保底：`TAB_SWITCH_WINDOW_SECONDS` 秒内切满 `TAB_SWITCH_LIMIT` 次
+#: 还没稳住（游戏自己把页签跳走、或点位与实际页签对不上），就退出招募频道重进，
+#: 不再无限来回切（实机视频 2026-12-24：合作模式 ↔ 共战蛇妖每秒一次）。
+TAB_SWITCH_LIMIT = 6
+TAB_SWITCH_WINDOW_SECONDS = 30.0
 #: 合作模式待机页点击"开始挑战"，对应 config/regions.json 中的
 #: "合作模式开始挑战" 区域。
 ACTION_START_CHALLENGE = "合作模式开始挑战"
@@ -169,6 +190,8 @@ ACTION_CLAIM_COOP_TICKET = "合作券领取"
 #: 点完「可领取」直接弹「恭喜获得」（一张合作券），点空白处关闭。落点按截图挑的：
 #: 在中间那道阶梯上，既不压任何按钮，万一弹框已经自己消失了也落在空处。
 ACTION_CLOSE_COOP_TICKET_REWARD = "合作券领取成功空白处"
+#: 每天第一次进保卫宠物弹的「本周Buff」，点「知道了」关掉。
+ACTION_CLOSE_PET_BUFF = "保卫宠物Buff知道了"
 #: 点了红点还在、说明那一下没起作用，最多连点这么多次就不再点。**看见没有红点才清零**
 #: （正面证据），不拿「离开过这一页」当清零——页面来回切是常态，那样会把预算清成摆设。
 MAX_COOP_TICKET_CLICKS = 3
@@ -224,6 +247,10 @@ ACTION_KICK_TEAMMATE = "请离按钮"
 #: `_CHEST_REASON_RIGHT`），供 `notify_result` 区分该给哪一侧的幂等标记
 #: 置位，与 `ACTION_TICK_DIFFICULTY_LAYER` 把层名塞进 `reason` 同一个路数。
 ACTION_OPEN_RESULT_CHEST = "结算宝箱"
+#: 结算页队友头像右侧的点赞大拇指（合作、保卫宠物都有），落点由 `ResultDetector` 现场量。
+#: 点一下即点赞，之后等 `LIKE_SETTLE_SECONDS` 再点「返回」（使用者 2026-12-21）。
+ACTION_LIKE_TEAMMATE = "点赞队友"
+LIKE_SETTLE_SECONDS = 3.0
 #: 开箱意图的 `reason`：标出点的是哪一侧。**不先开箱，点「返回」没有任何
 #: 反应**——这句话本身也说给看日志的人听。
 _CHEST_REASON_LEFT = "先开左边宝箱，不然点返回没反应"
@@ -326,6 +353,7 @@ ACTION_REFRESH_UPGRADE = "刷新按钮"
 #: 坐标的动作——棋盘格位随决策变化，无法登记成固定点击点，起止坐标由
 #: `slot_point` 回调按格位下标换算。
 ACTION_MERGE = "合成拖动"
+ACTION_COPY_LOKI = "洛基复制拖动"
 #: 战斗中点击"召唤"，在随机空格位上放置一个新英雄。
 ACTION_SUMMON = "召唤按钮"
 #: 「准备完成」阶段里**铺场用的**召唤（使用者 2026-10-09）：点的是同一颗按钮、坐标同一份，
@@ -393,6 +421,11 @@ ACTION_LEAVE_TEAM = "退队按钮"
 #: 3 下约 5~8 秒。取「次数」而不是「秒数」，是因为点击被门控挡下时不该算数，
 #: 而按秒算分不出「点了没反应」与「压根没点成」。
 MAX_READY_ATTEMPTS = 3
+#: 队员已经准备好（或非彩虹层本就无需准备）之后，队长这么久还没开战就退队，
+#: 并把这个人的队伍拉黑 `DEFAULT_BLACKLIST_SECONDS` 秒（使用者 2026-12-21）。
+READY_STALL_SECONDS = 30.0
+#: 队长：队友进来后这么久还没准备就请离（使用者 2026-12-21，原先复用「等待队友超时秒数」）。
+TEAMMATE_NOT_READY_SECONDS = 30.0
 
 #: 战斗页右侧那个坐骑技能图标。**坐标由意图自带**（`CLICK_AT`），理由同上：
 #: 图标位置实测有 ±2 像素抖动，按登记坐标点会越点越偏。
@@ -400,6 +433,7 @@ MAX_READY_ATTEMPTS = 3
 #: 四个技能的顺序在「国王皮肤设置」里定死、战斗中改不了，而且用掉前一个后一个
 #: 才出现，所以这里既不排序也不计数——屏幕上露出来的那个就是下一个能放的。
 ACTION_RELEASE_MOUNT = "坐骑技能"
+ACTION_RELEASE_MECHANISM = "机关技能"
 
 #: 难度列表连续这么多次看到完全一样的一屏，才认定它拖不动了。
 #:
@@ -420,6 +454,7 @@ MEMBER_IN_TEAM_STATES = frozenset(
         "BOSS_CHEST",
         # 盖在战斗页上的单卡浮窗——还在打，漏掉的话会被当成「被请离了」。
         "SINGLE_CARD_POPUP",
+        "NETWORK_RECONNECT_PROMPT",
         # 点了棋盘上的英雄弹出的详情面板（变身术），同样还在打。
         "HERO_DETAIL",
         "VICTORY_RESULT",
@@ -484,7 +519,7 @@ MAX_POINTLESS_SUMMONS = 3
 #: 现在按「够把整张表从头拖到尾」给（25 层 + 余量），并且有测试盯着它不小于
 #: 层数总数，游戏加层时会自己变红。代价只是最坏情况下多拖十几次（约十几秒），
 #: 而且正常路径根本走不到：勾上一层就把计数清零，连着三屏没变化会判定拖不动。
-MAX_DIFFICULTY_SCROLLS = 32
+MAX_DIFFICULTY_SCROLLS = 36
 
 #: 招募频道里连点几下「加入」还没进队就收手。
 #:
@@ -537,7 +572,9 @@ UPGRADE_REFRESH_WAIT_FRAMES = 2
 
 #: 不是页面签名、由 runner 从某个签名**改写**出来的状态。只此一份，`tests/test_orphan_state`
 #: 拿它豁免「名单里没有签名表以外的状态」那一条——别的名字照样不许混进来。
-DERIVED_STATES = frozenset({UPGRADE_NO_REFRESH_STATE})
+DERIVED_STATES = frozenset(
+    {UPGRADE_NO_REFRESH_STATE, "OTHER_MODE_LOBBY", "OTHER_MODE_TEAM"}
+)
 
 #: 这台引擎认领的页面。**「认领」= 落到这一页时它会给出下一步**，哪怕这一帧的
 #: 结论是「什么都不做」（等队友、体力不够安静等着）。
@@ -564,6 +601,8 @@ TEAM_STATES = (
             "COOP_IDLE",
             # 待机页点「可领取」之后弹的「恭喜获得」（顺手领合作券）。
             "COOP_TICKET_REWARD",
+            # 每天第一次进保卫宠物弹的「本周Buff」。
+            "PET_WEEKLY_BUFF",
             "TEAM_LOBBY_EMPTY",
             "TEAM_READY",
             # 队员路线：去招募频道抢队
@@ -575,6 +614,7 @@ TEAM_STATES = (
             "BATTLE",
             "BOSS_CHEST",
             "SINGLE_CARD_POPUP",
+        "NETWORK_RECONNECT_PROMPT",
             "HERO_DETAIL",
             "VICTORY_RESULT",
             "FAILURE_RESULT",
@@ -584,6 +624,10 @@ TEAM_STATES = (
     )
     | INVITE_DIALOG_STATES
     | frozenset(UPGRADE_STATES)
+    # 保卫宠物那几页（见 `pet_mode`）：同玩法时已被改写成上面的合作页面。
+    | OTHER_LOBBY_STATES
+    | OTHER_TEAM_STATES
+    | frozenset({"PET_RESULT"})
 )
 
 #: 「这一页怎么退出去」——**只给 `engine_router` 的孤儿自愈用**，正常跑合作模式
@@ -604,7 +648,10 @@ ESCAPE_ACTIONS = {
     "MODE_SELECT_COOP": ACTION_CLOSE_MODE_SELECT,
     "COOP_IDLE": ACTION_BACK_ARROW,
     "COOP_TICKET_REWARD": ACTION_CLOSE_COOP_TICKET_REWARD,
+    "PET_WEEKLY_BUFF": ACTION_CLOSE_PET_BUFF,
     "TEAM_LOBBY_EMPTY": ACTION_BACK_ARROW,
+    "PET_LOBBY_EMPTY": ACTION_BACK_ARROW,
+    "OTHER_MODE_LOBBY": ACTION_BACK_ARROW,
     # 聊天窗是浮层，左下那颗返回箭头压在暗层下面但确实在（见招募频道那张取材图）。
     "CHAT_OTHER_CHANNEL": ACTION_BACK_ARROW,
     "RECRUIT_CHANNEL": ACTION_BACK_ARROW,
@@ -629,6 +676,7 @@ FINISH_IN_PLACE_STATES = (
             "BATTLE",
             "BOSS_CHEST",
             "SINGLE_CARD_POPUP",
+        "NETWORK_RECONNECT_PROMPT",
             "HERO_DETAIL",
             "VICTORY_RESULT",
             "FAILURE_RESULT",
@@ -688,6 +736,9 @@ class TeamSessionVariables:
     #: 命中）就会每帧点一次、永远不停，这正是实机故障的根因。
     chest_opened_left: bool = False
     chest_opened_right: bool = False
+    #: 这一局已经点过赞（等执行成功才置位）以及点的时刻。
+    liked: bool = False
+    liked_at: float | None = None
     #: 这一局的体力够不够领双倍。**在匹配那一刻就定下来**，不留到结算页
     #: ——那一页读不到体力（实测 0/4），留到那时只能靠推算。
     #:
@@ -747,6 +798,8 @@ class TeamSessionVariables:
         self.double_reward_claimed = False
         self.chest_opened_left = False
         self.chest_opened_right = False
+        self.liked = False
+        self.liked_at = None
         self.summon_count = 0
         self.slot_unlocked = False
         self.upgrade_refresh_used = False
@@ -792,6 +845,9 @@ class TeamWorkflowEngine:
         clock: Callable[[], float] = time.monotonic,
         invite_timeout_seconds: float = DEFAULT_INVITE_TIMEOUT_SECONDS,
         chest_retry_seconds: float = DEFAULT_CHEST_RETRY_SECONDS,
+        ready_max_seconds: float | None = None,
+        spend_pacer: SpendPacer | None = None,
+        ready_fill_only: bool = False,
         min_confidence: float = 0.88,
         team_mode: TeamMode = TeamMode.CAPTAIN_RECRUIT,
         claim_double_reward: bool = False,
@@ -804,15 +860,47 @@ class TeamWorkflowEngine:
         unknown_grace_seconds: float = DEFAULT_UNKNOWN_GRACE_SECONDS,
         difficulty_layers: tuple[str, ...] = (),
         mount_plan: Mapping[str, int] | None = None,
+        mechanism_plan: MechanismPlan | None = None,
         join_attempts: int = MAX_JOIN_ATTEMPTS,
         difficulty_recheck_games: int = 1,
         join_rest_seconds: float = JOIN_RETRY_SECONDS,
         transforms_per_battle: int = MAX_TRANSFORMS_PER_BATTLE,
+        pet_mode: bool = False,
+        today: Callable[[], date] = date.today,
+        ready_stall_seconds: float | None = READY_STALL_SECONDS,
+        like_teammate: bool = True,
+        teammate_ready_seconds: float = TEAMMATE_NOT_READY_SECONDS,
+        blacklist_seconds: float = DEFAULT_BLACKLIST_SECONDS,
     ) -> None:
+        self._teammate_ready_seconds = teammate_ready_seconds
+        #: 结算页给队友点赞（合作与保卫宠物）。
+        self._like_teammate = like_teammate
+        #: 准备好后等队长开战的上限；``None`` = 不设（不退队、不拉黑）。
+        self._ready_stall_seconds = ready_stall_seconds
+        #: 队伍黑名单：按名字指纹，到期自动失效。
+        self._blacklist = TeamBlacklist(clock, blacklist_seconds)
+        #: 刚点的「加入」那一行的指纹（决策时记下）、以及已经点出去的那一次。
+        self._pending_join_fp = None
+        self._joined_fp = None
+        #: 最近切招募频道页签的时刻（保底用，见 `_tab_switch_intent`）。
+        self._tab_switches: list[float] = []
+        #: 队员等待页上「准备好了」从哪一刻起算；离开等待页清掉。
+        self._ready_since: float | None = None
+        self._stall_said = False
+        #: 眼下打的是不是保卫宠物（只有入口不同，见 `pet_mode`）；运行中由 `set_play` 换。
+        self._pet_mode = pet_mode
+        self._today = today
+        #: 哪一天看到宠物币打满了。只记在内存里：重启后大厅那行字会再读出来。
+        self._pet_coins_full_on: date | None = None
         self._controller = controller
         self._clock = clock
         self._invite_timeout_seconds = invite_timeout_seconds
         self._chest_retry_seconds = chest_retry_seconds
+        self._ready_max_seconds = READY_SUMMON_MAX_SECONDS if ready_max_seconds is None else ready_max_seconds
+        self._ready_deadline_enabled = ready_max_seconds is not None
+        self._ready_fill_only = ready_fill_only
+        #: 召唤与强化的分段节奏；None = 有空格就召唤（原先的行为）。
+        self._spend = spend_pacer
         self._min_confidence = min_confidence
         self._team_mode = team_mode
         self._claim_double_reward = claim_double_reward
@@ -905,6 +993,11 @@ class TeamWorkflowEngine:
         #: 这一局已经记过当日局数了没有。**不随会话重置**——`reset_session` 恰好
         #: 就在记账那一刻被调用，跟着清掉等于没有这道闸。清掉它的是下一局开打。
         self._battle_counted = False
+        #: 正在打／刚打完的这一局是不是保卫宠物。**开打时记下，不能到记账时再看**：
+        #: 最后一局打完回到宠物大厅读出打满，主循环先换玩法、引擎才看见离开结算页。
+        self._battle_in_pet = False
+        #: 打完的保卫宠物局数。不进每天局数，只给「每打几局看一眼日常」用。
+        self.pet_games_finished = 0
         #: 招募频道里这一轮点了几下「加入」，以及点满之后歇到什么时候。
         self._join_attempts = 0
         self._join_rest_until: float | None = None
@@ -926,6 +1019,8 @@ class TeamWorkflowEngine:
         #: **不记「已经放了几个」**：那个数在中途接管时从 0 起算，会把第 3 个
         #: 技能当成第 1 个立刻放掉。屏幕上那个图标从来不会骗人。
         self._mount_plan = dict(mount_plan or {})
+        self._mechanism_plan = mechanism_plan or MechanismPlan()
+        self._mechanism = MechanismTracker()
         #: 上一次记过日志的「这一波放了哪个技能」，避免同一帧反复刷屏。
         self._last_mount_logged: tuple[str, int] | None = None
         #: 「这一局的坐骑技能为什么没放」那句话，按**图标**去重（见
@@ -952,6 +1047,36 @@ class TeamWorkflowEngine:
     def daily_progress(self, value) -> None:
         self._daily_progress = value
 
+    @property
+    def daily_limit_reached(self) -> bool:
+        """只拦当前合作路线；每次读取进度，跨天自动恢复，不作为全局暂停原因。
+
+        打保卫宠物时恒为 False：它的局不算进每天局数，上限只是宠物币。"""
+        if self._pet_mode:
+            return False
+        progress = self.daily_progress
+        return bool(progress is not None and progress.reached_limit)
+
+    @property
+    def pet_coins_full(self) -> bool:
+        """今天的宠物币打满了没有；跨天自动作废。"""
+        full_on = self._pet_coins_full_on
+        return full_on is not None and full_on == self._today()
+
+    def mark_pet_coins_full(self) -> None:
+        if not self.pet_coins_full:
+            logger.info("今日宠物币已打满：转去打合作模式，明天再从保卫宠物开始")
+        self._pet_coins_full_on = self._today()
+
+    def _daily_limit_blocks_match(self) -> bool:
+        if not self.daily_limit_reached:
+            return False
+        self._log_wait_once(
+            f"今日合作局数 {self.daily_progress.describe()} 已达上限：不再匹配或挑战，日常任务照常运行",
+            important=True,
+        )
+        return True
+
     def progress_for(self, team_mode: TeamMode):
         """某个角色的当日局数计数器；没有按角色拆开时返回 None（调用方据此不做限制）。"""
         return self._progress_by_role.get(team_mode)
@@ -959,7 +1084,8 @@ class TeamWorkflowEngine:
     @property
     def captain_barred(self) -> bool:
         """队长路线是不是已经被拦下（合作券不够、又没开「当队员」）。"""
-        return self._captain_barred
+        # 拦它的是合作券，保卫宠物不花那个。
+        return self._captain_barred and not self._pet_mode
 
     def bar_captain(self, reason: str) -> None:
         """拦下队长路线：就地停手，但**不暂停**。
@@ -971,12 +1097,30 @@ class TeamWorkflowEngine:
         self._captain_barred = True
         self._captain_bar_reason = reason
 
+    def set_play(
+        self,
+        pet: bool,
+        *,
+        claim_double_reward: bool,
+        difficulty_layers: tuple[str, ...],
+        stamina,
+    ) -> None:
+        """换玩法（保卫宠物 ↔ 合作模式）。只由主循环在还没开局的页面上调用。"""
+        self._pet_mode = pet
+        self._claim_double_reward = claim_double_reward
+        self._difficulty_layers = tuple(difficulty_layers)
+        self._stamina = stamina
+        self._difficulty_confirmed = False
+        # 招募发过没有、筛选勾过没有都属于上一种玩法。
+        self.reset_session()
+
     def apply_role(
         self,
         team_mode: TeamMode,
         *,
         skill_priorities: tuple[SkillPriority, ...],
         mount_plan: Mapping[str, int] | None,
+        mechanism_plan: MechanismPlan | None = None,
     ) -> None:
         """整套换角色：路线 + 技能优先级 + 坐骑波次。
 
@@ -992,6 +1136,7 @@ class TeamWorkflowEngine:
         self._difficulty_confirmed = False  # 换了路线，筛选要重新确认
         self._skill_priorities = tuple(skill_priorities)
         self._mount_plan = dict(mount_plan or {})
+        self._mechanism_plan = mechanism_plan or MechanismPlan()
         # 换路线等于换了一套打法，上一条会话里的幂等标记（发过招募没有、
         # 勾过哪些难度层）属于旧路线，留着会让新路线以为自己已经做过那些事。
         self.reset_session()
@@ -1021,6 +1166,10 @@ class TeamWorkflowEngine:
         if self._battle_counted:
             return
         self._battle_counted = True
+        if self._battle_in_pet:
+            self.pet_games_finished += 1
+            logger.info("本局保卫宠物结束（不算进每天局数）")
+            return
         self._games_since_difficulty += 1
         if self.daily_progress is None:
             return
@@ -1043,9 +1192,12 @@ class TeamWorkflowEngine:
         self._mount_hold_logged = None
         # 每局一轮，四个技能重新来过。
         self._mount_released = set()
+        self._mechanism.reset()
         self._mount_blind_logged = False
         self._reset_join_budget()
         self._ready_attempts = 0
+        if self._spend is not None:
+            self._spend.reset()
         self.session.reset()
         # **筛选是游戏里的持久设置，上一局勾好的这一局还在**：确认过之后沿用，不再每局都
         # 去打开弹框读一遍；每隔 `difficulty_recheck_games` 局复核一次兜底（0 = 只确认一次）。
@@ -1125,6 +1277,9 @@ class TeamWorkflowEngine:
                 # 那一页好几帧，按帧计会重复计数。
                 # 胜负都记：票在开局时就扣掉了，输赢不影响成本。
                 self._record_battle_finished()
+            if state == "BATTLE" or state in SETTLEMENT_STATES:
+                # 中途接手时可能没见过战斗页，所以结算页上也记一次；这两处都不会换玩法。
+                self._battle_in_pet = self._pet_mode
             if state == "BATTLE":
                 # 新的一局开打：上一局的「已经记过账了」标记清掉。
                 self._battle_counted = False
@@ -1152,6 +1307,11 @@ class TeamWorkflowEngine:
                 logger.info("点过「挑战」之后回到了空大厅，上一次没开成，新队友进来后会再点")
                 self.session.challenge_started = False
                 self.session.challenge_clicked_at = None
+            if state not in ("MEMBER_WAITING", UNKNOWN_STATE):
+                self._ready_since = None
+                self._stall_said = False
+            if state == "BATTLE":
+                self._joined_fp = None
             if state == "MEMBER_WAITING":
                 # 真的进队了 = 这一轮抢成了，「加入」的点击预算重新开始。
                 # **只认这一个信号**：招募频道 → UNKNOWN → 招募频道 是页面切换
@@ -1205,7 +1365,8 @@ class TeamWorkflowEngine:
 
         self._member_in_team = False
         self._kicked_rounds += 1
-        self._difficulty_confirmed = False  # 被请离：别赌筛选还在，重新确认
+        # 被请离不清「筛选已确认」：难度筛选是游戏里的持久设置，被请离并不会改它
+        # （使用者 2026-12-20：被踢出不需要重选难度）。换路线、换角色仍会清。
         logger.info(
             "已从等待页掉回 %s，判定为被队长请离，本轮重新找队"
             "（本次运行第 %s 次）。老是被请离通常是战力不够，"
@@ -1268,7 +1429,19 @@ class TeamWorkflowEngine:
         """按组队路线分派。新增路线时在此加分支，并实现对应的 `_decide_*` 方法。"""
         # 「模式选择」框两条路线处置相同，放在分派之前，免得两处各写一份。
         if state == "MODE_SELECT_COOP":
-            return self._make_intent(ACTION_PICK_COOP_MODE, state, confidence)
+            card = ACTION_PICK_PET_MODE if self._pet_mode else ACTION_PICK_COOP_MODE
+            return self._make_intent(card, state, confidence)
+        if state == "PET_WEEKLY_BUFF":
+            # 挡在宠物大厅上面；当前算哪种玩法都一样，关掉就好。
+            return self._make_intent(ACTION_CLOSE_PET_BUFF, state, confidence)
+        if state in OTHER_LOBBY_STATES:
+            self._log_wait_once("停在另一种玩法的大厅，退出去走配置里选的那个入口", important=True)
+            return self._make_intent(ACTION_BACK_ARROW, state, confidence)
+        if state in OTHER_TEAM_STATES:
+            self._log_wait_once("停在另一种玩法的组队页面，什么都不点", important=True)
+            return None
+        if state == "PET_RESULT":
+            state = "VICTORY_RESULT"
         if state == "MODE_SELECT_ARENA":
             # 合作模式不认得竞技场那一页，点进去就是另一个没人管的地方。关掉它，
             # 落回领地页再点合作模式入口。
@@ -1281,6 +1454,10 @@ class TeamWorkflowEngine:
             claim = self._decide_claim_coop_ticket(state, confidence, coop_ticket)
             if claim is not None:
                 return claim
+        if state == "NETWORK_RECONNECT_PROMPT":
+            # 不点就一直停在提示框上，战斗也不会继续。点了还在就再点（门控自带冷却；
+            # router 另有「同一页连点」兜底）。
+            return self._make_intent(ACTION_CONFIRM_RECONNECT, state, confidence)
         if state == "SINGLE_CARD_POPUP":
             # 不点就一直挡着战斗页。**不设点击上限**：点了还在就再点，与宝箱页
             # 「没关掉再等一会儿重试」同一个路数；门控自带冷却，不会连点刷屏。
@@ -1455,6 +1632,20 @@ class TeamWorkflowEngine:
             # 了。不拿「离开这一页」当清零——页面来回切是常态，那样会把预算清成
             # 摆设（招募频道那个「加入」预算踩过这个坑）。
             self._ready_attempts = 0
+        stalled = self._ready_stall_check(snapshot)
+        if stalled:
+            if not self._stall_said:
+                self._stall_said = True
+                banned = self._blacklist.add(self._joined_fp)
+                logger.info(
+                    "已准备好 %.0f 秒队长还没开战，退队重抢；%s",
+                    self._ready_stall_seconds,
+                    f"这支队伍 {self._blacklist._seconds:.0f} 秒内不再进"
+                    if banned
+                    else "没取到这支队伍的名字指纹，无法拉黑",
+                )
+                self._joined_fp = None
+            return self._make_intent(ACTION_LEAVE_TEAM, state, confidence)
         if not should_press_ready(snapshot):
             self._log_wait_once("已加入队伍，等队长点挑战——这一页不点任何东西")
             return None
@@ -1473,6 +1664,50 @@ class TeamWorkflowEngine:
             kind=ActionKind.CLICK_AT,
             point=snapshot.button_point,
         )
+
+    def _ready_stall_check(self, snapshot: MemberWaitingSnapshot | None) -> bool:
+        """准备好了（或无需准备）之后是不是已经等满 `READY_STALL_SECONDS`。
+
+        只在按钮明确是「取消准备」（已准备）或「等待队长进入挑战」（非彩虹层）时计时；
+        「准备」说明还没准备好、认不出则既不起算也不清零。
+        """
+        from wechat_helper.policy.member_policy import ReadyButton
+
+        if self._ready_stall_seconds is None or snapshot is None:
+            return False
+        if snapshot.button is ReadyButton.READY:
+            self._ready_since = None
+            return False
+        if snapshot.button not in (ReadyButton.CANCEL_READY, ReadyButton.WAITING_CAPTAIN):
+            return False
+        now = self._clock()
+        if self._ready_since is None:
+            self._ready_since = now
+            return False
+        return now - self._ready_since >= self._ready_stall_seconds
+
+    def _tab_switch_intent(
+        self, action: str, state: str, confidence: float, recruit: RecruitSnapshot
+    ) -> ActionIntent:
+        """切页签；短时间内切个不停就退出招募频道重进（保底）。
+
+        切页签本身没副作用，所以平时不设上限；但页签被游戏自己跳走、或点位与
+        实际页签对不上时，会每秒来回切一次、永远抢不了队。
+        """
+        now = self._clock()
+        self._tab_switches = [t for t in self._tab_switches if now - t < TAB_SWITCH_WINDOW_SECONDS]
+        self._tab_switches.append(now)
+        if len(self._tab_switches) < TAB_SWITCH_LIMIT:
+            return self._make_intent(action, state, confidence)
+        self._tab_switches.clear()
+        logger.warning(
+            "招募频道页签 %d 秒内切了 %d 次还没稳住（合作模式亮=%s，保卫宠物亮=%s，"
+            "要切的是「%s」）：退出招募频道重进。多半是游戏自己把页签跳走，或点位与"
+            "实际页签对不上，请截一张底部页签条的图反馈",
+            int(TAB_SWITCH_WINDOW_SECONDS), TAB_SWITCH_LIMIT,
+            recruit.coop_tab_selected, recruit.pet_tab_selected, action,
+        )
+        return self._make_intent(ACTION_BACK_ARROW, state, confidence)
 
     def _decide_recruit_channel(
         self, state: str, confidence: float, recruit: RecruitSnapshot | None
@@ -1496,14 +1731,20 @@ class TeamWorkflowEngine:
             self._log_wait_once("招募频道这一帧没读出内容，等下一帧")
             return None
 
-        if recruit.coop_tab_selected is False:
+        if self._pet_mode:
+            if recruit.pet_tab_selected is not True:
+                # **没确认「保卫宠物」亮着就绝不加入**，认不出也一样：列表里
+                # 可能是合作模式的队伍。
+                self._log_wait_once("招募频道先切到「保卫宠物」页签再抢队", important=True)
+                return self._tab_switch_intent(ACTION_SELECT_PET_TAB, state, confidence, recruit)
+        elif recruit.coop_tab_selected is False:
             # 保卫宠物亮着：列表里是**别的玩法**的队伍，抢进去就是去打保卫宠物。
             # 先切回来，这一帧什么都不抢。不设上限——点一个页签点不动不会有
             # 任何副作用，而在切回来之前**绝不点加入**，那才是要守住的东西。
             self._log_wait_once(
                 "招募频道底部亮着的是「保卫宠物」，先切回「合作模式」再抢队", important=True
             )
-            return self._make_intent(ACTION_SELECT_COOP_TAB, state, confidence)
+            return self._tab_switch_intent(ACTION_SELECT_COOP_TAB, state, confidence, recruit)
 
         if not self.session.difficulty_filtered:
             if difficulty_filter_applies(recruit.picker_present, self._difficulty_layers):
@@ -1546,10 +1787,24 @@ class TeamWorkflowEngine:
         if self._join_resting():
             return None
 
+        point = recruit.join_point
+        fingerprint = None
+        if recruit.join_candidates:
+            # 从下往上挑第一个不在黑名单里的。
+            for candidate in recruit.join_candidates:
+                if self._blacklist.contains(candidate.name_crop):
+                    continue
+                point, fingerprint = candidate.point, candidate.name_crop
+                break
+            else:
+                self._log_wait_once("列表里能加入的队伍都在黑名单里，等新队伍刷出来")
+                return None
+        self._pending_join_fp = fingerprint
+
         return replace(
             self._make_intent(ACTION_JOIN_TEAM, state, confidence),
             kind=ActionKind.CLICK_AT,
-            point=recruit.join_point,
+            point=point,
         )
 
     def _join_resting(self) -> bool:
@@ -1783,7 +2038,32 @@ class TeamWorkflowEngine:
 
         「返回」的位置与胜利页一样是量出来的：失败页同样有那两种版式。
         """
+        handled, like = self._like_step(state, confidence, result)
+        if handled:
+            return like
         return self._return_to_lobby(state, confidence, result)
+
+    def _like_step(
+        self, state: str, confidence: float, result: ResultSnapshot | None
+    ) -> tuple[bool, ActionIntent | None]:
+        """结算页给队友点赞：返回 ``(是否由这一步接管本帧, 意图)``。
+
+        看得见队友头像旁的大拇指、这一局还没点过就点一下；点完等
+        `LIKE_SETTLE_SECONDS` 再做别的（尤其「返回」），让点赞走完。**只点一次**：
+        不靠图标变没变来判断，靠 `session.liked`（执行成功才置位，门控拒绝则下一帧重试）。
+        """
+        if self.session.liked and self.session.liked_at is not None:
+            if self._clock() - self.session.liked_at < LIKE_SETTLE_SECONDS:
+                return True, None
+            return False, None
+        if self._like_teammate and not self.session.liked and result is not None \
+                and result.like_point is not None:
+            return True, replace(
+                self._make_intent(ACTION_LIKE_TEAMMATE, state, confidence),
+                kind=ActionKind.CLICK_AT,
+                point=result.like_point,
+            )
+        return False, None
 
     def notify_result(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
         """回填 `ActionExecutor.execute` 的执行结果，确认成功后才置位幂等标志。
@@ -1813,6 +2093,9 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_RETURN_TO_LOBBY:
             self._return_attempts += 1
             self._last_return_at = self._clock()
+        elif intent.action == ACTION_LIKE_TEAMMATE:
+            self.session.liked = True
+            self.session.liked_at = self._clock()
         elif intent.action == ACTION_OPEN_RESULT_CHEST:
             # 幂等标记要等这里（执行成功）才置位，门控拒绝时下一帧还能重试
             # ——与 `double_reward_claimed` 同一条路数。**这正是原先缺的
@@ -1848,6 +2131,8 @@ class TeamWorkflowEngine:
             # 退队之后页面退回合作模式待机页，既有队员路线自己会再去抢一支。
             # **预算要清掉**，否则下一支队伍一进去就直接退队。
             self._ready_attempts = 0
+            self._ready_since = None
+            self._stall_said = False
             self.reset_session()
         elif intent.action == ACTION_START_BATTLE:
             self.session.challenge_started = True
@@ -1862,7 +2147,12 @@ class TeamWorkflowEngine:
         elif intent.action == ACTION_REFRESH_UPGRADE:
             # 每局只能刷新一次；与其它幂等标记一样，确认成功后才置位。
             self.session.upgrade_refresh_used = True
+        elif intent.action == ACTION_OPEN_UPGRADE:
+            if self._spend is not None:
+                self._spend.note(spend_policy.UPGRADE)
         elif intent.action in (ACTION_SUMMON, ACTION_SUMMON_FAST):
+            if self._spend is not None and intent.action == ACTION_SUMMON:
+                self._spend.note(spend_policy.SUMMON)
             # 每召唤 5 次随机解锁 1 格；只统计确认成功的召唤，被拒绝的不算。
             self.session.summon_count += 1
             # 先记一笔"召唤过了"；下一帧如果英雄数涨了会被清零。
@@ -1895,11 +2185,16 @@ class TeamWorkflowEngine:
                 名 = intent.reason.split("「")[-1].rstrip("」")
                 if 名:
                     self._mount_released.add(名)
+        elif intent.action == ACTION_RELEASE_MECHANISM:
+            if intent.reason:
+                名 = intent.reason.split("「")[1].split("」")[0]
+                self._mechanism.mark_released(名, self._clock())
         elif intent.action == ACTION_JOIN_TEAM:
             # **跟随执行结果，不跟随意图产生**：门控拒绝那一下根本没发出去，
             # 与「点了没反应」是两回事，不该吃预算（`rejected_unregistered_action`
             # 那一课的反面——那种是永久拒绝，才必须吃）。
             self._join_attempts += 1
+            self._joined_fp = self._pending_join_fp
             if (
                 self._join_attempts >= self._join_attempts_limit
                 and self._join_rest_until is None
@@ -2002,7 +2297,9 @@ class TeamWorkflowEngine:
         之前：那两页正是「这一局还没投入任何东西」的点，而招来了队友再发现
         开不了局，浪费的是别人的时间——与体力那道闸同一个位置、同一个理由。
         """
-        if not self._captain_barred:
+        if self._daily_limit_blocks_match():
+            return True
+        if not self.captain_barred:
             return False
         # **必须走结果通道。** 它解释的是接下来整个运行里合作模式为什么不再
         # 当队长——压进明细的话日志一片空白，人只能得出「程序不动了」。
@@ -2022,6 +2319,8 @@ class TeamWorkflowEngine:
         **判定为够时才写 `double_reward_affordable`**：不够的那一帧不该去动
         上一局留下的结论，何况这一局根本还没开始。
         """
+        if self._daily_limit_blocks_match():
+            return True
         if self._stamina is None:
             return False
         verdict = self._stamina.verdict()
@@ -2095,16 +2394,7 @@ class TeamWorkflowEngine:
 
         # 每日局数上限排在票券检查之前：打满了就该停手，**票还有也不打**。
         # 检查点选在这里而不是别处——这是一局真正开始消耗的时刻。
-        if self.daily_progress is not None and self.daily_progress.reached_limit:
-            logger.info(
-                "今日已完成 %s 局，达到设定上限，停止（票券仍有 %s 张）",
-                self.daily_progress.describe(),
-                lobby.challenge_tickets if lobby is not None else "未知",
-            )
-            # 暂停即可：主循环只在 RUNNING 时截图，暂停后不会再产生任何画面
-            # 与缓存文件，也不会再点击。留在暂停而不是退出，是为了让使用者能
-            # 看到状态、需要时按 F8 继续（例如手动确认要不要超额再打几局）。
-            self._controller.pause("pause_daily_limit_reached")
+        if self._daily_limit_blocks_match():
             return None
 
         if lobby is None:
@@ -2216,9 +2506,8 @@ class TeamWorkflowEngine:
 
         **没队友时不点**：那颗「请离」按钮根本不在，点了会落在别处。
 
-        计时器复用 `invite_timeout_seconds`（「等待队友超时秒数」）：两件事的
-        语义是同一个——等了这么久还没进展就重来。新增第二个配置项的话，以后
-        改其一必然忘了另一项。
+        计时 `TEAMMATE_NOT_READY_SECONDS`（30 秒，使用者 2026-12-21 拍板；原先复用
+        「等待队友超时秒数」的 60 秒）。
         """
         if not lobby.kick_button_visible:
             self._teammate_since = None
@@ -2227,7 +2516,7 @@ class TeamWorkflowEngine:
         if self._teammate_since is None:
             self._teammate_since = now
             return None
-        if now - self._teammate_since < self._invite_timeout_seconds:
+        if now - self._teammate_since < self._teammate_ready_seconds:
             return None
         logger.info(
             "队友进来 %.0f 秒还没准备（彩虹层要队员先点「准备」），请离重新招一个",
@@ -2258,6 +2547,14 @@ class TeamWorkflowEngine:
         self._last_wait_reason = reason
         logger.info("等待队友：缺少 %s；票券 %s", reason, lobby.challenge_tickets)
 
+    @property
+    def ready_fill_only(self) -> bool:
+        return self._ready_fill_only
+
+    @property
+    def transforms_remaining(self) -> int:
+        return max(0, self._transforms_per_battle - self.session.transforms_used)
+
     def _decide_battle(
         self, state: str, confidence: float, battle: BattleSnapshot | None
     ) -> ActionIntent | None:
@@ -2277,6 +2574,10 @@ class TeamWorkflowEngine:
 
         # 场上英雄数一变，先前那些「白召唤」就不算数了：位置是真的。
         # （准备阶段的铺场召唤也要靠它判断「召唤了但没涨」，所以排在准备分支前面。）
+        if (self._ready_deadline_enabled and battle.ready_prompt
+                and self.session.ready_started_at is None):
+            self.session.ready_started_at = self._clock()
+
         if battle.occupied_slots != self._last_occupied_slots:
             self._last_occupied_slots = battle.occupied_slots
             self.session.pointless_summons = 0
@@ -2289,12 +2590,46 @@ class TeamWorkflowEngine:
 
         if not battle.ready_prompt:
             self.session.ready_started_at = None
+        # 「等待中」还没开打：坐骑技能跟着波次放，这时放是白放。
+        if not battle.ready_prompt and not battle.ready_waiting:
             mount = self._decide_mount(state, confidence, battle)
             if mount is not None:
                 return mount
+            mechanism = self._decide_mechanism(state, confidence, battle)
+            if mechanism is not None:
+                return mechanism
 
         if battle.board_action_pending:
             return None
+
+        if self._ready_fill_only and battle.ready_prompt:
+            return self._decide_ready_phase(state, confidence, battle)
+
+        # 显式配置的准备时限也覆盖新复制/变身；已发送动作的回看仍先完成。
+        if (self._ready_deadline_enabled and battle.ready_prompt
+                and self._clock() - self.session.ready_started_at >= self._ready_max_seconds):
+            self._log_wait_once("准备阶段已达配置时限，点击准备完成", important=True)
+            return self._make_intent(ACTION_BATTLE_READY, state, confidence)
+
+        if battle.copy_pair is not None:
+            if battle.copy_points is not None:
+                return ActionIntent(
+                    action=ACTION_COPY_LOKI, kind=ActionKind.DRAG,
+                    state=state, state_version=self._state_version, confidence=confidence,
+                    drag_from=battle.copy_points[0], drag_to=battle.copy_points[1],
+                    reason=f"特殊洛基格{battle.copy_pair[0]}复制同星主C格{battle.copy_pair[1]}（星级不变）",
+                )
+            intent = self._make_merge_intent(state, confidence, battle.copy_pair)
+            if intent is None:
+                return None
+            return replace(
+                intent, action=ACTION_COPY_LOKI,
+                reason=f"特殊洛基格{battle.copy_pair[0]}复制同星主C格{battle.copy_pair[1]}（星级不变）",
+            )
+
+        # **能合成就先合成，合不动了才变身**（使用者 2026-11-30）。准备阶段不合成。
+        if not battle.ready_prompt and battle.merge_available:
+            return self._make_merge_intent(state, confidence, battle.merge_pair)
 
         transform = self._decide_transform(state, confidence, battle)
         if transform is not None:
@@ -2304,8 +2639,14 @@ class TeamWorkflowEngine:
             return self._decide_ready_phase(state, confidence, battle)
 
         action = choose_battle_action(battle)
-        if action == "merge":
-            return self._make_merge_intent(state, confidence, battle.merge_pair)
+        if self._spend is not None and action != "merge":
+            has_empty = battle.occupied_slots < battle.unlocked_slots
+            self._spend.observe(board_full=not has_empty, star=battle.carry_star)
+            action = self._spend.decide(
+                can_summon=battle.can_afford_summon and has_empty,
+                can_upgrade=battle.can_afford_upgrade, has_empty=has_empty,
+                below_min=battle.hero_count < battle.min_heroes_on_board,
+            )
         if action == "summon":
             if self.session.pointless_summons >= MAX_POINTLESS_SUMMONS:
                 self._log_wait_once(
@@ -2348,7 +2689,7 @@ class TeamWorkflowEngine:
         if (
             has_empty
             and battle.can_afford_summon
-            and waited < READY_SUMMON_MAX_SECONDS
+            and (self._ready_fill_only or waited < self._ready_max_seconds)
             and session.pointless_summons < MAX_POINTLESS_SUMMONS
         ):
             self._log_wait_once(
@@ -2358,10 +2699,10 @@ class TeamWorkflowEngine:
             return self._make_intent(ACTION_SUMMON_FAST, state, confidence)
         # 招满（或召唤不了）之后有钱就先升级技能，再点「准备完成」（使用者 2026-10-28）。
         # 同一个时间兜底管着：升级面板一张张选也要花时间，到点照点。
-        if battle.can_afford_upgrade and waited < READY_SUMMON_MAX_SECONDS:
+        if not self._ready_fill_only and battle.can_afford_upgrade and waited < self._ready_max_seconds:
             self._log_wait_once("准备阶段：铺场完了、买得起强化，先升级技能再点「准备完成」")
             return self._make_intent(ACTION_OPEN_UPGRADE, state, confidence)
-        if waited >= READY_SUMMON_MAX_SECONDS and (
+        if not self._ready_fill_only and waited >= self._ready_max_seconds and (
             (has_empty and battle.can_afford_summon) or battle.can_afford_upgrade
         ):
             why = f"铺场已花了 {waited:.0f} 秒，不能再等倒计时"
@@ -2377,8 +2718,8 @@ class TeamWorkflowEngine:
     def _decide_transform(
         self, state: str, confidence: float, battle: BattleSnapshot
     ) -> ActionIntent | None:
-        """战斗页上要不要去点那一格英雄准备变身。排在合成之前：一次变身就是一个
-        同星主C的机会。准备阶段同样先变身，再铺场召唤。
+        """战斗页上要不要去点那一格英雄准备变身。排在合成之后、召唤与强化之前
+        （留着要合成的一对在挑格时就排除了）。准备阶段先变身，再铺场召唤。
 
         点过了、面板还没出来时**不重点**，只数帧：面板要是正在出来，再点一次可能把
         它关掉。等满 `TRANSFORM_WAIT_FRAMES` 帧就放弃这一局的变身，说一句为什么。
@@ -2498,6 +2839,39 @@ class TeamWorkflowEngine:
             confidence=confidence,
             point=battle.mount_point,
             reason=f"第{battle.wave}波放「{battle.mount_skill}」",
+        )
+
+    def _decide_mechanism(
+        self, state: str, confidence: float, battle: BattleSnapshot
+    ) -> ActionIntent | None:
+        """机关技能（定格时钟、爆燃改装）：按城墙血量放，不按波次。
+
+        没配「机关技能」或没接识别器时一律不放。认出图标却没有坐标也不放。
+        """
+        now = self._clock()
+        self._mechanism.observe(now, battle.wall_hp)
+        picked = self._mechanism.decide(
+            self._mechanism_plan,
+            now,
+            wall_hp=battle.wall_hp,
+            fire_ready=battle.mech_fire_ready,
+            clock_present=battle.mech_clock_present,
+        )
+        if picked is None:
+            return None
+        skill, why = picked
+        point = battle.mech_clock_point if skill == "定格时钟" else battle.mech_fire_point
+        if point is None:
+            return None
+        logger.info("放机关技能「%s」：%s", skill, why)
+        return ActionIntent(
+            action=ACTION_RELEASE_MECHANISM,
+            kind=ActionKind.CLICK_AT,
+            state=state,
+            state_version=self._state_version,
+            confidence=confidence,
+            point=point,
+            reason=f"机关技能「{skill}」：{why}",
         )
 
     def _log_mount_hold(self, battle: BattleSnapshot) -> None:
@@ -2710,6 +3084,9 @@ class TeamWorkflowEngine:
         拒绝时下一帧会重试。宝箱同理，左右两侧各自的幂等标记也要等回填成功
         才置位——两个都点过了才轮到双倍奖励或返回。
         """
+        handled, like = self._like_step(state, confidence, result)
+        if handled:
+            return like
         action = next_result_action(
             # 体力不够领双倍时这一局跳过它，但**副本照打**（使用者拍板
             # 2026-08-07）：20 点就能打一局，凭什么因为领不了双倍而整局放弃。

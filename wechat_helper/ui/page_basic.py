@@ -149,12 +149,12 @@ class BasicPage(QWidget):
         self._row(
             grid, 1, "队长每天最多局数", self._captain_limit,
             "「当队长」开着时生效：打满就不再当队长（有「当队员」且队员没满就改当队员），"
-            "票券还有也不打；跨天自动清零",
+            "票券还有也不打；日常任务照常运行，跨天自动恢复合作",
         )
         self._row(
             grid, 2, "队员每天最多局数", self._member_limit,
             "「当队员」或「接受战斗邀请」开着时生效：打满就不再抢队、不再接邀请；"
-            "队长与队员各算各的，跨天自动清零",
+            "队长与队员各算各的；日常任务照常运行，跨天自动恢复合作",
         )
 
         self._record_results = Switch()
@@ -175,13 +175,22 @@ class BasicPage(QWidget):
             "胜利结算是否领双倍。默认关：它会额外消耗每日次数",
         )
 
+        self._ad_member = Switch()
+        self._ad_member.setObjectName("广告会员")
+        self._ad_member.toggled.connect(lambda on: self._set_value("广告会员", on))
+        self._row(
+            grid, 5, "广告会员", self._ad_member,
+            "账号是广告会员（可点广告快捷按钮直接领奖、不看广告）才开。"
+            "目前只影响迷宫寻宝的「每日特权礼」，默认关",
+        )
+
         self._verbose_log = Switch()
         self._verbose_log.setObjectName("详细日志")
         self._verbose_log.toggled.connect(
             lambda on: self._set_value("详细日志", on)
         )
         self._row(
-            grid, 5, "详细日志", self._verbose_log,
+            grid, 6, "详细日志", self._verbose_log,
             "关着时只留「结果」：点成了什么、合成了什么、这一局完了、为什么停手。"
             "打开再加上「明细」（现在停在哪一页、这一帧为什么没合成）——查问题时才用，"
             "平时一局能刷出几百行。警告与错误不受这个开关影响",
@@ -306,6 +315,7 @@ class BasicPage(QWidget):
             self._member_limit.setValue(int(data.get("队员每天最多局数", legacy)))
             self._record_results.setChecked(bool(data.get("记录战斗结果", False)))
             self._double_reward.setChecked(bool(data.get("领取双倍奖励", False)))
+            self._ad_member.setChecked(bool(data.get("广告会员", False)))
             # 可缺省、默认关：升级前写好的配置里没有这一项，它不该因此变成开着。
             self._verbose_log.setChecked(bool(data.get("详细日志", False)))
             # 容忍浮点：现有配置里「等待队友超时秒数」是 45.0，而数字框只收

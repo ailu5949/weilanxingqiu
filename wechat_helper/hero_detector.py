@@ -72,6 +72,24 @@ HERO_MATCH_THRESHOLDS = {"死亡骑士": 0.60, "雷神": 0.62}
 
 LEISHEN = "雷神"
 
+#: 换了配色的皮肤：颜色闸（`looks_like_leishen` 等）是按原版配色定的，新皮肤过不了它。
+#: 2026-12-16 雷神新皮肤是白发冰蓝（没有金橙与紫），整格颜色与死亡骑士、白发天使等
+#: 重叠（冰蓝像素占比 0.115~0.213，别的英雄最高 0.243），**颜色分不开**，所以这些皮肤
+#: 的模板不过颜色闸、改用高分门槛：真格子 0.73~1.00（不含取材格），全语料 24304 个
+#: 格子里没有取材的假阳最高 0.57，门槛取 `SKIN_MIN_SCORE`。
+COLOR_GATE_EXEMPT_SKINS = {"雷神": ("新皮肤",)}
+SKIN_MIN_SCORE = 0.68
+
+
+def _skin_of(hero: str, parent) -> str:
+    """英雄目录下的第一层子目录名就是皮肤名（再往下的子目录只是同一皮肤的多份取材）。"""
+    parts = parent.parts
+    if hero not in parts:
+        return ""
+    index = len(parts) - 1 - parts[::-1].index(hero)
+    return parts[index + 1] if index + 1 < len(parts) else ""
+
+
 
 def looks_like_leishen(rgb: np.ndarray, slot: Region) -> bool:
     """这一格里有没有雷神那套颜色：金发橙衣（金橙）加紫色水晶锤（紫／洋红）。
@@ -92,12 +110,51 @@ def looks_like_leishen(rgb: np.ndarray, slot: Region) -> bool:
         return False
     hsv = cv2.cvtColor(块, cv2.COLOR_RGB2HSV)
     色相, 饱和, 亮度 = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    金橙 = ((色相 >= 15) & (色相 <= 32) & (饱和 > 120) & (亮度 > 170)).mean()
-    紫 = ((色相 >= 130) & (色相 <= 170) & (饱和 > 90) & (亮度 > 120)).mean()
+    # 洛基屏障会占住格内约四分之一的像素；它不是英雄本身的配色。
+    # 只从颜色占比的分母里扣掉鲜亮绿圈，原来的金橙、紫色门槛不变。
+    # 11-04 格9：金橙 0.048 被旧门槛挡住，导致真雷神反被认成妲己。
+    绿圈 = (色相 >= 35) & (色相 <= 95) & (饱和 > 90) & (亮度 > 120)
+    有效像素 = int((~绿圈).sum())
+    if 有效像素 == 0:
+        return False
+    金橙 = ((色相 >= 15) & (色相 <= 32) & (饱和 > 120) & (亮度 > 170)).sum() / 有效像素
+    紫 = ((色相 >= 130) & (色相 <= 170) & (饱和 > 90) & (亮度 > 120)).sum() / 有效像素
     return bool(金橙 >= _LEISHEN_GOLD_MIN and 紫 >= _LEISHEN_PURPLE_MIN)
 #: 雷神颜色闸的两条线，见 `looks_like_leishen`。真雷神最低 0.08／0.02。
 _LEISHEN_GOLD_MIN = 0.05
 _LEISHEN_PURPLE_MIN = 0.01
+
+BAISHE = "白蛇"
+
+#: 白蛇颜色闸：整格里红发红衣（正红、高饱和）像素的占比下限。2026-11-30 实测真白蛇格
+#: 最低 0.085；误认的三格（飘着「+8道行」的空水面、旧语料两格）是 0.000~0.003。
+_BAISHE_RED_MIN = 0.03
+
+
+def looks_like_baishe(rgb: np.ndarray, slot: Region) -> bool:
+    """这一格里有没有白蛇的红发。与雷神同一条理由：灰度模板不认颜色，会匹配到
+    没有英雄的水面浮字和别人的格子上，所以候选资格要先过颜色。只量**格子本身**，
+    不量搜索窗——搜索窗伸进下一格 16 像素，会把下面那只白蛇的头发算进来。
+    """
+    height, width = rgb.shape[:2]
+    left, top, right, bottom = slot.to_pixels(width, height)
+    块 = rgb[max(0, top) : min(height, bottom), max(0, left) : min(width, right)]
+    if 块.size == 0:
+        return False
+    hsv = cv2.cvtColor(块, cv2.COLOR_RGB2HSV)
+    色相, 饱和, 亮度 = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    正红 = ((色相 >= 172) | (色相 <= 6)) & (饱和 > 150) & (亮度 > 90)
+    return bool(正红.mean() >= _BAISHE_RED_MIN)
+
+
+def color_excluded(rgb: np.ndarray, slot: Region) -> tuple[str, ...]:
+    """颜色上不可能站在这一格的英雄；身份识别与星级联合判定共用这一份。"""
+    return tuple(
+        hero
+        for hero, looks_like in ((LEISHEN, looks_like_leishen), (BAISHE, looks_like_baishe))
+        if not looks_like(rgb, slot)
+    )
+
 
 #: 冠军必须比**别的英雄**里的最高分领先这么多，否则报「认不出」。
 #:
@@ -167,7 +224,10 @@ def _mirror_missing_facings(
         if len(缺) != 1:
             continue
         源 = loaded[(hero, star, parent, 有.copy().pop())]
-        补.append(_Template(hero=hero, star=star, image=cv2.flip(源, 1), mirrored=True))
+        补.append(_Template(
+            hero=hero, star=star, image=cv2.flip(源, 1), mirrored=True,
+            skin=_skin_of(hero, parent),
+        ))
     return 补
 
 
@@ -191,6 +251,8 @@ class _Template:
     #: `_mirror_missing_facings`）。只进元数据，不参与识别——但「素材里到底有
     #: 哪几张」这类断言必须按它过滤，否则补出来的会被当成取材数进去。
     mirrored: bool = False
+    #: 皮肤目录名（`英雄/<英雄>/<皮肤>/…`）；没穿皮肤的原版为空串。
+    skin: str = ""
 
 
 #: 普通天使与幻天使的名字。幻天使是**同星级的万能牌**（能和任意同星级英雄合成），
@@ -204,10 +266,12 @@ _HAIR_TOP, _HAIR_BOTTOM = 0.20, 0.55
 #: 洋红色相区间（OpenCV 的 H 是 0~179）。幻天使的头发是粉的，普通天使是金的。
 _HAIR_HUE_LOW, _HAIR_HUE_HIGH = 160, 180
 _HAIR_MIN_SAT, _HAIR_MIN_VALUE = 50, 80
-#: 判定门槛。10 格实机标注实测：幻天使最低 0.295、天使最高 0.021，
-#: **取两簇之间的中点**——与「双倍奖励按钮门槛按空隙取中」同一条，
-#: 贴着已知正例的最低分定必然迟早被穿。
-_WILDCARD_PINK_RATIO = 0.16
+#: 判定门槛。2026-12-13 重定：此前 10 格标注（幻天使最低 0.295、天使最高 0.021）全是
+#: 1~2 星；**3 星幻天使是三只并排，头发只占命中框的一小块**，实测 0.117（10-08 雷神那帧，
+#: 当时被判成普通天使）与 0.14（12-13 那帧），旧门槛 0.16 把它们全放过去了。
+#: 全语料 220 次天使命中里普通天使最高 0.064（人工看过的金发 3 星 0.0）、幻天使最低 0.117，
+#: **取两簇之间的中点 0.09**——与「双倍奖励按钮门槛按空隙取中」同一条。
+_WILDCARD_PINK_RATIO = 0.09
 
 
 class HeroDetector:
@@ -272,7 +336,9 @@ class HeroDetector:
                     np.fromfile(str(path), np.uint8), cv2.IMREAD_GRAYSCALE
                 )
                 hero, star = match.group("hero"), int(match.group("star"))
-                templates.append(_Template(hero=hero, star=star, image=gray))
+                templates.append(
+                    _Template(hero=hero, star=star, image=gray, skin=_skin_of(hero, path.parent))
+                )
                 # 同一个英雄同一星级、在同一个目录下（皮肤各占一层）有几个朝向
                 facings.setdefault((hero, star, path.parent), set()).add(
                     match.group("facing")
@@ -339,14 +405,20 @@ class HeroDetector:
         rgb: np.ndarray | None = None,
     ) -> HeroIdentity | None:
         window = self._search_window(gray, slot)
-        # 雷神的模板先过颜色关（见 `looks_like_leishen`）；没传 rgb 时无从判断，照旧参与。
-        排除雷神 = rgb is not None and not looks_like_leishen(rgb, slot)
+        # 雷神、白蛇的模板先过颜色关（见 `color_excluded`）；没传 rgb 时无从判断，照旧参与。
+        排除 = color_excluded(rgb, slot) if rgb is not None else ()
         best: HeroIdentity | None = None
         最高分: dict[str, float] = {}
         命中框: tuple[int, int, int, int] | None = None
         for template in templates:
-            if 排除雷神 and template.hero == LEISHEN:
-                continue
+            if template.hero in 排除:
+                # 换了配色的皮肤（见 `COLOR_GATE_EXEMPT_SKINS`）不过原版的颜色闸，
+                # 但要用更高的分数才有资格参与。
+                if template.skin not in COLOR_GATE_EXEMPT_SKINS.get(template.hero, ()):
+                    continue
+                要求 = SKIN_MIN_SCORE
+            else:
+                要求 = 0.0
             if (
                 template.image.shape[0] > window.shape[0]
                 or template.image.shape[1] > window.shape[1]
@@ -354,6 +426,8 @@ class HeroDetector:
                 continue
             结果 = cv2.matchTemplate(window, template.image, cv2.TM_CCOEFF_NORMED)
             _低, score, _低位, 位 = cv2.minMaxLoc(结果)
+            if score < 要求:
+                continue
             最高分[template.hero] = max(最高分.get(template.hero, -1.0), float(score))
             if best is None or score > best.score:
                 best = HeroIdentity(hero=template.hero, score=float(score))

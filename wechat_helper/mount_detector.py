@@ -122,7 +122,10 @@ class MountSkillDetector:
         templates: dict[str, np.ndarray],
         threshold: float = DEFAULT_MATCH_THRESHOLD,
         min_lead: float = DEFAULT_MIN_LEAD,
+        region: Region = ICON_SEARCH_REGION,
     ) -> None:
+        #: 图标搜索区域；主线战斗页上它比合作模式靠下。
+        self._region = region
         if not templates:
             raise ValueError("没有可用的坐骑技能图标模板")
         self._templates = templates
@@ -152,7 +155,7 @@ class MountSkillDetector:
         区分——三者的正确动作完全一样（不放），区分只会多出走不到的分支。
         """
         reference = _to_reference(frame)
-        left, top, right, bottom = ICON_SEARCH_REGION.to_pixels(*REFERENCE_CLIENT_SIZE)
+        left, top, right, bottom = self._region.to_pixels(*REFERENCE_CLIENT_SIZE)
         window = cv2.cvtColor(
             np.asarray(reference.crop((left, top, right, bottom))), cv2.COLOR_RGB2BGR
         )

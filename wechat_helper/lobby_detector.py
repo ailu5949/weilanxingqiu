@@ -106,6 +106,7 @@ class TeamLobbyDetector:
         screenshot_root: str | Path = DEFAULT_SCREENSHOT_ROOT,
         threshold: float = DEFAULT_MATCH_THRESHOLD,
         recognizer=None,
+        signals=_SIGNALS,
     ) -> "TeamLobbyDetector":
         """从参考截图裁剪模板并组装检测器。
 
@@ -114,7 +115,7 @@ class TeamLobbyDetector:
         """
         root = Path(screenshot_root)
         matcher = TemplateMatcher()
-        for signal in _SIGNALS:
+        for signal in signals:
             if signal.region_name not in regions:
                 raise ValueError(f"区域配置缺少「{signal.region_name}」，无法构建检测信号「{signal.name}」")
             image_path = root / signal.source_image

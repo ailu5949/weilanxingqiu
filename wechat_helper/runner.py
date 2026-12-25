@@ -28,15 +28,17 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import logging
 import time
 
 from PIL import Image
 
+from wechat_helper.policy.spend_policy import SpendPacer, SpendSettings, carry_star
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
-from wechat_helper.board_detector import SlotState, recover_occupied_slots
+from wechat_helper.board_detector import SlotState, recover_occupied_slots, slot_region_for
+from wechat_helper import pet_mode as pet
 from wechat_helper.config import TeamMode
 from wechat_helper.log_detail import detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
@@ -48,6 +50,7 @@ from wechat_helper.policy.battle_policy import (
     MergeDecision,
     MergeRules,
     decide_merge,
+    pending_merge_keys,
 )
 from wechat_helper.policy.mine_policy import MineBadge
 from wechat_helper.policy.team_policy import TeamLobbySnapshot
@@ -59,7 +62,10 @@ from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import UPGRADE_NO_REFRESH_STATE, UPGRADE_REFRESH_ANCHORS
-from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM
+from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM, ACTION_COPY_LOKI
+from wechat_helper.policy.loki_policy import CopyFeedback, pick_copy_pair
+from wechat_helper.loki_detector import COPY_SOURCE_INDEX, COPY_SOURCE_MATCH_THRESHOLD, copy_source_region
+from wechat_helper.battle_review import BattleReview
 from wechat_helper.policy.transform_policy import TransformSettings, pick_transform_slot
 from wechat_helper.policy.merge_feedback import MergeFeedback
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
@@ -71,6 +77,7 @@ from wechat_helper.upgrade_detector import CARD_REGION_NAMES
 from wechat_helper.anomaly_archive import (
     AnomalyArchive,
     HERO as ANOMALY_HERO,
+    DIFFICULTY_PICKER as ANOMALY_DIFFICULTY_PICKER,
     SKILL_CARD as ANOMALY_SKILL_CARD,
     STAR as ANOMALY_STAR,
     TOP_BAR_NUMBER as ANOMALY_TOP_BAR_NUMBER,
@@ -89,7 +96,7 @@ LOBBY_STATES = frozenset({"TEAM_LOBBY_EMPTY", "INVITE_DIALOG", "TEAM_READY"})
 #: `None`，每次弹出就直接暂停，而引擎自己的单测全是绿的。
 RECRUIT_STATES = frozenset({"RECRUIT_CHANNEL", "RECRUIT_DIFFICULTY_PICKER"})
 #: 查「每天最多局数」的页面：都是这一局还没投入任何东西的地方（见 `_check_role_limits`）。
-_ROLE_LIMIT_SEAM_STATES = frozenset({"COOP_IDLE", "TEAM_LOBBY_EMPTY"}) | RECRUIT_STATES
+_ROLE_LIMIT_SEAM_STATES = frozenset({"HOME", "MAIN_CITY", "COOP_IDLE", "TEAM_LOBBY_EMPTY"}) | RECRUIT_STATES
 
 #: 一局结束时的结算页——开启「记录战斗结果」后要留档的就是这一帧，
 #: 同时也是需要量「返回」落点的那几页。
@@ -182,6 +189,11 @@ OUT_OF_BATTLE_STATES = frozenset(
 #: 让程序以为场面已经够厚。
 SCENERY_UNIDENTIFIED_FRAMES = 10
 
+#: 连着这么多帧读到空台座（或认出英雄），这一格就算**确实解锁过**。游戏里解锁过的
+#: 格子不会再锁上，之后再读成「未解锁」只能是被东西挡住了（实机 2026-11-30：蓝色
+#: 死亡骑士整格与水面一样鲜艳）。要连续几帧是怕特效盖着水面蹦出一帧假的空台座。
+UNLOCK_CONFIRM_FRAMES = 3
+
 #: 「本帧读到坐满、而下界说没满」连着这么多帧，就按僵局处理。
 #:
 #: **单帧的数字分不开两种成因**，实机各有一次：
@@ -215,16 +227,25 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
     from wechat_helper.engine_router import EngineRouter
     from wechat_helper.invite_workflow import InviteEngine
     from wechat_helper.relogin_workflow import ReloginEngine
+    from wechat_helper.campaign_workflow import CampaignEngine
     from wechat_helper.misc_workflow import MiscTaskEngine
     from wechat_helper.daily_progress import CombinedProgress, DailyProgress, role_progress_path
 
+    # 召唤与强化的分段节奏。合作与主线各记各的局内状态，设置是同一份。
+    spend = SpendSettings(config.battle_pace.spend_star, config.battle_pace.spend_before,
+                          config.battle_pace.spend_after)
     team = TeamWorkflowEngine(
         controller=controller,
+        spend_pacer=SpendPacer(spend),
         min_confidence=config.min_state_confidence,
         team_mode=config.team_mode,
         claim_double_reward=config.claim_double_reward,
+        ready_fill_only=config.battle_pace.ready_fill_only,
         invite_timeout_seconds=config.invite_timeout_seconds,
-        chest_retry_seconds=config.chest_retry_seconds,
+        chest_retry_seconds=(config.battle_pace.chest_wait_ms / 1000.0
+                             if config.battle_pace.chest_wait_ms is not None else config.chest_retry_seconds),
+        ready_max_seconds=(config.battle_pace.ready_max_ms / 1000.0
+                           if config.battle_pace.ready_max_ms is not None else None),
         # 按**当前路线对应的角色**取技能表。这里原先写死读全局那份
         # `技能/技能选择优先级.txt`，于是配置里两个角色各自的技能优先级
         # 从来没生效过——校验照样通过、日志照样安静，实机用的是另一份表
@@ -235,6 +256,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
         # 坐骑技能的波次表同样**按当前路线对应的角色**取——与技能优先级同一条。
         # 取错角色的表不会报错，只会在「第几波放」上悄悄用错另一套打法。
         mount_plan=config.roles[config.active_role].mount_plan,
+        mechanism_plan=config.roles[config.active_role].mechanism_plan,
         slot_point=slot_point,
         progress_by_role=progress_by_role,
         # 体力计数器。三条进副本的路共用**同一个**——各建各的会各估各的，
@@ -344,6 +366,18 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
         relogin_engine=ReloginEngine(
             controller=controller, settings=config.relogin,
         ),
+        # 主线历史关卡。**选卡优先级与合成规则取合作模式正在用的那一份**
+        # （使用者 2026-12-24），与上面合作引擎同一个 `active_role`。
+        campaign_engine=CampaignEngine(
+            controller=controller,
+            settings=config.campaign,
+            skill_priorities=config.roles[config.active_role].skill_priorities,
+            merge_rules=config.merge_rules,
+            spend_pacer=SpendPacer(spend),
+            # 主线的双倍是看视频那颗，只有广告会员点了能直接领。
+            ad_member=config.daily_tasks.guild.ad_member,
+            unknown_grace_seconds=config.unknown_grace_seconds,
+        ),
         misc_engine=MiscTaskEngine(
             controller=controller,
             settings=config.misc_tasks,
@@ -368,6 +402,14 @@ class TickReport:
     lobby: TeamLobbySnapshot | None = None
     #: 本帧未产生动作时的说明（例如状态尚未确认、页面超出当前实现范围）。
     note: str = ""
+    #: 仅合作战斗填写；竞技场共用选卡面板时不启用合作等待覆盖。
+    pace_state: str | None = None
+
+
+def _build_mechanism_detector():
+    from wechat_helper.mechanism import MechanismDetector
+
+    return MechanismDetector.build()
 
 
 class AutomationRunner:
@@ -398,6 +440,7 @@ class AutomationRunner:
         hero_detector=None,
         star_detector=None,
         mount_detector=None,
+        mechanism_detector=None,
         wave_reader=None,
         point_source=None,
         unknown_capture_dir=None,
@@ -411,6 +454,7 @@ class AutomationRunner:
         guild_detector=None,
         battle_ready_detector=None,
         coop_ticket_detector=None,
+        campaign_detector=None,
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
@@ -421,8 +465,16 @@ class AutomationRunner:
         battle_result_dir=None,
         now=None,
         merge_rules: MergeRules | None = None,
+        play_kits=None,
     ) -> None:
+        #: `{是不是保卫宠物: pet_mode.PlayKit}`；没开「先打保卫宠物」时为 None。
+        self._play_kits = play_kits
+        self._pet_mode = False
+        #: 「宠物币打满」已经连着读到几帧。判错会让今天再也不打保卫宠物，所以要两帧。
+        self._coins_full_streak = 0
         self._controller = controller
+        #: 主线历史关卡的棋盘、红点、关卡号读数。
+        self._campaign_detector = campaign_detector
         self._tracker = tracker
         self._detector = detector
         self._recruit_detector = recruit_detector
@@ -455,6 +507,7 @@ class AutomationRunner:
         #: 坐骑技能图标与波次。两者要成对提供——只有图标没有波次的话
         #: 永远放不出去（读不出波次一律不放），那是个安静的半残状态。
         self._mount_detector = mount_detector
+        self._mechanism_detector = mechanism_detector
         self._wave_reader = wave_reader
         #: 合成的全部配置规则，直接来自 `RuntimeConfig.merge_rules`。
         #: 与「当前局面」（在场几个、开了几格）分开：前者来自配置，后者来自
@@ -473,6 +526,9 @@ class AutomationRunner:
         #: 上一帧的已确认状态，用来只在**进入**结算页那一次留档。
         #: 这一局的结算页留档存过了没有。离开结算页时清掉。
         self._recorded_this_result = False
+        self._battle_review = BattleReview() if self._battle_result_dir is not None else None
+        self._review_cards: list = []
+        self._last_merge_reason = ""
         #: 逐格记住已经认出来的「英雄 + 星级」，用来扛过攻击动画。
         #:
         #: 战斗里英雄一直在攻击，任意一帧都有若干格在动画中，识别分数被压到
@@ -492,9 +548,15 @@ class AutomationRunner:
         #: 「占用」，不可能从空格变过来；而召唤出来的英雄一定经历过这个跳变，
         #: 出生动画那几帧认不出是常态。有了这一条，那几帧永远不会被当成布景。
         self._ever_free_slots: set[int] = set()
+        #: 本局确认解锁过的格与两条连续帧计数，见 `UNLOCK_CONFIRM_FRAMES`。
+        self._confirmed_unlocked: set[int] = set()
+        self._empty_streak: dict[int, int] = {}
+        self._known_streak: dict[int, int] = {}
         #: 最近一次决定要合的那一对格位（意图本身不携带格位下标）。
         self._last_merge_pair: tuple[int, int] | None = None
         self._merge_feedback = MergeFeedback()
+        self._copy_feedback = CopyFeedback()
+        self._last_copy_pair: tuple[int, int] | None = None
         self._last_logged_state: str | None = None
         self._last_logged_intent: tuple[str, str] | None = None
         #: 上一次输出过的合成决策说明，用于避免同一局面每帧刷屏。
@@ -578,6 +640,8 @@ class AutomationRunner:
         #: 已经降过一次就别再降（`apply_role` 会 `reset_session`，反复调用等于
         #: 每帧把会话清一遍，招募的幂等标记全部作废）。
         self._role_switched = False
+        if self._play_kits:
+            self._apply_play(True)
 
     @classmethod
     def build(cls, controller: RuntimeController, *, regions=None, runtime_config=None):
@@ -614,10 +678,14 @@ class AutomationRunner:
             ACTION_ENTER_COOP_MODE,
             ACTION_PICK_COOP_MODE,
             ACTION_DISMISS_SINGLE_CARD,
+            ACTION_CONFIRM_RECONNECT,
             ACTION_CLOSE_HERO_DETAIL,
             ACTION_CLAIM_COOP_TICKET,
             ACTION_CLOSE_COOP_TICKET_REWARD,
+            ACTION_CLOSE_PET_BUFF,
             ACTION_SELECT_COOP_TAB,
+            ACTION_PICK_PET_MODE,
+            ACTION_SELECT_PET_TAB,
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
             ACTION_CONFIRM_DOUBLE_REWARD,
@@ -676,6 +744,8 @@ class AutomationRunner:
         from wechat_helper.reforge_detector import ReforgeDetector
         from wechat_helper.transform_detector import TransformButtonDetector
         from wechat_helper.arena_detector import ArenaDetector
+        from wechat_helper.campaign_board import CampaignDetector
+        from wechat_helper.campaign_workflow import CAMPAIGN_ACTIONS
         from wechat_helper.play_hall_detector import PlayHallDetector
         from wechat_helper.guild_detector import GuildDetector
         from wechat_helper.battle_ready_detector import BattleReadyDetector
@@ -699,10 +769,10 @@ class AutomationRunner:
         from wechat_helper.stamina_detector import StaminaDetector
 
         config = runtime_config if runtime_config is not None else load_runtime_config()
+        regions = regions if regions is not None else load_regions_config()
         # **一个计数器，三条路共用**：各建各的会各估各的，而它的价值恰恰在于
         # 跨页、跨引擎地记住那唯一一次读数（招募频道、战斗页、结算页都没有顶栏）。
         stamina = StaminaTracker(clock=time.monotonic)
-        regions = regions if regions is not None else load_regions_config()
         width, height = config.client_size
 
         clickable = (
@@ -715,6 +785,7 @@ class AutomationRunner:
             ACTION_CLOSE_MODE_SELECT,
             # 战斗中弹出的单卡浮窗，点一下才消失。
             ACTION_DISMISS_SINGLE_CARD,
+            ACTION_CONFIRM_RECONNECT,
             # 英雄详情面板（变身术），不变的时候点两块棋盘中间的空地关掉。
             ACTION_CLOSE_HERO_DETAIL,
             # 未知页保底：点顶部边缘空白（登记坐标，漏登记就是每帧 rejected_unregistered_action）。
@@ -722,8 +793,13 @@ class AutomationRunner:
             # 合作待机页顺手领门票：点左上角「可领取」，再点空白处关掉「恭喜获得」。
             ACTION_CLAIM_COOP_TICKET,
             ACTION_CLOSE_COOP_TICKET_REWARD,
+            ACTION_CLOSE_PET_BUFF,
             # 招募频道底部新多出来的「合作模式 / 保卫宠物」切换条。
             ACTION_SELECT_COOP_TAB,
+            # 保卫宠物玩法：模式选择框右侧卡片、招募频道中间页签。大厅那几颗按钮
+            # 沿用合作的动作名，坐标由 `pet_mode.pet_regions` 换掉。
+            ACTION_PICK_PET_MODE,
+            ACTION_SELECT_PET_TAB,
             ACTION_START_CHALLENGE,
             ACTION_OPEN_INVITE_LIST,
             ACTION_PUBLISH_RECRUIT,
@@ -863,8 +939,11 @@ class AutomationRunner:
             _guild.ACTION_BARGAIN,
             _guild.ACTION_BARGAIN_BACK,
             _guild.ACTION_REWARD_BLANK,
+            *_guild.MAZE_ACTIONS,
             # 战斗页顶部那颗「准备完成」（跳关机制）。
             ACTION_BATTLE_READY,
+            # 主线历史关卡。
+            *CAMPAIGN_ACTIONS,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -872,7 +951,9 @@ class AutomationRunner:
             left, top, right, bottom = region.to_pixels(size[0], size[1])
             return (left + right) // 2, (top + bottom) // 2
 
-        def point_source(size: tuple[int, int]) -> dict[str, tuple[int, int]]:
+        def point_source(
+            size: tuple[int, int], source=regions
+        ) -> dict[str, tuple[int, int]]:
             """按**实际**客户区尺寸换算全部点击坐标。
 
             此前这张表在装配时就用 `config.client_size` 算死了，与实机画面
@@ -881,7 +962,7 @@ class AutomationRunner:
             在尺寸变化时调用本函数重算。
             """
             return {
-                action: _centre(regions[action], size)
+                action: _centre(source[action], size)
                 for action in clickable
                 if action not in forbidden  # 双保险，执行器还会再校验一次
             }
@@ -908,10 +989,50 @@ class AutomationRunner:
             except IndexError:
                 return None
 
+        # 合作模式那一套识别器。开了「先打保卫宠物」时它与宠物那套一起备好，
+        # 运行中整套切换（`_apply_play`）。
+        lobby_detector = TeamLobbyDetector.build(regions=regions)
+        member_detector = MemberWaitingDetector()
+        stamina_detector = StaminaDetector.build()
+        ticket_detector = TicketDetector.build(regions=regions)
+        coop_ticket_detector = CoopTicketDetector()
+        # 帮打上限那句的模板：运行时才用，但要在装配时读一次——素材清单靠它认出这个文件，
+        # 缺了就在启动时报，不是等到第一次打完宠物才炸。
+        pet.helper_cap_template()
+        play_kits = None
+        if config.pet_first:
+            pet_area = pet.pet_regions(regions)
+
+            def pet_point_source(size: tuple[int, int]):
+                return point_source(size, pet_area)
+
+            play_kits = {
+                False: pet.PlayKit(
+                    lobby_detector=lobby_detector,
+                    member_detector=member_detector,
+                    point_source=point_source,
+                    stamina=stamina,
+                    stamina_detector=stamina_detector,
+                    ticket_detector=ticket_detector,
+                    coop_ticket_detector=coop_ticket_detector,
+                    claim_double_reward=config.claim_double_reward,
+                    accept_battle_invite=config.accept_battle_invite,
+                    difficulty_layers=tuple(config.roles["队员"].difficulty_layers),
+                ),
+                True: pet.PlayKit(
+                    lobby_detector=pet.build_lobby_detector(regions),
+                    member_detector=pet.build_member_detector(),
+                    point_source=pet_point_source,
+                ),
+            }
+            logger.info("先打保卫宠物：宠物币打满后转打合作模式，跨天再从保卫宠物开始")
+
+        hero_detector = HeroDetector.build()
+        star_detector = StarDetector.build()
         runner = cls(
             controller=controller,
             tracker=WorkflowStateTracker.build(),
-            detector=TeamLobbyDetector.build(regions=regions),
+            detector=lobby_detector,
             recruit_detector=RecruitDetector.build(regions=regions),
             battle_result_dir=(
                 config.battle_result_dir if config.record_battle_results else None
@@ -919,9 +1040,13 @@ class AutomationRunner:
             card_detector=UpgradeCardDetector.build(regions=regions),
             board_detector=board_detector,
             resource_detector=ResourceDetector.build(regions=regions),
-            hero_detector=HeroDetector.build(),
-            star_detector=StarDetector.build(),
+            hero_detector=hero_detector,
+            star_detector=star_detector,
+            campaign_detector=CampaignDetector.build(
+                hero_detector=hero_detector, star_detector=star_detector
+            ),
             mount_detector=MountSkillDetector.build(),
+            mechanism_detector=_build_mechanism_detector(),
             wave_reader=WaveReader.build(),
             engine=_build_engine(
                 controller=controller,
@@ -941,12 +1066,12 @@ class AutomationRunner:
                 },
                 stamina=stamina,
             ),
-            stamina_detector=StaminaDetector.build(),
+            stamina_detector=stamina_detector,
             stamina=stamina,
             # 接邀请前先读每一条的层数，只接勾了的层。**读不出的那一条跳过**
             # （使用者拍板）——筛选的本意就是「只进勾了的层」。
             invite_detector=InviteDetector(layer_reader=InviteLayerReader.build()),
-            member_waiting_detector=MemberWaitingDetector(),
+            member_waiting_detector=member_detector,
             result_detector=ResultDetector(),
             invite_dialog_detector=InviteDialogDetector(
                 friend_name=(
@@ -968,7 +1093,7 @@ class AutomationRunner:
             # 合作券（队长票）那道闸。**三样必须一起给**：识别器、两个角色的
             # 整套设置、能不能降级——只给一部分的表现是「读了不用」或「换了
             # 路线没换打法」，两种都不报错。
-            ticket_detector=TicketDetector.build(regions=regions),
+            ticket_detector=ticket_detector,
             # 洗炼页识别器。**恒接上**，同其余识别器一样——道理与 `misc_engine`
             # 一字不差：条件性装配是最容易漂移的东西，走不走由配置开关决定，
             # 不是由「装没装」决定。
@@ -978,7 +1103,8 @@ class AutomationRunner:
             play_hall_detector=PlayHallDetector(),
             guild_detector=GuildDetector(),
             battle_ready_detector=BattleReadyDetector(),
-            coop_ticket_detector=CoopTicketDetector(),
+            coop_ticket_detector=coop_ticket_detector,
+            play_kits=play_kits,
             role_settings=config.roles,
             can_demote_to_member=config.play_as_member,
             play_as_captain=config.play_as_captain,
@@ -1081,6 +1207,16 @@ class AutomationRunner:
             logger.debug("%s", note)
             return TickReport(state=state, confidence=detection.confidence, note=note)
 
+        if self._pet_mode and state == pet.PET_LOBBY_EMPTY:
+            held = self._check_pet_coins(frame, state, detection.confidence)
+            if held is not None:
+                return held
+        if state == pet.PET_RESULT:
+            self._check_pet_helper_cap(frame)
+        self._sync_play(state)
+        role = getattr(self._team_engine(), "team_mode", TeamMode.CAPTAIN_RECRUIT)
+        state = pet.translate_state(state, self._pet_mode, role)
+
         self._log_state_change(state, detection.confidence)
         self._start_archive_round(state)
         self._check_captain_tickets(frame, state)
@@ -1142,7 +1278,7 @@ class AutomationRunner:
                     ANOMALY_SKILL_CARD, frame, f"{state}｜认不出：{missing}｜认得出：{known}"
                 )
 
-        if state == BATTLE_STATE:
+        if state in (BATTLE_STATE, "CAMPAIGN_BATTLE"):
             # 试用期的计时起点是**首次战斗**，就记在这里——认到战斗页是一局必经
             # 的事，不需要新增任何识别。这一段刻意**不记日志**（使用者要求：权限
             # 相关的东西只控制打开时那句提示），也不参与任何决策；源码模式下
@@ -1152,6 +1288,19 @@ class AutomationRunner:
             mark_first_battle()
 
         battle = self._detect_battle(frame) if state == BATTLE_STATE else None
+        if self._battle_review is not None:
+            from dataclasses import asdict
+
+            self._review_cards = [asdict(card) for card in (cards or [])]
+            if battle is not None:
+                self._battle_review.observe(frame, {
+                    "时间": self._now().isoformat(), "波次": battle.wave,
+                    "截图尺寸": frame.size, "实际客户区尺寸": self._client_size,
+                    "快照": asdict(battle), "格位": list(self._last_slots),
+                    "主C": self._merge_rules.main_carry,
+                    "右侧棋盘": self._board_is_mirrored(),
+                    "合成说明": self._last_merge_reason,
+                })
 
         # 邀请挂件是**浮层**，盖在任意非战斗页面上，所以与页面状态并列、每帧单独
         # 检测一次，不挂在任何一个状态下。哪些页面不看由 `invite_policy.BLIND_STATES`
@@ -1187,6 +1336,15 @@ class AutomationRunner:
                 # 报一个**有已知良性成因**的状况等于让人去查一件不用查的事，而真
                 # 正的异常会淹在里面。别把这道口子开大：其余三页照旧留档。
                 self._archive.note(ANOMALY_TOP_BAR_NUMBER, frame, f"体力读不出（{state}）")
+
+        if (
+            self._archive is not None
+            and state == "RECRUIT_DIFFICULTY_PICKER"
+            and recruit is not None
+            and not getattr(recruit, "visible_layers", ())
+        ):
+            # 一行层名都没读出来：留一帧现场，日志只说得出「读不出」。
+            self._archive.note(ANOMALY_DIFFICULTY_PICKER, frame, "难度弹框一行都没读出来")
 
         member_waiting = None
         if state == MEMBER_WAITING_STATE and self._member_waiting_detector is not None:
@@ -1352,12 +1510,59 @@ class AutomationRunner:
             elif state == "GUILD_BARGAIN":
                 guild_bargain = self._guild_detector.bargain(frame)
                 logger.debug("砍价读数：%s", guild_bargain)
+            # 迷宫寻宝两页的读数借用同一对槽位（同一时刻只会有一页有值）。
+            elif state == "MAZE_TASKS":
+                guild_tasks = self._guild_detector.maze_tasks(frame)
+                logger.debug("迷宫任务读数：%s", guild_tasks)
+            elif state == "MAZE_REWARD_TRACK":
+                guild_tasks = self._guild_detector.maze_track(frame)
+                logger.debug("迷宫进度条读数：%s", guild_tasks)
+            elif state == "MAZE_HOME":
+                from dataclasses import replace as _replace
+
+                raw_map = self._guild_detector.maze_map(frame)
+                # 方块坐标在参考尺度上量的，点击按实际客户区算。
+                guild_tasks = _replace(
+                    raw_map,
+                    tile_points=tuple(self._scale_point(p) for p in raw_map.tile_points),
+                )
+                logger.debug("迷宫地图读数：%s 块未翻开", raw_map.count)
+            elif state == "MAZE_GIFT":
+                guild_bargain = self._guild_detector.maze_gift(frame)
+                logger.debug("迷宫礼包读数：%s", guild_bargain)
 
         # 合作待机页上那颗红点。只在 `COOP_IDLE` 上算。
         coop_ticket = None
         if state == "COOP_IDLE" and self._coop_ticket_detector is not None:
             coop_ticket = self._coop_ticket_detector.detect(frame)
             logger.debug("合作待机页读数：%s", coop_ticket)
+
+        # 主线历史关卡。同样只在它自己那三页上算，坐标换算回实际客户区。
+        campaign = {}
+        if self._campaign_detector is not None:
+            from dataclasses import replace as _replace_campaign
+
+            if state == "CAMPAIGN_BATTLE":
+                raw_board = self._campaign_detector.battle(frame)
+                campaign["campaign_battle"] = _replace_campaign(
+                    raw_board,
+                    slot_points=tuple(self._scale_point(p) for p in raw_board.slot_points),
+                    clock_point=raw_board.clock_point and self._scale_point(raw_board.clock_point),
+                    fire_point=raw_board.fire_point and self._scale_point(raw_board.fire_point),
+                    pet_point=raw_board.pet_point and self._scale_point(raw_board.pet_point),
+                )
+                logger.debug("主线棋盘：%s", raw_board)
+            elif state in ("CAMPAIGN_LIST", "CAMPAIGN_INFO", "HOME", "MAIN_VICTORY", "MAIN_DEFEAT"):
+                raw_page = self._campaign_detector.page(frame, state)
+                campaign["campaign_page"] = _replace_campaign(
+                    raw_page,
+                    chest_points=tuple(self._scale_point(p) for p in raw_page.chest_points),
+                    entry_point=raw_page.entry_point and self._scale_point(raw_page.entry_point),
+                    challenge_point=(raw_page.challenge_point
+                                     and self._scale_point(raw_page.challenge_point)),
+                    back_point=raw_page.back_point and self._scale_point(raw_page.back_point),
+                    double_point=raw_page.double_point and self._scale_point(raw_page.double_point),
+                )
 
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
@@ -1370,6 +1575,7 @@ class AutomationRunner:
             **self._misc_kwargs(reforge, hit_dialog),
             **({"hero_detail": hero_detail} if self._transform_detector is not None else {}),
             **({"coop_ticket": coop_ticket} if self._coop_ticket_detector is not None else {}),
+            **campaign,
             **({"arena": arena} if self._arena_detector is not None else {}),
             **({"planet": planet, "relic": relic} if self._play_hall_detector is not None else {}),
             **(
@@ -1381,6 +1587,7 @@ class AutomationRunner:
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
             # 说不出「看见了什么」——而那正是排查所需的唯一证据。
+            logger.warning("%s", self._recognition_diagnostic(state))
             self._save_unknown_frame(frame, state)
         if intent is None:
             return TickReport(
@@ -1388,6 +1595,7 @@ class AutomationRunner:
                 confidence=detection.confidence,
                 lobby=lobby,
                 note="本帧无动作",
+                pace_state=self._pace_state(state),
             )
 
         # **结算页留档挪到「要点返回」这一帧**，不再是进入结算页那一帧。
@@ -1409,7 +1617,12 @@ class AutomationRunner:
             intent=intent,
             outcome=outcome,
             lobby=lobby,
+            pace_state=self._pace_state(state),
         )
+
+    def _pace_state(self, state: str) -> str | None:
+        from wechat_helper.battle_pace import is_battle_state
+        return state if is_battle_state(state) else None
 
     def _daily_kwargs(self, mine, badge, shop=None) -> dict:
         """两个识别器都没有 = 这个 runner 没接日常任务，别给引擎塞它不认识的参数。
@@ -1475,6 +1688,11 @@ class AutomationRunner:
                 path = target / f"{base}_{serial}.png"
                 serial += 1
             frame.save(path)
+            if outcome == "失败" and self._battle_review is not None:
+                try:
+                    self._battle_review.save(path)
+                except Exception as exc:  # noqa: BLE001 - 附加证据失败不影响结算
+                    logger.warning("失败复盘证据留档失败（结算图已保存）：%s", exc)
         except Exception as exc:  # noqa: BLE001 - 留档失败不该影响本局
             logger.warning("战斗结果留档失败（不影响本局）：%s", exc)
         else:
@@ -1621,6 +1839,14 @@ class AutomationRunner:
             visible_layers=tuple(
                 _replace(row, point=convert(row.point)) for row in recruit.visible_layers
             ),
+            # 2.10.51 起引擎点的是候选里的 `point`（队伍黑名单要跳过某一行），不再是
+            # `join_point`。它藏在元组里、字段名不带 point，上面的反查够不着——漏了它，
+            # 窗口不是参考尺度时「加入」全点在卡片之间，日志照常 executed
+            # （实机 2026-12-24，666x1240 窗口）。
+            join_candidates=tuple(
+                _replace(candidate, point=convert(candidate.point))
+                for candidate in recruit.join_candidates
+            ),
         )
 
     def _board_is_mirrored(self) -> bool:
@@ -1648,7 +1874,27 @@ class AutomationRunner:
         board = recover_occupied_slots(
             frame, board, self._star_detector, mirrored=mirrored
         )
+        board = self._keep_unlocked(frame, board, mirrored=mirrored)
         resources = self._resource_detector.detect(frame)
+        ready = self._battle_ready_detector is not None and self._battle_ready_detector.visible(frame)
+        waiting = (
+            not ready and self._battle_ready_detector is not None
+            and self._battle_ready_detector.waiting(frame)
+        )
+        pending = self._merge_feedback.pending or self._copy_feedback.pending
+        if ready and getattr(self._engine, "ready_fill_only", False) is True and not pending:
+            # 这时只召唤，不计算不会执行的英雄配对/变身/坐骑，减少开局每帧开销。
+            self._unlock_floor.observe(self._without_scenery(board.unlocked_count))
+            self._last_merge_pair = self._last_copy_pair = None
+            return BattleSnapshot(
+                hero_count=self._without_scenery(board.occupied_count),
+                occupied_slots=self._without_scenery(board.occupied_count),
+                unlocked_slots=self._without_scenery(board.unlocked_count),
+                can_afford_summon=resources.can_afford_summon,
+                can_afford_upgrade=resources.can_afford_upgrade,
+                summon_cost=resources.summon_cost, upgrade_cost=resources.upgrade_cost,
+                ready_prompt=True,
+            )
         merge_pair = self._find_merge_pair(frame, board)
         # 记下来供执行成功后清理身份记忆——意图本身不携带格位。
         self._last_merge_pair = merge_pair
@@ -1677,36 +1923,100 @@ class AutomationRunner:
             # **与合成读的是同一个数**。写死在 policy 里的话，把配置改成 6 只有
             # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
+            carry_star=carry_star(self._last_slots[:12], self._merge_rules.main_carry),
             transform_slot=self._pick_transform_slot(),
-            board_action_pending=self._merge_feedback.pending,
+            board_action_pending=self._merge_feedback.pending or self._copy_feedback.pending,
+            copy_pair=self._last_copy_pair,
+            copy_points=self._copy_points(),
             # 顶上那颗「准备完成」（跳关机制）。**只在战斗页上算**——这个函数
             # 本来就只在战斗页被调用。
-            ready_prompt=(
-                self._battle_ready_detector is not None
-                and self._battle_ready_detector.visible(frame)
-            ),
+            ready_prompt=ready,
+            ready_waiting=waiting,
             **self._mount_fields(frame),
+            **self._mechanism_fields(frame),
+        )
+
+    def _keep_unlocked(self, frame: Image.Image, board, *, mirrored: bool):
+        """解锁过的格子不会再锁上：读成「未解锁」时按画面上有没有东西改成占用／空。"""
+        states = list(getattr(board, "slots", ()))
+        changed = False
+        for index, state in enumerate(states):
+            if state is SlotState.EMPTY:
+                count = self._empty_streak.get(index, 0) + 1
+                self._empty_streak[index] = count
+                if count >= UNLOCK_CONFIRM_FRAMES:
+                    self._confirmed_unlocked.add(index)
+                continue
+            self._empty_streak.pop(index, None)
+            if state is SlotState.LOCKED and index in self._confirmed_unlocked:
+                states[index] = (
+                    SlotState.OCCUPIED
+                    if self._board_detector.has_body(frame, index, mirrored=mirrored)
+                    else SlotState.EMPTY
+                )
+                changed = True
+        return replace(board, slots=tuple(states)) if changed else board
+
+    def _confirm_known_slots(self, board, slots) -> None:
+        """连续几帧认出英雄的格同样算解锁过（开局就站着人的格子从没空过）。"""
+        for index, state in enumerate(getattr(board, "slots", ())):
+            if state is SlotState.OCCUPIED and index < len(slots) and slots[index] is not None:
+                count = self._known_streak.get(index, 0) + 1
+                self._known_streak[index] = count
+                if count >= UNLOCK_CONFIRM_FRAMES:
+                    self._confirmed_unlocked.add(index)
+            else:
+                self._known_streak.pop(index, None)
+
+    @staticmethod
+    def _maybe_pair_keys(slots) -> frozenset[tuple[str, int]]:
+        """同英雄在场有星级读不出的格时，那个英雄已读出的星级先不拿去变身。
+
+        读不出的那一格可能正是同星的另一半（星级识别常被动画压下去）；这时把读得出的
+        那一只变掉，就等于拆了一对本该合成的（使用者 2026-12-21：两个 3 星妲己该先合
+        成 4 星，不是先变身）。下一帧星级读出来了，要么成对被留着合成，要么放行变身。
+        """
+        unknown = {s[0] for s in slots if s is not None and s[1] is None}
+        return frozenset(
+            (s[0], s[1]) for s in slots if s is not None and s[1] is not None and s[0] in unknown
         )
 
     def _pick_transform_slot(self) -> int | None:
         """按这一帧的棋盘挑变身的格；主C与冲三星读的是同一个配置值。"""
         t = self._transform
+        slots = self._last_slots[:12]
+        if not self._merge_rules.loki_copy_enabled:
+            slots = [("洛基", s[1]) if s is not None and s[0] == "幻洛基" else s for s in slots]
+        observations = getattr(self, "_transform_observations", None)
+        eligible = None if observations is None else {
+            index for index in range(len(slots))
+            if observations.get(index) == (self._last_slots[index], 2)
+        }
         slot = (
             pick_transform_slot(
-                self._last_slots, self._merge_rules.main_carry,
+                slots, self._merge_rules.main_carry,
                 min_star=t.min_star, max_star=t.max_star,
+                eligible_indexes=eligible,
+                # 能凑成对的留给合成（场上英雄数不够、还没坐满也一样留着）。
+                reserved=pending_merge_keys(slots, self._merge_rules) | self._maybe_pair_keys(slots),
                 # 同星级按合成优先级从后往前挑：与合成读的是同一份顺序。
                 priority=self._merge_rules.merge_priority,
                 # 开着「需要相连」的英雄，相连的个体最后才变（与合成同一份开关）。
                 need_connected=[
                     hero
-                    for hero in {s[0] for s in self._last_slots if s is not None}
+                    for hero in {s[0] for s in slots if s is not None}
                     if self._merge_rules.for_hero(hero).need_connected
                 ],
             )
             if t.active
             else None
         )
+        remaining = self._remaining_transforms()
+        wait_key = (remaining, t.min_star, t.max_star) if slot is None and remaining else None
+        if wait_key is not None and wait_key != getattr(self, "_last_transform_wait_key", None):
+            logger.info("变身等待：剩余%s次，范围%s~%s星，暂无连续两帧确认的非主C目标",
+                        remaining, t.min_star, t.max_star)
+        self._last_transform_wait_key = wait_key
         self._last_transform_slot = slot
         return slot
 
@@ -1715,6 +2025,37 @@ class AutomationRunner:
         if count is None:
             return None
         return max(0, count - len(self._scenery_slots))
+
+    def _copy_points(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        pair = self._last_copy_pair
+        if pair is None:
+            return None
+        mirrored = self._board_is_mirrored()
+
+        def point(index: int) -> tuple[int, int]:
+            region = copy_source_region(mirrored=mirrored) if index == COPY_SOURCE_INDEX else slot_region_for(index, mirrored=mirrored)
+            left, top, right, bottom = region.to_pixels(*REFERENCE_CLIENT_SIZE)
+            return self._scale_point(((left + right) // 2, (top + bottom) // 2))
+        return point(pair[0]), point(pair[1])
+
+    def _detect_copy_source(
+        self, frame: Image.Image, *, mirrored: bool,
+    ) -> tuple[str, int] | None:
+        """独立位置仅采信明确身份和星级，不沿用旧身份来确认复制成功。"""
+        if frame is None or not hasattr(self._hero_detector, "identify"):
+            return None
+        region = copy_source_region(mirrored=mirrored)
+        identity = self._hero_detector.identify(frame, region)
+        if identity is None or identity.score < 0.80:
+            return None
+        pending = self._copy_feedback.pending_pair
+        if identity.hero != "幻洛基" and (pending is None or pending[0] != COPY_SOURCE_INDEX):
+            return None
+        star = self._star_detector.detect_region(frame, region, identity.hero, mirrored=mirrored)
+        threshold = COPY_SOURCE_MATCH_THRESHOLD if identity.hero == "幻洛基" else 0.80
+        if star is None or star.score < threshold or star.margin < 0.15:
+            return None
+        return identity.hero, star.star
 
     def _mount_fields(self, frame: Image.Image) -> dict:
         """右侧坐骑技能图标 + 顶部波次，两者一起才构成一条判据。
@@ -1740,6 +2081,23 @@ class AutomationRunner:
             "wave": wave,
         }
 
+    def _mechanism_fields(self, frame: Image.Image) -> dict:
+        """机关技能图标与城墙血量。任何环节出问题都只是「不放」，不影响这一局。"""
+        if self._mechanism_detector is None:
+            return {}
+        try:
+            reading = self._mechanism_detector.read(frame)
+        except Exception:  # noqa: BLE001 —— 识别炸了不能拖垮战斗主循环
+            logger.exception("机关技能识别失败，这一帧不放")
+            return {}
+        return {
+            "mech_clock_present": reading.clock_present,
+            "mech_fire_ready": reading.fire_ready,
+            "mech_clock_point": None if reading.clock_point is None else self._scale_point(reading.clock_point),
+            "mech_fire_point": None if reading.fire_point is None else self._scale_point(reading.fire_point),
+            "wall_hp": reading.wall_hp,
+        }
+
     def _find_merge_pair(self, frame: Image.Image, board) -> tuple[int, int] | None:
         """逐格求出「英雄 + 星级」，再交给纯逻辑找可合成的一对。
 
@@ -1747,6 +2105,7 @@ class AutomationRunner:
         `StarDetector.identify` 的联合判定——身份认不出不代表格子里没英雄。
         任一环节给不出结果的格子记为 ``None``，不参与合成。
         """
+        self._last_merge_reason = ""
         if self._star_detector is None or self._hero_detector is None:
             return None
         # 场上英雄总数取自**棋盘格子状态**而非身份识别：格子状态判定实测
@@ -1754,8 +2113,22 @@ class AutomationRunner:
         # **先逐格识别再取数**：布景格是在 `_board_slots` 那一步认出来的，
         # 取数取在前面的话这一帧仍然按棋盘原始读数走，要等下一帧才纠正。
         slots = self._board_slots(frame, board, mirrored=self._board_is_mirrored())
+        if len(slots) == COPY_SOURCE_INDEX:
+            slots.append(self._detect_copy_source(frame, mirrored=self._board_is_mirrored()))
         self._last_slots = list(slots)
-        self._observe_board_progress(slots, board)
+        self._confirm_known_slots(board, slots[:COPY_SOURCE_INDEX])
+        self._observe_board_progress(slots[:COPY_SOURCE_INDEX], board)
+        self._last_copy_pair = None
+        copy_pair = self._copy_feedback.pending_pair
+        copy_event = self._copy_feedback.observe(slots)
+        if copy_event == "copied":
+            self._forget_merged_slots(copy_pair)
+            logger.info("洛基复制回看：源格连续变为同星主C，目标保留，已确认复制生效")
+            return None
+        if copy_event == "blocked":
+            logger.info("洛基复制回看：未确认复制生效，暂避该组合并继续其他战斗动作")
+        if self._copy_feedback.pending:
+            return None
         attempted_pair = self._merge_feedback.pending_pair
         event = self._merge_feedback.observe(
             slots, tuple(state.value for state in getattr(board, "slots", ()))
@@ -1774,13 +2147,21 @@ class AutomationRunner:
             logger.info("合成回看：没有确认到合成生效，暂避刚才的组合，改试其他目标")
         if self._merge_feedback.pending:
             return None
+        self._last_copy_pair = pick_copy_pair(
+            slots, self._merge_rules.main_carry,
+            excluded_pairs=self._copy_feedback.excluded_pairs(slots),
+            enabled=self._merge_rules.loki_copy_enabled,
+        )
+        if self._last_copy_pair is not None:
+            return None
         occupied = self._without_scenery(getattr(board, "occupied_count", None))
         unlocked = self._without_scenery(getattr(board, "unlocked_count", None))
         raw_unlocked = unlocked
         decision, unlocked = self._merge_decision_from_slots(
-            slots, heroes_on_board=occupied, unlocked_slots=unlocked
+            slots[:COPY_SOURCE_INDEX], heroes_on_board=occupied, unlocked_slots=unlocked
         )
         self._log_merge_decision(slots, decision, occupied, unlocked, raw_unlocked)
+        self._last_merge_reason = decision.reason
         return decision.pair
 
     def _observe_board_progress(self, slots, board) -> None:
@@ -1837,14 +2218,20 @@ class AutomationRunner:
             f"合成决策｜场上 {occupied}/{unlocked} 格{misread}：{board_text}"
             f"｜{'【僵局】' if decision.forced else ''}{decision.reason}"
         )
+        remaining = self._remaining_transforms()
+        if remaining is not None:
+            message += f"｜变身术剩余{remaining}次"
         if decision.rejected:
             message += "｜被挡下：" + "；".join(decision.rejected)
         if decision.pair is None:
-            key = f"{decision.reason}｜{decision.rejected}"
+            key = f"{decision.reason}｜{decision.rejected}｜变身剩余{remaining}"
             if key in self._merge_log_window:
                 return
             self._merge_log_window.append(key)
-            detail(message)
+            if isinstance(occupied, int) and isinstance(unlocked, int) and unlocked > 0 and occupied >= unlocked:
+                logger.info(message)
+            else:
+                detail(message)
             return
         logger.info(message)
 
@@ -1933,6 +2320,7 @@ class AutomationRunner:
                 slots.append((joint.hero, joint.star))
             else:
                 slots.append(remembered.get(index))
+        self._record_transform_observations(slots, stars)
         self._note_scenery_slots(board, slots)
         self._archive_board_anomalies(frame, board, slots)
         return slots
@@ -2030,9 +2418,23 @@ class AutomationRunner:
         `_forget_merged_slots` 的调用方各自记得调——那种"记得调"的约定正是本
         项目反复出问题的地方。
         """
+        if self._battle_review is not None and intent.state in (UPGRADE_STATES | {BATTLE_STATE, "HERO_DETAIL"}):
+            self._battle_review.action({
+                "时间": self._now().isoformat(), "页面": intent.state,
+                "动作": intent.action, "原因": intent.reason,
+                "执行结果": outcome.value,
+                "合成格位": self._last_merge_pair if intent.action == ACTION_MERGE else None,
+                "复制格位": self._last_copy_pair if intent.action == ACTION_COPY_LOKI else None,
+                "面板识别结果": self._review_cards if intent.state in UPGRADE_STATES else [],
+            })
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
             return
-        if intent.action == ACTION_MERGE:
+        if intent.action == ACTION_COPY_LOKI:
+            if outcome is ActionOutcome.EXECUTED and self._last_copy_pair:
+                self._copy_feedback.attempt(self._last_copy_pair, self._last_slots)
+                # 源格换身份，目标保持；清掉记忆，后续必须读到真实同星主C。
+                self._forget_merged_slots(self._last_copy_pair)
+        elif intent.action == ACTION_MERGE:
             if (
                 outcome is ActionOutcome.EXECUTED and self._last_merge_pair
                 and max(self._last_merge_pair) < len(self._last_slots)
@@ -2041,11 +2443,29 @@ class AutomationRunner:
             self._forget_merged_slots(self._last_merge_pair)
         elif intent.action == ACTION_PICK_HERO:
             self._transform_target = self._last_transform_slot
+            slot = self._last_transform_slot
+            target = self._last_slots[slot] if slot is not None and slot < len(self._last_slots) else None
+            logger.info("变身目标：格%s（从1计数），识别为%s，设置%s~%s星，剩余%s次，场上：%s",
+                        slot + 1 if slot is not None else "?", target,
+                        self._transform.min_star, self._transform.max_star, self._remaining_transforms(),
+                        "、".join("空" if s is None else f"{s[0]}{s[1] if s[1] is not None else '?'}星"
+                                 for s in self._last_slots[:12]))
         elif intent.action == ACTION_TRANSFORM and self._transform_target is not None:
             # 那一格换了个英雄：旧的「某某 3 星」记忆作废。
             self._slot_identities.pop(self._transform_target, None)
             self._joint_observations.pop(self._transform_target, None)
             self._transform_target = None
+
+    def _record_transform_observations(self, slots, stars) -> None:
+        previous = getattr(self, "_transform_observations", {})
+        current = {}
+        for index, (slot, star) in enumerate(zip(slots, stars)):
+            # 不用跨帧记忆单独花掉变身次数；连续新识别才可选。
+            if slot is None or star is None or star.star != slot[1]:
+                continue
+            old = previous.get(index)
+            current[index] = (slot, min(2, old[1] + 1) if old and old[0] == slot else 1)
+        self._transform_observations = current
 
     def _forget_slot_identities(self) -> None:
         """整盘忘掉——离开战斗、或一局结束时调用。
@@ -2054,11 +2474,20 @@ class AutomationRunner:
         下一局不作数。
         """
         self._slot_identities.clear()
+        self._transform_observations = {}
+        if self._battle_review is not None:
+            self._battle_review.reset()
+        self._review_cards = []
         self._joint_observations.clear()
         self._unidentified_streak.clear()
         self._scenery_slots.clear()
         self._ever_free_slots.clear()
+        self._confirmed_unlocked.clear()
+        self._empty_streak.clear()
+        self._known_streak.clear()
         self._merge_feedback.reset()
+        self._copy_feedback.reset()
+        self._last_copy_pair = None
         self._stuck_evidence.clear()
         self._stuck_empty_frames.clear()
 
@@ -2160,12 +2589,17 @@ class AutomationRunner:
             board_full=board_full,
             board_stuck=board_stuck,
             stuck_note=stuck_note,
+            transforms_remaining=self._remaining_transforms(),
             excluded_pairs=(
                 self._merge_feedback.excluded_pairs(slots)
                 if hasattr(self, "_merge_feedback") else ()
             ),
         )
         return self._forced_confirmer.confirm(decision), unlocked
+
+    def _remaining_transforms(self) -> int | None:
+        value = getattr(getattr(self, "_engine", None), "transforms_remaining", None)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
     def _persistent_stuck(
         self,
@@ -2239,6 +2673,25 @@ class AutomationRunner:
         except Exception as exc:  # noqa: BLE001 - 攒素材失败不该影响主流程
             logger.warning("留档战斗邀请弹框失败（不影响本局）：%s", exc)
 
+    def _recognition_diagnostic(self, state: str) -> str:
+        from wechat_helper.version import __version__
+
+        detection = self._tracker.last_detection
+        width, height = self._client_size
+        lines = [
+            f"页面识别诊断：版本={__version__}；暂停原因={self._controller.last_action}；"
+            f"已确认={state}；单帧={detection.state}；置信度={detection.confidence:.3f}；"
+            f"实际画面={width}x{height}；参考={REFERENCE_CLIENT_SIZE[0]}x{REFERENCE_CLIENT_SIZE[1]}",
+        ]
+        try:
+            describe = getattr(self._tracker, "diagnostic_lines", None)
+            details = describe() if callable(describe) else []
+            if isinstance(details, (list, tuple)):
+                lines.extend(str(line) for line in details[:3])
+        except Exception as exc:
+            lines.append(f"锚点诊断不可用：{type(exc).__name__}: {exc}")
+        return "\n".join(lines)
+
     def _save_unknown_frame(self, frame: Image.Image, state: str) -> None:
         """把导致暂停的那一帧存盘，并按上限滚动清理。绝不因存盘失败而中断流程。"""
         if self._unknown_capture_dir is None:
@@ -2249,10 +2702,15 @@ class AutomationRunner:
             path = directory / f"{time.strftime('%Y%m%d_%H%M%S')}_{state}.png"
             frame.save(path)
             logger.info("已保存现场画面：%s", path)
+            try:
+                path.with_suffix(".txt").write_text(self._recognition_diagnostic(state) + "\n", encoding="utf-8")
+            except Exception as exc:
+                logger.warning("现场截图已保存，诊断文字保存失败：%s", exc)
 
             existing = sorted(directory.glob("*.png"), key=lambda p: p.stat().st_mtime)
             for stale in existing[: max(0, len(existing) - self._max_unknown_captures)]:
                 stale.unlink(missing_ok=True)
+                stale.with_suffix(".txt").unlink(missing_ok=True)
         except Exception as exc:  # noqa: BLE001 - 存盘失败不该影响主流程
             logger.warning("保存现场画面失败：%s", exc)
 
@@ -2274,6 +2732,70 @@ class AutomationRunner:
         detail(
             "产生动作意图：%s（页面 %s，置信度 %.3f）", intent.action, state, intent.confidence
         )
+
+    def _sync_play(self, state: str) -> None:
+        """该打哪一种就换到哪一种：今天宠物币没打满打保卫宠物，打满打合作。
+
+        只在还没开局的页面上换（`pet_mode.SWITCH_SEAMS`），跨天时组好的队照打。
+        """
+        if not self._play_kits or state not in pet.SWITCH_SEAMS:
+            return
+        wanted = not self._team_engine().pet_coins_full
+        if wanted != self._pet_mode:
+            logger.info("换玩法：接下来打%s", "保卫宠物" if wanted else "合作模式")
+            self._apply_play(wanted)
+
+    def _apply_play(self, is_pet: bool) -> None:
+        """整套换玩法：识别器、点击坐标、合作专属的那几样开关。"""
+        kit = self._play_kits[is_pet]
+        self._pet_mode = is_pet
+        self._coins_full_streak = 0
+        self._detector = kit.lobby_detector
+        self._member_waiting_detector = kit.member_detector
+        self._stamina = kit.stamina
+        self._stamina_detector = kit.stamina_detector
+        self._ticket_detector = kit.ticket_detector
+        self._coop_ticket_detector = kit.coop_ticket_detector
+        self._point_source = kit.point_source
+        if self._client_size is not None:
+            # 还没见过画面时不用算：首帧的 `sync_client_size` 会按当前这套算。
+            self._executor.update_click_points(kit.point_source(self._client_size))
+        accept = getattr(self._engine, "set_accept_battle_invite", None)
+        if accept is not None:
+            accept(kit.accept_battle_invite)
+        self._team_engine().set_play(
+            is_pet,
+            claim_double_reward=kit.claim_double_reward,
+            difficulty_layers=kit.difficulty_layers,
+            stamina=kit.stamina,
+        )
+
+    def _check_pet_coins(self, frame: Image.Image, state: str, confidence: float):
+        """宠物大厅上看一眼今日宠物币。打满就告诉引擎；头一帧读到打满先按住不动
+        （返回这一帧的报告），免得还没确认就把「邀请」点出去了。"""
+        full = pet.read_coins_full(frame)
+        if full is not True:
+            self._coins_full_streak = 0
+            if full is None:
+                detail("宠物币那一行这一帧没读出来，按没打满处理")
+            return None
+        self._coins_full_streak += 1
+        if self._coins_full_streak < 2:
+            return TickReport(state=state, confidence=confidence, note="宠物币像是打满了，再确认一帧")
+        self._team_engine().mark_pet_coins_full()
+        return None
+
+    def _check_pet_helper_cap(self, frame: Image.Image) -> None:
+        """宠物结算页写着「今日已帮打N次，无法获得非首通奖励」：队员帮打的次数用完了，
+        再打拿不到宠物币，就当「今日宠物币已满」处理，当天改打合作，明天再回来。
+
+        只在开了「先打保卫宠物」时看（没开就没有两套玩法可换）。"""
+        if not self._play_kits or not pet.read_helper_cap(frame):
+            return
+        engine = self._team_engine()
+        if not engine.pet_coins_full:
+            logger.info("宠物结算页提示帮打次数已用完（拿不到非首通奖励）")
+        engine.mark_pet_coins_full()
 
     def _check_captain_tickets(self, frame: Image.Image, state: str) -> None:
         """合作券（队长票）不够就别再当队长了。
@@ -2314,11 +2836,11 @@ class AutomationRunner:
     def _check_role_limits(self, state: str) -> None:
         """按角色的「每天最多局数」收手：当前路线打满了就不再匹配合作战斗。
 
-        **只在「这一局还没投入任何东西」的页面查**（待机页、空大厅、招募频道），
+        **只在「这一局还没投入任何东西」的页面查**（首页、主城、待机页、空大厅、招募频道），
         战斗中、等队友、结算页一律不动——票与体力在开局时就扣掉了，中途离开白赔。
 
         - 当队长打满、配置里还开着「当队员」且队员还没满 → 改当队员；
-        - 其余打满 → 暂停（没有路线可走了，`pause_daily_limit_reached`）；
+        - 其余打满 → 不再匹配，由路由转入日常任务，主循环继续运行；
         - 因局数降成队员的，跨天队长局数清零后自己转回队长（合作券不够那条降级
           仍是本次运行内不可逆的，不在这里转回）。
         """
@@ -2343,8 +2865,12 @@ class AutomationRunner:
             self.apply_role(TeamMode.CAPTAIN_RECRUIT)
             logger.info("新的一天，队长局数已清零：转回当队长")
             return
+        if self._pet_mode:
+            # 保卫宠物不受每天局数管（上面那段跨天转回队长照常做）。
+            return
         current = captain if mode is TeamMode.CAPTAIN_RECRUIT else member
         if current is None or not current.reached_limit:
+            self._limit_wait_logged = None
             return
         if (
             mode is TeamMode.CAPTAIN_RECRUIT
@@ -2360,8 +2886,10 @@ class AutomationRunner:
             )
             return
         role = "队长" if mode is TeamMode.CAPTAIN_RECRUIT else "队员"
-        logger.info("%s今日已打满 %s 局，没有可继续的合作路线，暂停（不再匹配合作战斗）", role, current.describe())
-        self._controller.pause("pause_daily_limit_reached")
+        key = (mode, current.describe())
+        if getattr(self, "_limit_wait_logged", None) != key:
+            logger.info("%s今日已打满 %s 局：不再匹配合作战斗，日常任务照常运行，跨天自动恢复", role, current.describe())
+            self._limit_wait_logged = key
 
     def _team_engine(self):
         """底下那台合作模式引擎。生产环境隔着一层 `EngineRouter`。"""
@@ -2386,6 +2914,7 @@ class AutomationRunner:
             team_mode,
             skill_priorities=settings.skill_priorities,
             mount_plan=settings.mount_plan,
+            mechanism_plan=settings.mechanism_plan,
         )
 
     def _start_archive_round(self, state: str) -> None:

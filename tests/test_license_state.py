@@ -69,6 +69,13 @@ class 未激活Tests(unittest.TestCase):
 
 
 class 在线Tests(unittest.TestCase):
+    def test_服务器答复里载荷已过期也判到期(self):
+        """被录下来重放的旧答复，签名照样对——所以到期必须自己再核一遍。"""
+        d = _判(reply={"ok": True, "payload": _载荷(expires_days=-1), "sig": "s"})
+
+        self.assertIs(d.status, state.LicenseStatus.失效)
+        self.assertEqual(d.error_code, errors.EXPIRED)
+
     def test_服务器说好就是有效(self):
         d = _判(reply={"ok": True, "payload": _载荷(), "sig": "s"})
 

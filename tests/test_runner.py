@@ -104,8 +104,13 @@ def _config(**overrides):
 
     from wechat_helper.config import load_runtime_config
     from wechat_helper.config import MiscTaskSettings, TotemReforgeSettings
+    from wechat_helper.policy.campaign_policy import CampaignSettings
 
     overrides.setdefault("coop_enabled", True)
+    # 「先打保卫宠物」开着时一启动用的是保卫宠物那套（没有难度层、合作页面改写）。
+    overrides.setdefault("pet_first", False)
+    # 自动推主线开着时独占窗口，合作那条流水线整个不走。
+    overrides.setdefault("campaign", CampaignSettings())
     overrides.setdefault(
         "misc_tasks",
         MiscTaskSettings(enabled=False, reforge=TotemReforgeSettings(enabled=False)),
@@ -1883,13 +1888,13 @@ class RecruitWiringTests(unittest.TestCase):
 
     def test_the_member_difficulty_layers_reach_the_engine(self):
         """配置里那份「难度层数」不接过来，筛选就永远是空清单——直接去抢队。"""
-        from wechat_helper.config import load_runtime_config
+        config = _config()
 
-        runner = AutomationRunner.build(controller=_running_controller())
+        runner = AutomationRunner.build(controller=_running_controller(), runtime_config=config)
 
         self.assertEqual(
             runner._engine.team_engine._difficulty_layers,  # noqa: SLF001
-            load_runtime_config().roles["队员"].difficulty_layers,
+            config.roles["队员"].difficulty_layers,
         )
 
 class MirroredBoardWiringTests(unittest.TestCase):

@@ -31,12 +31,13 @@
 是当时唯一用得上它的分支永远得不出不同结论；第 4 条给了它新的位置。读不出的
 费用按「≥1000」处理（破千才缩写），两个都读不出就比不出贵贱、**例外不成立**。
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from dataclasses import dataclass, field, replace
 from typing import Collection, Mapping, Sequence
 
 from wechat_helper.policy.board_geometry import connected_indexes, largest_group
+from wechat_helper.policy.loki_policy import slots_for_loki_merge
 
 #: 英雄星级的默认上限。4 星是游戏里的终态，两个 4 星放在一起也不会合并。
 DEFAULT_MAX_STAR = 4
@@ -145,7 +146,8 @@ class MergeRules:
     min_heroes_on_board: int = DEFAULT_MIN_HEROES_ON_BOARD
     #: 棋盘僵局时的强制合成顺序，排在前面的先合。未列出的英雄排在最后。
     merge_priority: tuple[str, ...] = ()
-    #: 主C。设了它、而场上还没有 3 星主C时，合成改成**先合高星**（冲三星）；
+    #: 主C。场上还没有 3 星主C时，优先合 2 星升 3 星，其次合 1 星（冲三星）；
+    #: 已有 3 星的对子不会为了冲三星而提前。
     #: 空串表示不用这条。
     #:
     #: 依据是游戏规则：第一个 3 星不是主C时，第二个合出来的 3 星一定是主C
@@ -157,6 +159,7 @@ class MergeRules:
     #: 变身术不受影响。数量 0 = 不用这条。
     carry_enough_count: int = 0
     carry_enough_star: int = 0
+    loki_copy_enabled: bool = True
 
     def for_hero(self, hero: str) -> HeroMergeRule:
         """取某个英雄的规则，未列出则整组用默认值。"""
@@ -303,8 +306,8 @@ def _pick_pair(
     这样列表里的英雄都凑不出对时仍会合别人——否则这条用来打破僵局的规则
     自己就会僵住。
 
-    `high_star_first`（冲三星）把星级提到最前面：**星级高的先合**，同星级之间
-    再按英雄优先级。
+    `high_star_first`（冲三星）优先合 2 星升到 3 星，其次合 1 星。
+    已有 3 星的对子升到的是 4 星，不能为冲三星而提前；同星级之间再按英雄优先级。
 
     `connected`：开着「需要相连」的英雄 → 它场上相连的格位。**比星级和英雄优先级都
     靠前**：同一英雄里先挑不相连的两个，整对按「里面有几个是相连的」排——全不相连的
@@ -315,7 +318,7 @@ def _pick_pair(
     - 先比「拿掉这一对之后最长的一串短了几格」，再比相连个数——全连着时动链条**末端**
       的只短一格，动中间的会把一串断成两截；
     - 这个英雄**从最低星合起**，冲三星对它不适用（攒数量比冲星级要紧）。它的排序键是
-      正的星级、别的英雄冲三星时是负的，于是冲三星时它照样排在别人后面。
+      正的星级；别的英雄只有 1/2 星冲三星时用负值，已有 3 星不再因此提前。
     """
     order = {hero: index for index, hero in enumerate(priority)}
     connected = connected or {}
@@ -345,7 +348,7 @@ def _pick_pair(
                     penalty,
                     (star, order.get(hero, len(order)))
                     if high_star_first and hero in members
-                    else (-star, order.get(hero, len(order)))
+                    else (-star if star < RUSH_TARGET_STAR else star, order.get(hero, len(order)))
                     if high_star_first
                     else (order.get(hero, len(order)), star),
                     star,
@@ -426,6 +429,47 @@ def _blind_pairs(
     return blind
 
 
+def pending_merge_keys(
+    slots: Sequence[tuple[str, int | None] | None], rules: MergeRules,
+) -> frozenset[tuple[str, int]]:
+    """哪些「(英雄, 星级)」留着能合成——**变身术不许动它们**（使用者 2026-11-30）。
+
+    与 `decide_merge` 的差别是不看时机：场上英雄数下限、棋盘未满不合成只是「现在
+    还不合」，招几个就能合了，那一对照样留着。按设置永远合不了的（最高星级、最少
+    保留、总星级上限、停合、主C攒够停合）不算，照常可以拿去变身。
+    """
+    slots = slots_for_loki_merge(slots, rules.main_carry, copy_enabled=rules.loki_copy_enabled)
+    known = [slot for slot in slots if slot is not None]
+    on_board = Counter(hero for hero, _ in known)
+    best_star: dict[str, int] = defaultdict(int)
+    total_star: dict[str, int] = defaultdict(int)
+    for hero, star in known:
+        if star is not None:
+            best_star[hero] = max(best_star[hero], star)
+            total_star[hero] += star
+    carry = rules.main_carry
+    if (
+        carry and rules.carry_enough_count
+        and on_board[carry] >= rules.carry_enough_count
+        and best_star[carry] >= rules.carry_enough_star
+    ):
+        return frozenset()
+    keys = set()
+    for (hero, star), count in Counter(known).items():
+        if count < _MERGE_CONSUMES or star is None or star >= DEFAULT_MAX_STAR:
+            continue
+        rule = rules.for_hero(hero)
+        if (
+            star >= rule.max_star
+            or on_board[hero] - _MERGE_CONSUMES < rule.min_keep
+            or (rule.max_total_star and total_star[hero] >= rule.max_total_star)
+            or (rule.stop_after_star and best_star[hero] >= rule.stop_after_star)
+        ):
+            continue
+        keys.add((hero, star))
+    return frozenset(keys)
+
+
 def decide_merge(
     slots: Sequence[tuple[str, int | None] | None],
     rules: MergeRules | None = None,
@@ -435,6 +479,7 @@ def decide_merge(
     board_full: bool | None = None,
     board_stuck: bool | None = None,
     stuck_note: str = "",
+    transforms_remaining: int | None = None,
     excluded_pairs: Collection[tuple[int, int]] = (),
 ) -> MergeDecision:
     """在「每格是哪个英雄、几星」中选出一对可合成的格子，**并说明理由**。
@@ -476,6 +521,8 @@ def decide_merge(
     `merge_only_when_full` 控制**时机**。前三条设 0 即为不限制。
     """
     rules = rules if rules is not None else MergeRules()
+    # 有同星主C时留给复制；没有时按洛基的合成规则处理，不能永久排除。
+    slots = slots_for_loki_merge(slots, rules.main_carry, copy_enabled=rules.loki_copy_enabled)
     # 白拖的组合按无向边避开：反着拖同一对也不会成为新目标。
     excluded_pairs = frozenset(tuple(sorted(pair)) for pair in excluded_pairs)
 
@@ -501,6 +548,14 @@ def decide_merge(
             best_star[hero] = max(best_star[hero], star)
         else:
             unknown_star[hero] += 1
+
+    # 只有明确耗尽且坐满，才按用户要求放开主C数量保护；其他硬限制保持。
+    count = heroes_on_board if heroes_on_board is not None else sum(on_board.values())
+    full_for_transform = board_full if board_full is not None else bool(unlocked_slots and count >= unlocked_slots)
+    if transforms_remaining == 0 and not isinstance(transforms_remaining, bool) and full_for_transform and rules.main_carry:
+        carry_rule = replace(rules.for_hero(rules.main_carry), min_keep=0)
+        rules = replace(rules, carry_enough_count=0,
+                        heroes={**rules.heroes, rules.main_carry: carry_rule})
 
     # 冲三星：设了主C、而主C还没有 3 星。一有就回到平常的排序。
     rushing = bool(rules.main_carry) and best_star[rules.main_carry] < RUSH_TARGET_STAR
@@ -875,13 +930,13 @@ def decide_merge(
             "；需要相连：挑的是不相连的两个" if not 连着
             else f"；需要相连：已没有不相连的可合，只好动 {连着} 个相连的"
         )
-    if rushing:
+    if rushing and star < RUSH_TARGET_STAR and hero not in members:
         # 与平常那句**必须分得开**：看日志的人要知道这一下为什么没按优先级走。
         return MergeDecision(
             pair=(first, second),
             reason=(
                 f"合 {hero}{star}星（冲三星：主C {rules.main_carry} 还没有 "
-                f"{RUSH_TARGET_STAR} 星，先合高星，同星级按合成优先级）{相连}"
+                f"{RUSH_TARGET_STAR} 星，先合2星升3星，其次合1星，同星级按合成优先级）{相连}"
             ),
             rejected=frozen_rejected,
         )
@@ -941,6 +996,8 @@ class BattleSnapshot:
     #: 默认仍是 5 而不是 `DEFAULT_MIN_HEROES_ON_BOARD`（那是 0）：那个 0 的含义是
     #: 「合成不设门槛」，照搬过来会让没接装配的调用方**完全失去**铺场阶段。
     min_heroes_on_board: int = 5
+    #: 场上主C的最高星级（没配主C、不在场或读不出为 0），给分段节奏用。
+    carry_star: int = 0
     #: 屏幕右侧那个坐骑技能图标这一帧显示的是哪个技能，以及它的点击坐标
     #: （**已换算回实际客户区**）。没有图标或认不出时为 ``None``。
     #:
@@ -951,14 +1008,26 @@ class BattleSnapshot:
     mount_point: tuple[int, int] | None = None
     #: 当前第几波（顶部「波次: N」）。读不出为 ``None``——上层据此一律不放技能。
     wave: int | None = None
+    #: 机关技能：时钟/爆燃图标状态、点击坐标（已换算）与城墙血量比例。没接识别器时全空。
+    mech_clock_present: bool = False
+    mech_fire_ready: bool = False
+    mech_clock_point: tuple[int, int] | None = None
+    mech_fire_point: tuple[int, int] | None = None
+    wall_hp: float | None = None
     #: 该用变身术的那一格（`transform_policy.pick_transform_slot`）；不该变为 ``None``。
     #: 每局还剩几次由引擎记，这里只回答「按棋盘看该不该变、变哪一格」。
     transform_slot: int | None = None
     #: 顶上那颗「准备完成」还在不在（跳关机制，游戏 2026-10 更新）。
     #: 在的话这一帧**什么都先别干**，先把它点掉——使用者 2026-10-06 的要求。
     ready_prompt: bool = False
+    #: 点过「准备完成」、按钮变灰写着「等待中…」：照常合成召唤强化，但还没开打。
+    ready_waiting: bool = False
     #: 合成刚拖出，等待棋盘回看；此时只放到点的坐骑技能，不插入新的棋盘动作。
     board_action_pending: bool = False
+    #: 特殊洛基源格 → 同星主C目标格；复制不升星、不会把目标消耗掉。
+    copy_pair: tuple[int, int] | None = None
+    #: 独立底部位置的复制使用实际客户区坐标；普通棋盘格仍可走slot_point。
+    copy_points: tuple[tuple[int, int], tuple[int, int]] | None = None
 
     @property
     def merge_available(self) -> bool:

@@ -232,17 +232,20 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
         "wechat_helper.gear_daily_workflow",
         "wechat_helper.guild_workflow",
         "wechat_helper.relogin_workflow",
+        "wechat_helper.campaign_workflow",
     )
 
     #: 坐标由意图自带、不查表的动作，不参与本条校验。
     _CARRIES_ITS_OWN_POINT = frozenset(
         {
             "合成拖动",  # 棋盘格位随决策变化
+            "洛基复制拖动",  # 独立源位置与同星主C目标，由意图携带起止坐标
             "加入按钮",  # 招募列表在滚，位置每帧不同
             "难度层勾选",  # 弹框里的行随拖动而变
             "难度列表拖动",  # 拖动手势，起止点由视觉层量出
             "准备按钮",  # 彩虹层的队员等待页，落点由 MemberWaitingDetector 现场量
             "坐骑技能",  # 战斗页右侧那个图标，落点由 MountSkillDetector 现场量
+            "机关技能",  # 战斗页左侧两颗机关图标，落点由 MechanismDetector 给（固定两格）
             "一键收矿",  # 矿区底部那颗按钮，落点由 MineDetector 现场量
             "一键雇佣",  # 同上，与「一键收矿」轮流显示在同一位置
             "黄金罗盘卡片",  # 兑换商店里那张卡，落点由 MineShopDetector 现场量
@@ -254,12 +257,20 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
             "邀请指定好友",  # 好友列表在滚，那一行的位置由 InviteDialogDetector 现场量
             "好友列表拖动",  # 拖动手势，起止点由 InviteDialogDetector 量出
             "结算宝箱",  # 彩虹层结算页上那个箱子，落点由 ResultDetector 现场量
+            "点赞队友",  # 结算页队友头像旁的大拇指，落点由 ResultDetector 现场量
             "洗炼部位",  # 洗炼页左侧那一排部位，落点由 ReforgeDetector 现场量
             "自动洗炼勾选框",  # 同上，`reforge.auto_point`
             "洗炼按钮",  # 同上，`reforge.reforge_point`
             "替换按钮",  # 同上，`reforge.replace_point`
             "点英雄准备变身",  # 那一格的坐标由 `slot_point` 按格位现算，与合成拖动同源
             "变身术",  # 英雄详情页上的按钮，落点由 TransformButtonDetector 现场量
+            "迷宫翻开方块",  # 地图上没翻开的方块，落点由 MazeDetector.map 现场量
+            "历史关卡领宝箱",  # 哪个宝箱有红点由 CampaignDetector 现场读
+            "历史关卡合成拖动",  # 格位随决策变化
+            "主线机关技能",  # 落点由 CampaignDetector 给
+            "主线宠物技能",  # 同上
+            "主线结算返回",  # 结算页按钮随版式挪，由 CampaignDetector 现找
+            "主线结算双倍奖励",  # 同上
             "竞技场胜利返回",  # 竞技场胜利页「返回」随上面内容多少上下挪，由 ArenaDetector 现找
         }
     )
@@ -391,6 +402,16 @@ class ActionStringCollisionTests(unittest.TestCase):
             "洗炼页签",
             "出特效弹框确认",
             "出特效弹框取消",
+            # 局内那几页（宝箱、选卡、单卡浮窗、英雄详情、结算）主线关卡与合作模式是同一批
+            # 页面，`campaign_workflow` 直接从 `team_workflow` 导入，同一个对象、同一处坐标。
+            "宝箱关闭空白区",
+            "英雄详情空白处",
+            "单卡浮窗点击",
+            "刷新按钮",
+            "返回按钮",
+            "强化卡片_左",
+            "强化卡片_中",
+            "强化卡片_右",
         }
     )
 

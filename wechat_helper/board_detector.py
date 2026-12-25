@@ -308,6 +308,15 @@ class BoardDetector:
         """
         return slot_region_for(index, mirrored=mirrored)
 
+    def has_body(self, frame: Image.Image, index: int, *, mirrored: bool = False) -> bool:
+        """这一格上半部有没有东西（与「占用」同一条纹理判据，不看颜色）。"""
+        if frame.size != REFERENCE_CLIENT_SIZE:
+            frame = frame.convert("RGB").resize(REFERENCE_CLIENT_SIZE, Image.LANCZOS)
+        gray = cv2.cvtColor(np.array(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        body = _sub_patch(
+            gray, self.slot_region(index, mirrored=mirrored), 0.0, 1.0, _BODY_Y0, _BODY_Y1, None)
+        return float((body.astype(np.float32) / 255.0).std()) >= self._occupied_threshold
+
     def detect(self, frame: Image.Image, *, mirrored: bool = False) -> BoardSnapshot:
         """判定 12 个候选格位的状态。`mirrored=True` 读右侧（队员自己的棋盘）。
 

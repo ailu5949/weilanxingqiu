@@ -7,6 +7,7 @@ from typing import Callable, Iterable, Sequence
 import logging
 
 from PIL import Image, ImageGrab
+from wechat_helper.version import __version__
 
 
 user32 = ctypes.windll.user32
@@ -102,21 +103,114 @@ def pick_window(
 
 
 def find_window_by_title(title: str | Sequence[str]) -> int | None:
-    """按标题（一个或多个）找可见的顶层窗口。"""
+    """按标题找可见窗口；抖音小游戏通过同PID或程序文件身份回退。"""
     windows: list[tuple[int, str]] = []
+    douyin_processes: set[int] = set()
+    mini_windows: list[tuple[int, int]] = []
+    mini_titles: dict[int, str] = {}
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def callback(hwnd: int, _lparam: int) -> bool:
-        if user32.IsWindowVisible(hwnd):
-            length = user32.GetWindowTextLengthW(hwnd)
-            buffer = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buffer, length + 1)
-            if buffer.value:
-                windows.append((hwnd, buffer.value))
+        length = user32.GetWindowTextLengthW(hwnd)
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buffer, length + 1)
+        visible = bool(user32.IsWindowVisible(hwnd))
+        if visible and buffer.value:
+            windows.append((hwnd, buffer.value))
+        # 抖音把游戏名画在客户区，Win32只读到“小游戏”。主窗口可能已隐藏，
+        # 仍可通过同PID确认归属；不把所有浏览器/其他程序的“小游戏”一概接进来。
+        if buffer.value == "抖音" or "小游戏" in buffer.value:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value:
+                if buffer.value == "抖音":
+                    douyin_processes.add(pid.value)
+                elif visible:
+                    mini_windows.append((hwnd, pid.value))
+                    mini_titles[hwnd] = buffer.value
         return True
 
     user32.EnumWindows(callback_type(callback), 0)
-    return pick_window(title, windows)
+    matched = pick_window(title, windows)
+    if matched is not None:
+        return matched
+    titles = (title,) if isinstance(title, str) else title
+    if "永远的蔚蓝星球" in titles:
+        same_process = next((hwnd for hwnd, pid in mini_windows if pid in douyin_processes), None)
+        if same_process is not None:
+            return same_process
+        # Chromium应用可将小游戏放到独立进程，也可能关闭主窗口而保留游戏。
+        # 只查询可执行文件路径，不读进程内存；查询失败不能放行任意同名窗口。
+        paths = {hwnd: window_process_path(hwnd) for hwnd, _ in mini_windows}
+        identified = next((hwnd for hwnd, _ in mini_windows
+                           if Path(paths[hwnd]).name.casefold() == "douyin.exe"), None)
+        if identified is not None:
+            return identified
+        candidates = "；".join(
+            f"「{mini_titles[hwnd]}」 PID={pid} 程序={paths[hwnd] or '无法查询'}"
+            for hwnd, pid in mini_windows
+        ) or "没有可见的小游戏候选窗口"
+        logger.warning(
+            "窗口查找诊断：版本=%s；配置=%s；抖音主窗口PID=%s；%s。"
+            "请确认游戏已打开，保留此行以核对实际标题和程序",
+            __version__, "、".join(titles), sorted(douyin_processes), candidates,
+        )
+    return None
+
+
+def window_process_path(hwnd: int) -> str:
+    """查询窗口所属程序路径；权限不足或进程退出时返回空串。"""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return ""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    )
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return buffer.value
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def describe_capture_environment(hwnd: int) -> str:
+    """只读窗口元数据，供首次获取窗口或截图失败时记录。"""
+    parts = [f"版本={__version__} hwnd={hwnd}"]
+    try:
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, name, len(name))
+        parts.append(f"标题={get_window_title(hwnd)!r} PID={pid.value} 类名={name.value!r}")
+        parts.append(f"程序={window_process_path(hwnd) or '无法查询'}")
+    except Exception as exc:
+        parts.append(f"身份查询失败={type(exc).__name__}: {exc}")
+    try:
+        raw = get_client_bounds(hwnd, apply_insets=False)
+        cropped = get_client_bounds(hwnd)
+        parts.append(f"原始客户区=({raw.left},{raw.top}) {raw.width}x{raw.height}；裁后={cropped.width}x{cropped.height}")
+        parts.append(f"画面规格={frame_profile()} 内边距={inset_for_title(get_window_title(hwnd))}")
+        parts.append(f"最小化={is_window_minimized(hwnd)} 前台={describe_foreground_window()}")
+    except Exception as exc:
+        parts.append(f"客户区查询失败={type(exc).__name__}: {exc}")
+    try:
+        parts.append(f"DPI={user32.GetDpiForWindow(hwnd)}")
+    except (AttributeError, OSError):
+        parts.append("DPI=无法查询")
+    return "；".join(parts)
 
 
 #: 各窗口标题对应的客户区内边距 `(左, 上, 右, 下)`，由装配层在启动时设一次。
@@ -388,6 +482,49 @@ def window_size_for_client(
         target[0] + (window[0] - client[0]),
         target[1] + (window[1] - client[1]),
     )
+
+
+#: 标准画面宽高比（参考尺度 598×1116）。
+REFERENCE_ASPECT = 598 / 1116
+#: 偏差超过它才纠正。窗口宽高比实测会在 0.5358 附近小范围抖动，不值得为 0.1% 去动窗口。
+ASPECT_TOLERANCE = 0.004
+
+
+def aspect_fixed_size(
+    width: int, height: int, screen_height: int, top: int, *, ratio: float = REFERENCE_ASPECT,
+    tolerance: float = ASPECT_TOLERANCE,
+) -> tuple[int, int] | None:
+    """客户区宽高比偏离标准时，算出该设成多大；不用动返回 ``None``。纯算术，可脱离 Windows 测。
+
+    **保持宽度、改高度**（宽度是使用者摆的，高度才是歪的）。若新高度超出屏幕下沿，
+    就反过来按可用高度压缩宽度，仍保持标准比例——比例对才是目的，大小无所谓
+    （识别统一缩放到 598×1116）。
+    """
+    if width <= 0 or height <= 0 or abs(width / height - ratio) <= tolerance:
+        return None
+    new_height = round(width / ratio)
+    available = screen_height - top - 8
+    if new_height > available > 200:
+        new_height = available
+        width = round(new_height * ratio)
+    return width, new_height
+
+
+def fit_client_aspect(hwnd: int) -> tuple[int, int] | None:
+    """把游戏窗口客户区拉回标准宽高比。改了返回新的客户区尺寸，没动（或做不到）返回 ``None``。
+
+    最小化、读不出尺寸时不动。**回读实际结果**：窗口可能有最小尺寸或被系统改写，
+    调用方据返回值如实记日志。
+    """
+    if is_window_minimized(hwnd):
+        return None
+    bounds = get_client_bounds(hwnd)
+    target = aspect_fixed_size(
+        bounds.width, bounds.height, user32.GetSystemMetrics(1), bounds.top
+    )
+    if target is None:
+        return None
+    return resize_client(hwnd, target[0], target[1])
 
 
 def resize_client(hwnd: int, width: int, height: int) -> tuple[int, int]:
