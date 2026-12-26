@@ -100,6 +100,7 @@ from wechat_helper.policy.mechanism_policy import MechanismPlan, MechanismTracke
 from wechat_helper.policy.transform_policy import (
     MAX_TRANSFORMS_PER_BATTLE,
     HeroDetailSnapshot,
+    panel_disagrees,
 )
 from wechat_helper.policy.stamina_policy import (
     STAMINA_PER_BATTLE,
@@ -783,6 +784,10 @@ class TeamSessionVariables:
     transform_gave_up: bool = False
     #: 点了英雄之后连着几帧认不出页面（详情面板认不出时的保底，见 `_handle_unknown_state`）。
     transform_unknown_frames: int = 0
+    #: 正打算变的（格, 英雄）；面板核对对不上的记进 `transform_refused`，本局不再点。
+    transform_target: tuple[int, str] | None = None
+    transform_mismatch: int = 0
+    transform_refused: set = field(default_factory=set)
 
     def reset(self) -> None:
         """把全部字段恢复为每局开始时的默认值。"""
@@ -815,6 +820,9 @@ class TeamSessionVariables:
         self.transform_pending = False
         self.transform_waited = 0
         self.transform_gave_up = False
+        self.transform_target = None
+        self.transform_mismatch = 0
+        self.transform_refused = set()
 
 
 class TeamWorkflowEngine:
@@ -2738,8 +2746,11 @@ class TeamWorkflowEngine:
         ):
             return None
         point = self._slot_point(battle.transform_slot)
-        if point is None:
+        target = (battle.transform_slot, battle.transform_hero)
+        if point is None or target in session.transform_refused:
             return None
+        session.transform_target = target
+        session.transform_mismatch = 0
         return ActionIntent(
             action=ACTION_PICK_HERO,
             kind=ActionKind.CLICK_AT,
@@ -2761,6 +2772,16 @@ class TeamWorkflowEngine:
         session = self.session
         if session.transform_pending:
             point = hero_detail.button_point if hero_detail is not None else None
+            planned = session.transform_target[1] if session.transform_target else ""
+            if point is not None and panel_disagrees(hero_detail, planned):
+                session.transform_mismatch += 1
+                if session.transform_mismatch < 2:
+                    return None
+                session.transform_pending = False
+                session.transform_refused.add(session.transform_target)
+                logger.warning("点开的不是打算变的%s（面板是%s），关掉面板，不花变身次数",
+                               planned, hero_detail.hero or "认不出的英雄")
+                return self._make_intent(ACTION_CLOSE_HERO_DETAIL, state, confidence)
             if point is not None:
                 return ActionIntent(
                     action=ACTION_TRANSFORM,

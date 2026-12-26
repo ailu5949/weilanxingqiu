@@ -40,7 +40,7 @@ from wechat_helper.policy.skill_policy import choose_skill
 from wechat_helper.policy import spend_policy
 from wechat_helper.policy.spend_policy import SpendPacer, carry_star
 from wechat_helper.policy.transform_policy import (
-    TransformSettings, maybe_pair_keys, pick_transform_slot,
+    HeroDetailSnapshot, TransformSettings, maybe_pair_keys, panel_disagrees, pick_transform_slot,
 )
 from wechat_helper.team_workflow import (
     ACTION_CLOSE_CHEST, ACTION_CLOSE_HERO_DETAIL, ACTION_DISMISS_SINGLE_CARD,
@@ -138,11 +138,13 @@ class CampaignEngine:
         skill_priorities=(), merge_rules: MergeRules | None = None,
         unknown_grace_seconds: float = 20.0, clock=time.monotonic,
         spend_pacer: SpendPacer | None = None, ad_member: bool = False,
-        transform: TransformSettings | None = None,
+        transform: TransformSettings | None = None, daily_progress=None,
     ) -> None:
         #: 用户设置「变身术」，与合作模式同一份。
         self._transform = transform if transform is not None else TransformSettings()
         self._ad_member = ad_member
+        #: 今天打了几局（`daily_progress.DailyProgress`），只给底栏看；不接就不记。
+        self._daily_progress = daily_progress
         self._doubled = False
         self._result_at = float("-inf")
         #: 召唤与强化的分段节奏；None = 有空格就召唤。
@@ -207,6 +209,11 @@ class CampaignEngine:
         self._transform_waited = 0
         self._transform_unknown = 0
         self._transform_gave_up = False
+        self._transform_failures = 0
+        self._transform_hero = ""
+        self._transform_mismatch = 0
+        #: 面板核对对不上的（格, 英雄），本局不再点。
+        self._transform_refused: set[tuple[int, str]] = set()
 
     # ------------------------------------------------------------- 对外
 
@@ -258,7 +265,7 @@ class CampaignEngine:
         if state == "SINGLE_CARD_POPUP":
             return self._click(ACTION_DISMISS_SINGLE_CARD)
         if state == "HERO_DETAIL":
-            return self._on_hero_detail(getattr(detail, "button_point", None))
+            return self._on_hero_detail(detail)
         if state in MAIN_RESULT_STATES:
             return self._on_main_result(page or CampaignPage())
         if state == STATE_POPUP:
@@ -365,6 +372,8 @@ class CampaignEngine:
 
     def _count_attempt(self) -> None:
         self._battles += 1
+        if self._daily_progress is not None:
+            self._daily_progress.record_completed()
         if self.pushing_main:
             logger.info("主线：开打第 %d 局", self._battles)
             return
@@ -505,7 +514,8 @@ class CampaignEngine:
         self._hero_count = sum(s is not None for s in slots)
         previous = self._previous_battle
         if self._transform_pending:
-            return self._await_transform(battle.transform_point)
+            return self._await_transform(
+                battle.transform_panel or HeroDetailSnapshot(battle.transform_point))
         skill = self._skill_intent(battle)
         if skill is not None:
             return skill
@@ -603,7 +613,9 @@ class CampaignEngine:
         slot = pick_transform_slot(
             slots, self._rules.main_carry, min_star=t.min_star, max_star=t.max_star,
             eligible_indexes={i for i, s in enumerate(battle.slots)
-                              if s is not None and previous.slots[i] == s},
+                              if s is not None and previous.slots[i] == s
+                              and slots[i] is not None
+                              and (i, slots[i][0]) not in self._transform_refused},
             reserved=pending_merge_keys(slots, self._rules) | maybe_pair_keys(slots),
             priority=self._rules.merge_priority,
             need_connected=[h for h in {s[0] for s in slots if s is not None}
@@ -613,29 +625,46 @@ class CampaignEngine:
             return None
         self._transform_slot = slot
         hero, star = slots[slot]
+        self._transform_hero = hero
+        self._transform_mismatch = 0
         logger.info("主线变身目标：格%d %s%d星", slot + 1, hero, star)
         return self._click(ACTION_PICK_HERO, point=battle.slot_points[slot],
                            reason="变身术：先点这一格")
 
-    def _await_transform(self, point) -> ActionIntent | None:
+    def _await_transform(self, panel) -> ActionIntent | None:
+        point = getattr(panel, "button_point", None)
         if point is not None:
-            return self._click(ACTION_TRANSFORM, point=point)
+            if not panel_disagrees(panel, self._transform_hero):
+                return self._click(ACTION_TRANSFORM, point=point)
+            # 面板刚弹出时立绘可能还没画全，连着两帧对不上才算数。
+            self._transform_mismatch += 1
+            if self._transform_mismatch < 2:
+                return None
+            self._transform_pending = False
+            self._transform_refused.add((self._transform_slot, self._transform_hero))
+            self._memory.forget((self._transform_slot,))
+            logger.warning("主线：点开的不是打算变的%s（面板是%s），关掉面板，不花变身次数",
+                           self._transform_hero, panel.hero or "认不出的英雄")
+            return self._click(ACTION_CLOSE_HERO_DETAIL)
         self._transform_waited += 1
         if self._transform_waited >= TRANSFORM_WAIT_FRAMES:
             self._give_up_transform("点了英雄却没找到「变身术」按钮")
         return None
 
-    def _on_hero_detail(self, point) -> ActionIntent | None:
+    def _on_hero_detail(self, panel) -> ActionIntent | None:
         if self._transform_pending:
-            intent = self._await_transform(point)
+            intent = self._await_transform(panel)
             if intent is not None or self._transform_pending:
                 return intent
         return self._click(ACTION_CLOSE_HERO_DETAIL)
 
     def _give_up_transform(self, why: str) -> None:
+        """没变成。两次变身机会影响很大，出一次岔子还再试一次，两次才放弃这一局。"""
         self._transform_pending = False
-        self._transform_gave_up = True
-        logger.warning("主线：本局不再用变身术：%s", why)
+        self._transform_failures += 1
+        self._transform_gave_up = self._transform_failures >= 2
+        logger.warning("主线：这次变身没成（%s）%s", why,
+                       "，本局不再用变身术" if self._transform_gave_up else "，稍后再试一次")
 
     def _judge_summon(self, battle: CampaignBattle) -> None:
         """招了几下英雄都没多出来就当满了；看见空格、合成过、或隔一阵再试一下。

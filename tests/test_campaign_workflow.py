@@ -119,10 +119,10 @@ class 变身术Tests(unittest.TestCase):
         变 = 台.走("CAMPAIGN_BATTLE", battle=self._盘(按钮=(300, 700)))
         self.assertEqual(ACTION_TRANSFORM, 变.action)
 
-    def test_面板一直没出来就放弃这一局(self):
+    def test_面板一直没出来_再试一次后放弃这一局(self):
         台 = self._台()
-        动作 = [台.名("CAMPAIGN_BATTLE", battle=self._盘()) for _ in range(9)]
-        self.assertEqual(1, 动作.count(ACTION_PICK_HERO))
+        动作 = [台.名("CAMPAIGN_BATTLE", battle=self._盘()) for _ in range(30)]
+        self.assertEqual(2, 动作.count(ACTION_PICK_HERO))
 
     def test_面板上找不到按钮就关掉并放弃(self):
         台 = self._台()
@@ -130,7 +130,6 @@ class 变身术Tests(unittest.TestCase):
         台.走("CAMPAIGN_BATTLE", battle=self._盘())
         动作 = [台.名("HERO_DETAIL", detail=HeroDetailSnapshot(None)) for _ in range(3)]
         self.assertEqual(ACTION_CLOSE_HERO_DETAIL, 动作[-1])
-        self.assertIsNone(台.走("CAMPAIGN_BATTLE", battle=self._盘()))
 
     def test_点了英雄后页面认不出_点空白关面板(self):
         台 = self._台()

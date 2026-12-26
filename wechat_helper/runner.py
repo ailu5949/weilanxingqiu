@@ -376,6 +376,10 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
         campaign_engine=CampaignEngine(
             controller=controller,
             settings=config.campaign,
+            daily_progress=DailyProgress(
+                role_progress_path(config.daily_progress_file, "主线"),
+                limit=0, label="主线局数",
+            ),
             skill_priorities=config.roles[campaign_role].skill_priorities,
             merge_rules=config.roles[campaign_role].merge_rules,
             transform=config.transform,
@@ -1549,6 +1553,11 @@ class AutomationRunner:
             from dataclasses import replace as _replace_campaign
 
             if state == "CAMPAIGN_BATTLE":
+                panel = None
+                if self._transform_detector is not None:
+                    panel = self._transform_detector.detect(frame)
+                    panel = _replace_campaign(
+                        panel, button_point=self._scale_point(panel.button_point))
                 raw_board = self._campaign_detector.battle(frame)
                 campaign["campaign_battle"] = _replace_campaign(
                     raw_board,
@@ -1556,10 +1565,8 @@ class AutomationRunner:
                     clock_point=raw_board.clock_point and self._scale_point(raw_board.clock_point),
                     fire_point=raw_board.fire_point and self._scale_point(raw_board.fire_point),
                     pet_point=raw_board.pet_point and self._scale_point(raw_board.pet_point),
-                    transform_point=(
-                        self._scale_point(self._transform_detector.detect(frame).button_point)
-                        if self._transform_detector is not None else None
-                    ),
+                    transform_point=panel and panel.button_point,
+                    transform_panel=panel,
                 )
                 logger.debug("主线棋盘：%s", raw_board)
             elif state in ("CAMPAIGN_LIST", "CAMPAIGN_INFO", "HOME", "MAIN_VICTORY", "MAIN_DEFEAT"):
@@ -1934,7 +1941,10 @@ class AutomationRunner:
             # 合成那一半生效，而日志上看不出来——合成日志印的是配置值。
             min_heroes_on_board=self._merge_rules.min_heroes_on_board,
             carry_star=carry_star(self._last_slots[:12], self._merge_rules.main_carry),
-            transform_slot=self._pick_transform_slot(),
+            transform_slot=(transform_slot := self._pick_transform_slot()),
+            transform_hero=(
+                "" if transform_slot is None else self._last_slots[transform_slot][0]
+            ),
             board_action_pending=self._merge_feedback.pending or self._copy_feedback.pending,
             copy_pair=self._last_copy_pair,
             copy_points=self._copy_points(),

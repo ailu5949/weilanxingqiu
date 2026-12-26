@@ -1101,6 +1101,12 @@ class MainWindow(QMainWindow):
                     limit=config.member_battle_limit,
                 )
                 parts.append(f"队员 {member.describe()}")
+            # 主线／历史关卡：开着就显示；关了但今天打过的也留着。
+            campaign = DailyProgress(
+                role_progress_path(config.daily_progress_file, "主线"), limit=0
+            )
+            if config.campaign.enabled or campaign.completed:
+                parts.append(f"主线 {campaign.completed}")
             return "今日 " + "　".join(parts) + " 局" if parts else ""
         except Exception:  # noqa: BLE001 - 这一栏是参考信息，读不出来不该影响别的
             return ""

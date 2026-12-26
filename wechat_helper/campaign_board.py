@@ -112,6 +112,8 @@ class CampaignBattle:
     pet_point: tuple[int, int] | None = None
     #: 点了英雄之后头顶那颗「变身术」；面板盖着时页面仍可能认成战斗页，所以这里也找。
     transform_point: tuple[int, int] | None = None
+    #: 同一帧的详情面板读数（按钮与立绘），核对变身对象用。
+    transform_panel: "HeroDetailSnapshot | None" = None
 
     @property
     def hero_count(self) -> int:

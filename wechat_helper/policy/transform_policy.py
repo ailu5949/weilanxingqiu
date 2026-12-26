@@ -26,6 +26,23 @@ class HeroDetailSnapshot:
     #: 按钮圆心；runner 交给引擎之前已换算回实际客户区。没找到为 ``None``。
     button_point: tuple[int, int] | None
     score: float = 0.0
+    #: 面板左上角立绘认出来是谁；认不出为 ``None``。
+    hero: str | None = None
+    #: 有立绘素材、因而「认得出」的英雄。
+    known: frozenset[str] = frozenset()
+
+
+def panel_disagrees(detail: HeroDetailSnapshot | None, planned: str) -> bool:
+    """详情面板是不是**别人**的（使用者 2026-12-27：主C被变掉不能接受）。
+
+    立绘认出是另一个英雄，或打算变的那个本该认得出却认不出（多半是主C，没有它的
+    立绘），都算对不上。那个英雄没有立绘素材时不拦。
+    """
+    if detail is None or not planned:
+        return False
+    if detail.hero is not None:
+        return detail.hero != planned
+    return planned in detail.known
 
 
 @dataclass(frozen=True)
