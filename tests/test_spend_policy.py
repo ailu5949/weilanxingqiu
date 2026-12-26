@@ -56,6 +56,32 @@ class 分段Tests(unittest.TestCase):
         p.reset()
         self.assertEqual("铺场", p.phase)
 
+    def test_主线_招到六个就强化一次_之后间隔越来越长(self):
+        """强化费用 100、200、400…涨得比召唤快，所以两次强化之间招的次数跟着加。"""
+        p = SpendPacer(SpendSettings(opening_heroes=6))
+        开局 = [_走(p, heroes=n)[0] for n in range(6)]
+        self.assertEqual([SUMMON] * 6, 开局)
+        self.assertEqual(
+            [UPGRADE, SUMMON, UPGRADE, SUMMON, SUMMON, UPGRADE, SUMMON, SUMMON, SUMMON, UPGRADE],
+            _走(p, 10, heroes=6))
+
+    def test_主线_间隔最多六次_主C成型后减半(self):
+        p = SpendPacer(SpendSettings(opening_heroes=6))
+        _走(p, 9, has_empty=False, can_summon=False, heroes=14)
+        self.assertEqual([SUMMON] * 6 + [UPGRADE], _走(p, 7, heroes=9))
+        p.observe(board_full=False, star=3)
+        self.assertEqual([SUMMON] * 3 + [UPGRADE], _走(p, 4, heroes=9))
+
+    def test_主线_合成后人太少先补_没满过也会强化(self):
+        p = SpendPacer(SpendSettings(opening_heroes=6))
+        _走(p, heroes=6)
+        self.assertEqual([SUMMON], _走(p, heroes=3))
+
+    def test_主线_该召唤但招不起_够强化就强化(self):
+        p = SpendPacer(SpendSettings(opening_heroes=6))
+        _走(p, 2, heroes=6)
+        self.assertEqual([UPGRADE], _走(p, can_summon=False, heroes=6))
+
     def test_主C星级(self):
         盘 = [("白蛇", 2), None, ("白蛇", None), ("天使", 4)]
         self.assertEqual(2, carry_star(盘, "白蛇"))

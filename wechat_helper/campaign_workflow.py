@@ -499,6 +499,7 @@ class CampaignEngine:
                 can_summon=not full and battle.can_afford_summon and self._summon_landed(),
                 can_upgrade=battle.can_afford_upgrade, has_empty=not full,
                 below_min=self._hero_count < self._rules.min_heroes_on_board,
+                heroes=self._hero_count,
             )]
         if action == ACT_MERGE:
             source, target = merge.pair

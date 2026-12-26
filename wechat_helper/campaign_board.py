@@ -49,8 +49,11 @@ MATCH_LEAD = 0.04
 #: 半尺寸粗筛后留几张做全尺寸比对。
 _COARSE_KEEP = 12
 
-#: 空台座的匹配门槛（取材是开局那一帧）。
+#: 空台座的匹配门槛（取材是开局那一帧）。底排一直开着，中间几格光照不同，真空格能低到 0.57~0.67。
 EMPTY_MIN = 0.60
+#: 上排没开出来的地板被特效扫过能到 0.45~0.65，真空台座实拍 ≥0.76。门槛与底排一样时，
+#: 格子满了仍读出「有空格」，程序就一直点召唤。
+UPPER_EMPTY_MIN = 0.72
 
 #: 退回合作识别器时的缩放与身份门槛。空格子曾被误认成阵容外英雄（0.47~0.54）。
 _ZOOM = 1.2
@@ -265,8 +268,8 @@ class CampaignDetector:
         shrunk = None
         slots: list[Slot] = []
         states: list[str] = []
-        for cx, cy in SLOT_CENTERS:
-            if self._is_empty(rgb, cx, cy):
+        for index, (cx, cy) in enumerate(SLOT_CENTERS):
+            if self._is_empty(rgb, cx, cy, EMPTY_MIN if index < 7 else UPPER_EMPTY_MIN):
                 slots.append(None)
                 states.append("empty")
                 continue
@@ -301,11 +304,11 @@ class CampaignDetector:
             fields["pet_name"], fields["pet_point"] = pet.skill, pet.point
         return fields
 
-    def _is_empty(self, rgb: np.ndarray, cx: int, cy: int) -> bool:
+    def _is_empty(self, rgb: np.ndarray, cx: int, cy: int, threshold: float) -> bool:
         """露着台座就是空格。没开出来的上排格子是地板，没有台座，不算空。"""
         window = _pedestal(rgb, cx, cy, 5)
         return any(
-            float(cv2.matchTemplate(window, t, cv2.TM_CCOEFF_NORMED).max()) >= EMPTY_MIN
+            float(cv2.matchTemplate(window, t, cv2.TM_CCOEFF_NORMED).max()) >= threshold
             for t in self._empty
         )
 

@@ -40,6 +40,10 @@ class 读数Tests(unittest.TestCase):
                 slots = self.d.battle(_开(name)).slots
                 self.assertEqual(应有, {i: s for i, s in enumerate(slots) if s is not None})
 
+    def test_开出来的格子都站着人时_地板不算空格(self):
+        """实战帧：上排没开出来的那一格被特效扫过，曾被读成空格，于是满了还一直点召唤。"""
+        self.assertFalse(self.d.battle(_开("留出_满格时地板像空格")).has_empty)
+
     def test_开局底排七格都是空的_上排不算空(self):
         b = self.d.battle(_开("战斗_355_开局"))
         self.assertEqual(("empty",) * 7, b.states[:7])
