@@ -236,6 +236,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
     from wechat_helper.daily_progress import CombinedProgress, DailyProgress, role_progress_path
 
     # 召唤与强化的分段节奏。合作与主线各记各的局内状态，设置是同一份。
+    campaign_role = config.campaign.scheme_role or config.active_role
     spend = SpendSettings(config.battle_pace.spend_star, config.battle_pace.spend_before,
                           config.battle_pace.spend_after)
     team = TeamWorkflowEngine(
@@ -370,13 +371,13 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
         relogin_engine=ReloginEngine(
             controller=controller, settings=config.relogin,
         ),
-        # 主线历史关卡。**选卡优先级与合成规则取合作模式正在用的那一份**
-        # （使用者 2026-12-24），与上面合作引擎同一个 `active_role`。
+        # 主线历史关卡。选卡优先级与合成规则缺省取合作模式正在用的那一份
+        # （使用者 2026-12-24），「历史关卡 → 使用方案」可指定队长或队员的。
         campaign_engine=CampaignEngine(
             controller=controller,
             settings=config.campaign,
-            skill_priorities=config.roles[config.active_role].skill_priorities,
-            merge_rules=config.merge_rules,
+            skill_priorities=config.roles[campaign_role].skill_priorities,
+            merge_rules=config.roles[campaign_role].merge_rules,
             transform=config.transform,
             spend_pacer=SpendPacer(replace(spend, opening_heroes=CAMPAIGN_OPENING_HEROES)),
             # 主线的双倍是看视频那颗，只有广告会员点了能直接领。

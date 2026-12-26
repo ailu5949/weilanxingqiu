@@ -57,6 +57,10 @@ def skill_due(trigger: SkillTrigger, *, wave: int | None, monsters4: int, monste
     return False
 
 
+SCHEME_FOLLOW = "跟随合作模式"
+SCHEME_CHOICES = (SCHEME_FOLLOW, "队长", "队员")
+
+
 @dataclass(frozen=True)
 class CampaignSettings:
     """用户设置「历史关卡」一节。整节可缺 = 关。"""
@@ -68,6 +72,8 @@ class CampaignSettings:
     max_battles: int = 0
     #: 「历史关卡」= 回头补没满血通关的关；「主线」= 首页直接往后推，能打赢就行。
     mode: str = MODE_HISTORY
+    #: 选卡与合成用哪个角色的方案："队长"／"队员"；空 = 跟随合作模式当前角色。
+    scheme_role: str = ""
     #: 结算页领不领双倍（每天 5 次，胜负都领）。还要用户设置里开着「广告会员」。
     claim_double: bool = False
     fire: SkillTrigger = SkillTrigger()

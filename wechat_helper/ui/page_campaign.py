@@ -9,7 +9,9 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from wechat_helper.config_io import UserDocument
-from wechat_helper.policy.campaign_policy import MODE_HISTORY, MODES, TRIGGERS, TRIGGER_OFF
+from wechat_helper.policy.campaign_policy import (
+    MODE_HISTORY, MODES, SCHEME_CHOICES, SCHEME_FOLLOW, TRIGGERS, TRIGGER_OFF,
+)
 from wechat_helper.ui.spin import Spin
 from wechat_helper.ui.switch import Switch
 
@@ -22,7 +24,7 @@ _HINT = (
     "推历史关卡：从「上一个未完美通关」的关开始一关一关打，打完把宝箱领掉。"
     "推主线：在首页直接点「开始挑战」往后推，能打赢就行。"
     "开着时先推图，停下来之后才轮到合作和日常。每局 10 点体力。"
-    "选技能的优先级和合成规则都用合作模式当前那份方案，在合作模式页里改。"
+    "选技能的优先级和合成规则用下面「使用方案」指定角色的当前方案，方案在合作模式页里改。"
 )
 
 
@@ -106,6 +108,12 @@ class CampaignPage(QWidget):
         self._pet.valueChanged.connect(lambda v: self._set("宠物第几波全放", v))
         self._row(grid, 7, "宠物技能", self._pet, "到这一波起，右侧露出一个放一个")
 
+        self._scheme = QComboBox()
+        self._scheme.addItems(list(SCHEME_CHOICES))
+        self._scheme.currentTextChanged.connect(lambda text: self._set("使用方案", text))
+        self._row(grid, 8, "使用方案", self._scheme,
+                  "选队长或队员，就用那个角色页签里当前选中的方案")
+
         outer.addLayout(grid)
         outer.addStretch(1)
 
@@ -129,6 +137,7 @@ class CampaignPage(QWidget):
             self._battles.setValue(int(v["最多打几局"]))
             self._double.setChecked(bool(v["领取双倍奖励"]))
             self._pet.setValue(int(v["宠物第几波全放"]))
+            self._scheme.setCurrentText(str(v.get("使用方案", SCHEME_FOLLOW)))
             for name, (when, wave) in self._skills.items():
                 rule = v.get(name) or {}
                 when.setCurrentText(str(rule.get("时机", TRIGGER_OFF)))

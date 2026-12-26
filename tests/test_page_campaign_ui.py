@@ -59,6 +59,15 @@ class 主线关卡页Tests(unittest.TestCase):
         页._mode.setCurrentText("主线")
         self.assertEqual("主线", self.doc.data["历史关卡"]["推图方式"])
 
+    def test_选用哪份方案写进配置并能存下去(self):
+        from wechat_helper.config_io import save_document
+
+        页 = self._页()
+        self.assertEqual("跟随合作模式", 页._scheme.currentText())
+        页._scheme.setCurrentText("队长")
+        self.assertEqual("队长", self.doc.data["历史关卡"]["使用方案"])
+        save_document(self.doc)
+
     def test_机关宠物与双倍写进配置并能存下去(self):
         from wechat_helper.config import load_runtime_config
         from wechat_helper.config_io import save_document

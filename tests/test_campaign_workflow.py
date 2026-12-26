@@ -145,6 +145,20 @@ class 变身术Tests(unittest.TestCase):
         self.assertNotIn(ACTION_PICK_HERO, 动作)
 
 
+class 主线英雄详情页Tests(unittest.TestCase):
+    """面板半透明，背后的关卡名透上来，原来的上边框锚点对不上（2026-12-27 实机）。"""
+
+    def test_主线的详情页认得出_按钮也找得到(self):
+        from wechat_helper.transform_detector import TransformButtonDetector
+
+        帧 = Image.open(Path(__file__).resolve().parents[1]
+                        / "用户游戏截图/历史关卡/英雄详情_472_变身术.png").convert("RGB")
+        全部 = load_page_signatures()
+        结果 = AnchorPageClassifier(全部, build_anchor_matcher(全部)).classify(帧)
+        self.assertEqual("HERO_DETAIL", 结果.state)
+        self.assertIsNotNone(TransformButtonDetector.build().detect(帧).button_point)
+
+
 class 推主线Tests(unittest.TestCase):
     def _台(self, **设置):
         return _台(mode="主线", **设置)
@@ -510,6 +524,14 @@ class 配置Tests(unittest.TestCase):
     def test_读得进来(self):
         self.assertEqual(CampaignSettings(True, 4, 7), _parse_campaign({**self._全, "说明": ["x"]}))
 
+    def test_使用方案缺省跟随合作模式_也可指定角色(self):
+        self.assertEqual("", _parse_campaign(self._全).scheme_role)
+        self.assertEqual("", _parse_campaign({**self._全, "使用方案": "跟随合作模式"}).scheme_role)
+        for 角色 in ("队长", "队员"):
+            self.assertEqual(角色, _parse_campaign({**self._全, "使用方案": 角色}).scheme_role)
+        with self.assertRaises(ConfigError):
+            _parse_campaign({**self._全, "使用方案": "别的"})
+
     def test_写错当场报(self):
         for 坏 in ({"启用": True}, {**self._全, "每关最多打几次": 0}, {**self._全, "最多打几局": True},
                   {**self._全, "启用": 1}, {**self._全, "多的": 1}, []):
@@ -607,6 +629,26 @@ class 装配Tests(unittest.TestCase):
         self.assertEqual(tuple(config.roles[config.active_role].skill_priorities), camp.skill_priorities)
         self.assertEqual(campaign_merge_rules(config.merge_rules), camp.merge_rules)
         self.assertIsNotNone(runner._campaign_detector)
+
+    def test_指定了角色就取那个角色的方案(self):
+        from dataclasses import replace
+
+        from tests.test_runner import _config
+        from wechat_helper.runner import AutomationRunner
+
+        config = _config(campaign=CampaignSettings(enabled=True))
+        other = "队长" if config.active_role == "队员" else "队员"
+        roles = dict(config.roles)
+        roles[other] = replace(
+            roles[other], skill_priorities=roles[other].skill_priorities[:1],
+            merge_rules=replace(roles[other].merge_rules, min_heroes_on_board=3),
+        )
+        config = replace(config, roles=roles,
+                         campaign=CampaignSettings(enabled=True, scheme_role=other))
+        camp = AutomationRunner.build(
+            RuntimeController(), runtime_config=config)._engine.campaign_engine
+        self.assertEqual(tuple(roles[other].skill_priorities), camp.skill_priorities)
+        self.assertEqual(3, camp.merge_rules.min_heroes_on_board)
 
 
 if __name__ == "__main__":

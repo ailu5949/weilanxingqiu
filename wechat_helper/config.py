@@ -38,7 +38,8 @@ from wechat_helper.policy.relogin_policy import MAX_WAIT_MINUTES, ReloginSetting
 from wechat_helper.policy.transform_policy import MAX_TRANSFORMS_PER_BATTLE, TransformSettings
 from wechat_helper.policy.arena_policy import ArenaSettings
 from wechat_helper.policy.campaign_policy import (
-    CampaignSettings, MODE_HISTORY, MODES, SkillTrigger, TRIGGER_OFF, TRIGGERS,
+    CampaignSettings, MODE_HISTORY, MODES, SCHEME_CHOICES, SCHEME_FOLLOW, SkillTrigger,
+    TRIGGER_OFF, TRIGGERS,
 )
 from wechat_helper.policy.guild_policy import MAX_BARGAIN_HOUR
 from wechat_helper.paths import runtime_root, writable_path
@@ -1703,6 +1704,7 @@ _CAMPAIGN_MODE_KEY = "推图方式"
 #: 下面这几项都可缺省 = 不领、不放。
 _CAMPAIGN_DOUBLE_KEY = "领取双倍奖励"
 _CAMPAIGN_PET_KEY = "宠物第几波全放"
+_CAMPAIGN_SCHEME_KEY = "使用方案"
 _CAMPAIGN_SKILL_KEYS = (("fire", "爆燃改装"), ("clock", "定格时钟"))
 
 
@@ -1736,7 +1738,14 @@ def _parse_campaign(value: object) -> CampaignSettings:
             f"用户设置的「{_CAMPAIGN_SECTION} → {_CAMPAIGN_MODE_KEY}」必须是"
             + "或".join(f"「{m}」" for m in MODES)
         )
+    scheme = value.get(_CAMPAIGN_SCHEME_KEY, SCHEME_FOLLOW)
+    if scheme not in SCHEME_CHOICES:
+        raise ConfigError(
+            f"用户设置的「{_CAMPAIGN_SECTION} → {_CAMPAIGN_SCHEME_KEY}」只能是 "
+            + "／".join(SCHEME_CHOICES)
+        )
     optional = {"说明", _CAMPAIGN_MODE_KEY, _CAMPAIGN_DOUBLE_KEY, _CAMPAIGN_PET_KEY,
+                _CAMPAIGN_SCHEME_KEY,
                 *(name for _, name in _CAMPAIGN_SKILL_KEYS)}
     if set(value) - optional != set(_CAMPAIGN_KEYS):
         raise ConfigError(
@@ -1758,6 +1767,7 @@ def _parse_campaign(value: object) -> CampaignSettings:
         raise ConfigError(f"用户设置中的「{_CAMPAIGN_SECTION} → {_CAMPAIGN_PET_KEY}」必须是 0~99 的整数")
     return CampaignSettings(
         claim_double=double, pet_wave=pet,
+        scheme_role="" if scheme == SCHEME_FOLLOW else scheme,
         **{field: _parse_skill_trigger(value.get(name), name) for field, name in _CAMPAIGN_SKILL_KEYS},
         enabled=value["启用"], attempts_per_level=value["每关最多打几次"],
         max_battles=value["最多打几局"], mode=mode,
