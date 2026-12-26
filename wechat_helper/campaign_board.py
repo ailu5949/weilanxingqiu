@@ -176,7 +176,8 @@ def _pedestal(rgb: np.ndarray, cx: int, cy: int, pad: int = 0) -> np.ndarray:
 
 
 def _red_dot(rgb: np.ndarray, cx: int, cy: int) -> bool:
-    a = rgb[cy - 24:cy + 10, cx - 14:cx + 40].astype(np.int16)
+    # 只看箱子右上角：红点在中心右 14~27、上 9~21；往下框会把红色箱体本身算进来。
+    a = rgb[cy - 28:cy - 4, cx + 4:cx + 36].astype(np.int16)
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     return int(((r > 195) & (g < 75) & (b < 85) & (abs(g - b) < 25)).sum()) >= _RED_DOT_MIN
 

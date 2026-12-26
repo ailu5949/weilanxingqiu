@@ -65,6 +65,10 @@ class 读数Tests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(数, len(self.d.page(_开(name), state).chest_points))
 
+    def test_红色箱体不是红点(self):
+        """实机 2026-12-27：269 关第二个宝箱是红色的、血量没达成，曾被当成红点去点，弹出说明框后认不出而暂停。"""
+        self.assertEqual((), self.d.page(_开("选关列表_红宝箱未达成"), "CAMPAIGN_LIST").chest_points)
+
     def test_同一关与下一关分得开(self):
         def mark(name):
             return self.d.page(_开(name), "CAMPAIGN_LIST").level_mark
