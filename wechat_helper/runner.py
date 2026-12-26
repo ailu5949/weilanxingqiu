@@ -68,7 +68,9 @@ from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_T
 from wechat_helper.policy.loki_policy import CopyFeedback, pick_copy_pair
 from wechat_helper.loki_detector import COPY_SOURCE_INDEX, COPY_SOURCE_MATCH_THRESHOLD, copy_source_region
 from wechat_helper.battle_review import BattleReview
-from wechat_helper.policy.transform_policy import TransformSettings, pick_transform_slot
+from wechat_helper.policy.transform_policy import (
+    TransformSettings, maybe_pair_keys, pick_transform_slot,
+)
 from wechat_helper.policy.merge_feedback import MergeFeedback
 from wechat_helper.team_workflow import ACTION_RETURN_TO_LOBBY
 from wechat_helper.team_workflow import INVITE_DIALOG_STATES
@@ -375,6 +377,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
             settings=config.campaign,
             skill_priorities=config.roles[config.active_role].skill_priorities,
             merge_rules=config.merge_rules,
+            transform=config.transform,
             spend_pacer=SpendPacer(replace(spend, opening_heroes=CAMPAIGN_OPENING_HEROES)),
             # 主线的双倍是看视频那颗，只有广告会员点了能直接领。
             ad_member=config.daily_tasks.guild.ad_member,
@@ -1552,6 +1555,10 @@ class AutomationRunner:
                     clock_point=raw_board.clock_point and self._scale_point(raw_board.clock_point),
                     fire_point=raw_board.fire_point and self._scale_point(raw_board.fire_point),
                     pet_point=raw_board.pet_point and self._scale_point(raw_board.pet_point),
+                    transform_point=(
+                        self._scale_point(self._transform_detector.detect(frame).button_point)
+                        if self._transform_detector is not None else None
+                    ),
                 )
                 logger.debug("主线棋盘：%s", raw_board)
             elif state in ("CAMPAIGN_LIST", "CAMPAIGN_INFO", "HOME", "MAIN_VICTORY", "MAIN_DEFEAT"):
@@ -1970,18 +1977,7 @@ class AutomationRunner:
             else:
                 self._known_streak.pop(index, None)
 
-    @staticmethod
-    def _maybe_pair_keys(slots) -> frozenset[tuple[str, int]]:
-        """同英雄在场有星级读不出的格时，那个英雄已读出的星级先不拿去变身。
-
-        读不出的那一格可能正是同星的另一半（星级识别常被动画压下去）；这时把读得出的
-        那一只变掉，就等于拆了一对本该合成的（使用者 2026-12-21：两个 3 星妲己该先合
-        成 4 星，不是先变身）。下一帧星级读出来了，要么成对被留着合成，要么放行变身。
-        """
-        unknown = {s[0] for s in slots if s is not None and s[1] is None}
-        return frozenset(
-            (s[0], s[1]) for s in slots if s is not None and s[1] is not None and s[0] in unknown
-        )
+    _maybe_pair_keys = staticmethod(maybe_pair_keys)
 
     def _pick_transform_slot(self) -> int | None:
         """按这一帧的棋盘挑变身的格；主C与冲三星读的是同一个配置值。"""

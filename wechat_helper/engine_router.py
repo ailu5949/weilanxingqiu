@@ -651,7 +651,8 @@ class EngineRouter:
                 state, confidence, _stuck_exit_action(state),
                 reason="要去推主线历史关卡，先从这一页退出去",
             )
-        intent = camp.step(state, confidence, battle=battle, page=page, cards=cards, result=result)
+        intent = camp.step(state, confidence, battle=battle, page=page, cards=cards, result=result,
+                           detail=self._hero_detail)
         self._handoff = (state, camp.state_version)
         if intent is not None:
             self._handoff = (intent.state, intent.state_version)

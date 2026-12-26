@@ -110,6 +110,8 @@ class CampaignBattle:
     fire_point: tuple[int, int] | None = None
     pet_name: str | None = None
     pet_point: tuple[int, int] | None = None
+    #: 点了英雄之后头顶那颗「变身术」；面板盖着时页面仍可能认成战斗页，所以这里也找。
+    transform_point: tuple[int, int] | None = None
 
     @property
     def hero_count(self) -> int:

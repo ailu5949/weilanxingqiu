@@ -36,8 +36,10 @@ from wechat_helper.policy.campaign_policy import (
     campaign_merge_rules,
 )
 from wechat_helper.policy.skill_policy import SkillChoice
+from wechat_helper.policy.transform_policy import HeroDetailSnapshot, TransformSettings
 from wechat_helper.runtime import RuntimeController, RuntimeState
 from wechat_helper.team_workflow import (
+    ACTION_CLOSE_HERO_DETAIL, ACTION_PICK_HERO, ACTION_TRANSFORM,
     ACTION_REFRESH_UPGRADE, ACTION_RETURN_TO_LOBBY, ACTION_UPGRADE_CARDS, TEAM_STATES,
 )
 
@@ -87,6 +89,60 @@ class _台:
         self.走("CAMPAIGN_BATTLE", battle=_盘(空=(0,)))
         self.走(结算, result=SimpleNamespace(back_point=(300, 1000)))
         return 动作
+
+
+class 变身术Tests(unittest.TestCase):
+    """使用者 2026-12-27：主线里 3 星非主C 要用变身术（原先主线根本不变身）。"""
+
+    def _台(self, 次数=2, **规则):
+        台 = _台(规则=MergeRules(main_carry="白蛇", **规则))
+        台.e._transform = TransformSettings(per_battle=次数, max_star=4, min_star=3)
+        return 台
+
+    def _盘(self, 按钮=None):
+        盘 = _盘({0: ("白蛇", 3), 1: ("死亡骑士", 3), 2: ("妲己", 1)}, 召唤=False, 强化=False)
+        return replace(盘, transform_point=按钮)
+
+    def test_三星非主C_连读两帧才点它_再点变身术按钮(self):
+        台 = self._台()
+        self.assertIsNone(台.走("CAMPAIGN_BATTLE", battle=self._盘()))
+        点 = 台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        self.assertEqual((ACTION_PICK_HERO, SLOT_CENTERS[1]), (点.action, 点.point))
+        变 = 台.走("HERO_DETAIL", detail=HeroDetailSnapshot((300, 700)))
+        self.assertEqual((ACTION_TRANSFORM, (300, 700)), (变.action, 变.point))
+        self.assertEqual(1, 台.e.transforms_used)
+
+    def test_页面仍认成战斗页时_用战斗页上找到的按钮(self):
+        台 = self._台()
+        台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        变 = 台.走("CAMPAIGN_BATTLE", battle=self._盘(按钮=(300, 700)))
+        self.assertEqual(ACTION_TRANSFORM, 变.action)
+
+    def test_面板一直没出来就放弃这一局(self):
+        台 = self._台()
+        动作 = [台.名("CAMPAIGN_BATTLE", battle=self._盘()) for _ in range(9)]
+        self.assertEqual(1, 动作.count(ACTION_PICK_HERO))
+
+    def test_面板上找不到按钮就关掉并放弃(self):
+        台 = self._台()
+        台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        动作 = [台.名("HERO_DETAIL", detail=HeroDetailSnapshot(None)) for _ in range(3)]
+        self.assertEqual(ACTION_CLOSE_HERO_DETAIL, 动作[-1])
+        self.assertIsNone(台.走("CAMPAIGN_BATTLE", battle=self._盘()))
+
+    def test_点了英雄后页面认不出_点空白关面板(self):
+        台 = self._台()
+        台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        台.走("CAMPAIGN_BATTLE", battle=self._盘())
+        动作 = [台.名("UNKNOWN") for _ in range(2)]
+        self.assertEqual([None, ACTION_CLOSE_HERO_DETAIL], 动作)
+
+    def test_次数为零不点(self):
+        台 = self._台(次数=0)
+        动作 = [台.名("CAMPAIGN_BATTLE", battle=self._盘()) for _ in range(3)]
+        self.assertNotIn(ACTION_PICK_HERO, 动作)
 
 
 class 推主线Tests(unittest.TestCase):

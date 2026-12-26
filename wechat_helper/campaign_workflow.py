@@ -28,9 +28,9 @@ from wechat_helper.actions import (
     ACTION_UNKNOWN_EDGE_BLANK, ActionIntent, ActionKind, ActionOutcome,
 )
 from wechat_helper.campaign_board import CampaignBattle, CampaignPage, SLOT_CENTERS, same_level
-from wechat_helper.log_detail import detail
+from wechat_helper.log_detail import detail as log_detail
 from wechat_helper.page_signatures import UNKNOWN_STATE
-from wechat_helper.policy.battle_policy import MergeRules, decide_merge
+from wechat_helper.policy.battle_policy import MergeRules, decide_merge, pending_merge_keys
 from wechat_helper.policy.campaign_policy import (
     ACT_MERGE, ACT_SUMMON, ACT_UPGRADE, ACT_WAIT, MAX_FRUITLESS_SUMMONS, MODE_MAIN,
     CampaignSettings, SlotMemory, campaign_merge_rules, choose_campaign_action, skill_due,
@@ -39,8 +39,12 @@ from wechat_helper.policy.merge_feedback import MergeFeedback
 from wechat_helper.policy.skill_policy import choose_skill
 from wechat_helper.policy import spend_policy
 from wechat_helper.policy.spend_policy import SpendPacer, carry_star
+from wechat_helper.policy.transform_policy import (
+    TransformSettings, maybe_pair_keys, pick_transform_slot,
+)
 from wechat_helper.team_workflow import (
     ACTION_CLOSE_CHEST, ACTION_CLOSE_HERO_DETAIL, ACTION_DISMISS_SINGLE_CARD,
+    ACTION_PICK_HERO, ACTION_TRANSFORM, TRANSFORM_UNKNOWN_FRAMES, TRANSFORM_WAIT_FRAMES,
     ACTION_REFRESH_UPGRADE, ACTION_RETURN_TO_LOBBY, ACTION_RETURN_TO_TERRITORY,
     ACTION_UPGRADE_CARDS, UPGRADE_STATES,
 )
@@ -134,7 +138,10 @@ class CampaignEngine:
         skill_priorities=(), merge_rules: MergeRules | None = None,
         unknown_grace_seconds: float = 20.0, clock=time.monotonic,
         spend_pacer: SpendPacer | None = None, ad_member: bool = False,
+        transform: TransformSettings | None = None,
     ) -> None:
+        #: 用户设置「变身术」，与合作模式同一份。
+        self._transform = transform if transform is not None else TransformSettings()
         self._ad_member = ad_member
         self._doubled = False
         self._result_at = float("-inf")
@@ -193,6 +200,13 @@ class CampaignEngine:
         self._skill_clicks: Counter = Counter()
         self._skill_at: dict[str, float] = {}
         self._pending_skill = ""
+        #: 变身术：本局用了几次、点了英雄之后在等面板、等了几帧、认不出几帧、是否放弃。
+        self.transforms_used = 0
+        self._transform_slot: int | None = None
+        self._transform_pending = False
+        self._transform_waited = 0
+        self._transform_unknown = 0
+        self._transform_gave_up = False
 
     # ------------------------------------------------------------- 对外
 
@@ -224,11 +238,13 @@ class CampaignEngine:
             self.foreign_battle = False
 
     def step(self, state: str, confidence: float, *, battle: CampaignBattle | None = None,
-             page: CampaignPage | None = None, cards=None, result=None) -> ActionIntent | None:
+             page: CampaignPage | None = None, cards=None, result=None,
+             detail=None) -> ActionIntent | None:
         if state == UNKNOWN_STATE:
             return self._on_unknown()
         self._unknown_since = None
         self._unknown_blanks = 0
+        self._transform_unknown = 0
         if state != self.current_state:
             self._enter(state)
         self._confidence = confidence
@@ -242,7 +258,7 @@ class CampaignEngine:
         if state == "SINGLE_CARD_POPUP":
             return self._click(ACTION_DISMISS_SINGLE_CARD)
         if state == "HERO_DETAIL":
-            return self._click(ACTION_CLOSE_HERO_DETAIL)
+            return self._on_hero_detail(getattr(detail, "button_point", None))
         if state in MAIN_RESULT_STATES:
             return self._on_main_result(page or CampaignPage())
         if state == STATE_POPUP:
@@ -279,6 +295,17 @@ class CampaignEngine:
             return
         self._last_click_at = self._clock()
         self._clicks[action] += 1
+        if action == ACTION_PICK_HERO:
+            self._transform_pending = True
+            self._transform_waited = 0
+        elif action == ACTION_TRANSFORM:
+            self._transform_pending = False
+            self.transforms_used += 1
+            logger.info("主线：用了变身术（本局第 %d/%d 次）",
+                        self.transforms_used, self._transform.per_battle)
+            if self._transform_slot is not None:
+                # 那一格换了个英雄，旧记忆作废。
+                self._memory.forget((self._transform_slot,))
         if action == ACTION_VIEW:
             self._views += 1
         elif action == ACTION_OPEN_LEVEL:
@@ -429,6 +456,15 @@ class CampaignEngine:
         return self._leave(self.current_state)
 
     def _on_unknown(self) -> ActionIntent | None:
+        if self._transform_pending:
+            self._transform_unknown += 1
+            if self._transform_unknown >= TRANSFORM_UNKNOWN_FRAMES:
+                self._give_up_transform("点了英雄之后页面认不出")
+                return ActionIntent(
+                    action=ACTION_CLOSE_HERO_DETAIL, kind=ActionKind.CLICK, state=UNKNOWN_STATE,
+                    state_version=self.state_version, confidence=0.0, reason="关掉英雄详情面板",
+                )
+            return None
         now = self._clock()
         if self._unknown_since is None:
             self._unknown_since = now
@@ -467,6 +503,9 @@ class CampaignEngine:
         slots = self._memory.update(battle.slots, battle.states)
         self._slots = slots
         self._hero_count = sum(s is not None for s in slots)
+        previous = self._previous_battle
+        if self._transform_pending:
+            return self._await_transform(battle.transform_point)
         skill = self._skill_intent(battle)
         if skill is not None:
             return skill
@@ -485,7 +524,12 @@ class CampaignEngine:
             slots, self._rules, heroes_on_board=self._hero_count, board_full=full,
             board_stuck=False, excluded_pairs=self._feedback.excluded_pairs(slots),
         )
-        detail("主线合成判断：%s", merge.reason)
+        log_detail("主线合成判断：%s", merge.reason)
+        # 能合成就先合成，合不动了才变身（与合作模式同一条）。
+        if merge.pair is None:
+            transform = self._pick_transform(battle, previous, slots)
+            if transform is not None:
+                return transform
         action = choose_campaign_action(
             merge_pair=merge.pair, hero_count=self._hero_count,
             min_heroes=self._rules.min_heroes_on_board,
@@ -549,6 +593,49 @@ class CampaignEngine:
         ):
             return release(ACTION_PET, battle.pet_name, battle.pet_point, f"第 {wave} 波起全放")
         return None
+
+    def _pick_transform(self, battle, previous, slots) -> ActionIntent | None:
+        """挑一格符合星级设置的非主C点开。只认连着两帧读到一样的，不靠记忆花次数。"""
+        t = self._transform
+        if (not t.active or self._transform_gave_up or previous is None
+                or self.transforms_used >= t.per_battle):
+            return None
+        slot = pick_transform_slot(
+            slots, self._rules.main_carry, min_star=t.min_star, max_star=t.max_star,
+            eligible_indexes={i for i, s in enumerate(battle.slots)
+                              if s is not None and previous.slots[i] == s},
+            reserved=pending_merge_keys(slots, self._rules) | maybe_pair_keys(slots),
+            priority=self._rules.merge_priority,
+            need_connected=[h for h in {s[0] for s in slots if s is not None}
+                            if self._rules.for_hero(h).need_connected],
+        )
+        if slot is None:
+            return None
+        self._transform_slot = slot
+        hero, star = slots[slot]
+        logger.info("主线变身目标：格%d %s%d星", slot + 1, hero, star)
+        return self._click(ACTION_PICK_HERO, point=battle.slot_points[slot],
+                           reason="变身术：先点这一格")
+
+    def _await_transform(self, point) -> ActionIntent | None:
+        if point is not None:
+            return self._click(ACTION_TRANSFORM, point=point)
+        self._transform_waited += 1
+        if self._transform_waited >= TRANSFORM_WAIT_FRAMES:
+            self._give_up_transform("点了英雄却没找到「变身术」按钮")
+        return None
+
+    def _on_hero_detail(self, point) -> ActionIntent | None:
+        if self._transform_pending:
+            intent = self._await_transform(point)
+            if intent is not None or self._transform_pending:
+                return intent
+        return self._click(ACTION_CLOSE_HERO_DETAIL)
+
+    def _give_up_transform(self, why: str) -> None:
+        self._transform_pending = False
+        self._transform_gave_up = True
+        logger.warning("主线：本局不再用变身术：%s", why)
 
     def _judge_summon(self, battle: CampaignBattle) -> None:
         """招了几下英雄都没多出来就当满了；看见空格、合成过、或隔一阵再试一下。

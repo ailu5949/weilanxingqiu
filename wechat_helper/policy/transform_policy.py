@@ -50,6 +50,19 @@ class TransformSettings:
         return self.enabled and self.per_battle > 0
 
 
+def maybe_pair_keys(slots) -> frozenset[tuple[str, int]]:
+    """同英雄在场有星级读不出的格时，那个英雄已读出的星级先不拿去变身。
+
+    读不出的那一格可能正是同星的另一半（星级识别常被动画压下去）；这时把读得出的
+    那一只变掉，就等于拆了一对本该合成的（使用者 2026-12-21：两个 3 星妲己该先合
+    成 4 星，不是先变身）。下一帧星级读出来了，要么成对被留着合成，要么放行变身。
+    """
+    unknown = {s[0] for s in slots if s is not None and s[1] is None}
+    return frozenset(
+        (s[0], s[1]) for s in slots if s is not None and s[1] is not None and s[0] in unknown
+    )
+
+
 def pick_transform_slot(
     slots: Sequence[tuple[str, int | None] | None],
     main_carry: str,
