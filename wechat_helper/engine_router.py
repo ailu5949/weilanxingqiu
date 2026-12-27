@@ -685,12 +685,14 @@ class EngineRouter:
     def _count_click(self, intent: ActionIntent, outcome: ActionOutcome) -> None:
         """记一下真正点出去的点击；同一页点得太密就判卡住、排好救援。
 
-        只算 `EXECUTED` 的 `CLICK`：门控拒绝的那一下根本没发出去（窗口失焦几秒就会
+        没登记坐标那种拒绝也算：它重试多少次都点不出去，不记的话会一直刷下去。
+        其余只算 `EXECUTED` 的 `CLICK`：门控拒绝的那一下根本没发出去（窗口失焦几秒就会
         攒满），拖动是难度列表／好友列表的正常翻页（难度列表一轮能拖三十多下）。
         """
         state = intent.state
         if (
-            outcome is not ActionOutcome.EXECUTED
+            outcome not in (ActionOutcome.EXECUTED,
+                            ActionOutcome.REJECTED_UNREGISTERED_ACTION)
             or intent.kind is not ActionKind.CLICK
             or state in _STUCK_EXEMPT_STATES
         ):

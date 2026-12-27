@@ -65,6 +65,12 @@ class 读数Tests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(数, len(self.d.page(_开(name), state).chest_points))
 
+    def test_详情页最右宝箱的落点避开合作邀请挂件(self):
+        """浮着的「合作邀请」左沿在 x≈456，点宝箱正中会点进邀请弹框（实机 2026-12-27）。"""
+        points = self.d.page(_开("关卡详情_356_两个宝箱待领"), "CAMPAIGN_INFO").chest_points
+        self.assertTrue(points)
+        self.assertTrue(all(x <= 440 for x, _ in points), points)
+
     def test_红色箱体不是红点(self):
         """实机 2026-12-27：269 关第二个宝箱是红色的、血量没达成，曾被当成红点去点，弹出说明框后认不出而暂停。"""
         self.assertEqual((), self.d.page(_开("选关列表_红宝箱未达成"), "CAMPAIGN_LIST").chest_points)

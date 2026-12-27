@@ -672,6 +672,7 @@ class AutomationRunner:
         from wechat_helper.upgrade_detector import UpgradeCardDetector
         from wechat_helper.workflow import WorkflowStateTracker
         from wechat_helper.actions import resolve_forbidden_actions
+        from wechat_helper.invite_workflow import ACTION_CLOSE_BATTLE_INVITE
         from wechat_helper.team_workflow import (
             ACTION_BATTLE_READY,
             ACTION_BULK_INVITE,
@@ -819,6 +820,8 @@ class AutomationRunner:
             ACTION_INVITE_FRIENDS,
             ACTION_KICK_TEAMMATE,
             ACTION_CLOSE_INVITE_DIALOG,
+            # 邀请引擎关它时用视觉层给的坐标；router 代点退路时查的是这一份。
+            ACTION_CLOSE_BATTLE_INVITE,
             ACTION_START_BATTLE,
             ACTION_CLOSE_CHEST,
             ACTION_RETURN_TO_LOBBY,

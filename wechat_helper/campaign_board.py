@@ -67,6 +67,9 @@ _SUMMON_COST_BOX = (418, 1078, 482, 1102)
 LIST_CHESTS = ((251, 360), (368, 360), (487, 360))
 INFO_CHESTS = ((145, 701), (301, 701), (455, 701))
 _RED_DOT_MIN = 35
+#: 详情页宝箱的最右落点。浮着的「合作邀请」挂件左沿在 x≈456，正好压住最右那个宝箱的
+#: 中心（455），照中心点会点进邀请弹框；宝箱左半边照样能领。
+_INFO_CHEST_MAX_X = 436
 
 #: 列表页底部「上一个未完美通关关卡：第 N 关」，那几个黄字一直都在，拿来认「还是不是同一关」。
 _LEVEL_BOX = (310, 935, 412, 972)
@@ -378,6 +381,8 @@ class CampaignDetector:
             shift = challenge[1] - (_CHALLENGE_TEXT[1] + _CHALLENGE_TEXT[3]) // 2
             chests = tuple((x, y + shift) for x, y in chests)
         points = tuple(p for p in chests if _red_dot(rgb, *p))
+        if state == "CAMPAIGN_INFO":
+            points = tuple((min(x, _INFO_CHEST_MAX_X), y) for x, y in points)
         if state in ("MAIN_VICTORY", "MAIN_DEFEAT"):
             back, double = self._find_buttons(rgb)
             return CampaignPage(back_point=back, double_point=double)

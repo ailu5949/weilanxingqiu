@@ -119,6 +119,14 @@ class 同一页连点要换路Tests(unittest.TestCase):
         钟.t += 1
         self.assertEqual("队伍的动作", router.step("COOP_IDLE", 0.95).action)
 
+    def test_没登记坐标一直被拒也要换路(self):
+        """这一下永远点不出去，与「点了没反应」一样要有出路。"""
+        router, _, 钟, _ = _路由()
+        _连点(router, 钟, "COOP_IDLE", er.STUCK_CLICKS,
+              outcome=ActionOutcome.REJECTED_UNREGISTERED_ACTION)
+        钟.t += 1
+        self.assertEqual(ACTION_UNKNOWN_EDGE_BLANK, router.step("COOP_IDLE", 0.95).action)
+
     def test_战斗与等队友的页面不管(self):
         for 页 in ("BATTLE", "BOSS_CHEST", "TEAM_READY", "MEMBER_WAITING"):
             with self.subTest(页=页):

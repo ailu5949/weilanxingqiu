@@ -930,8 +930,24 @@ class 战斗邀请弹框Tests(unittest.TestCase):
             with self.subTest(锚点=anchor.name):
                 self.assertNotIn("红叉", anchor.name)
 
-    def test_三个锚点必须全中(self):
-        """队长的组队邀请列表能拿到其中两个（0.671 / 0.700），只有全中才挡得住。"""
-        signature = self.signatures["BATTLE_INVITE_DIALOG"]
+    def test_滚动公告盖住标题仍认得出(self):
+        """实机 2026-12-27 06:09：顶部公告滚过标题，原先三缺一，暂停。"""
+        self.assertEqual(
+            self._state("用户游戏截图/接受组队邀请/弹框_标题被滚动公告盖住.png"),
+            "BATTLE_INVITE_DIALOG",
+        )
 
-        self.assertEqual(signature.min_anchor_hits, len(signature.anchors))
+    def test_全局门槛调低时队长列表仍不会被认成它(self):
+        """使用者的置信度门槛是 0.6；那一页拿 0.6 量，列表的标题与按钮都过线。"""
+        signatures = load_page_signatures(default_min_confidence=0.6)
+        classifier = AnchorPageClassifier(signatures, build_anchor_matcher(signatures))
+        for path, state in (
+            ("用户游戏截图/Windows图4_邀请列表.png", "INVITE_DIALOG"),
+            ("用户游戏截图/保卫宠物/邀请弹框_推荐.png", None),
+            ("用户游戏截图/保卫宠物/邀请弹框_好友.png", None),
+        ):
+            with self.subTest(截图=path), Image.open(path) as image:
+                got = classifier.classify(image.convert("RGB")).state
+                self.assertNotEqual(got, "BATTLE_INVITE_DIALOG")
+                if state:
+                    self.assertEqual(got, state)

@@ -355,6 +355,27 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+class 代点退路必须有固定坐标Tests(unittest.TestCase):
+    """router 代点退路（孤儿、主线让路、卡住换路）发的是普通 `CLICK`，不带坐标。
+
+    实机 2026-12-27 06:05：「战斗邀请弹框关闭」平时由视觉层给坐标，没登记固定点，
+    router 代点那一下每帧 `rejected_unregistered_action`，刷了几分钟。
+    """
+
+    def test_每一条退法都点得出去(self):
+        from wechat_helper import engine_router as er
+        from wechat_helper.runner import AutomationRunner
+        from wechat_helper.runtime import RuntimeController
+
+        controller = RuntimeController()
+        controller.start()
+        points = AutomationRunner.build(controller)._executor._click_points  # noqa: SLF001
+
+        self.assertEqual(
+            sorted({a for a in er._ESCAPE_ACTIONS.values() if a not in points}), []
+        )
+
+
 class ActionStringCollisionTests(unittest.TestCase):
     """同一个动作字符串不许被两个不同模块**各自定义**——除非显式登记为刻意共用。
 
