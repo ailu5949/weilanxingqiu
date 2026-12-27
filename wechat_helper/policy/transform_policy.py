@@ -98,8 +98,8 @@ def pick_transform_slot(
 
     - 没设主C：不变（不知道要变成谁，变了也说不出好坏）；
     - 星级读不出的不算——次数只有一两次，白用一次的代价不小；
-    - **星级相同时按合成优先级从后往前挑**（使用者 2026-10-05）：排得越靠前的越要保留
-      （如天使，辅助，除主C外最该留着），排得越靠后的越先拿去变；不在优先级里的最先变。
+    - **星级相同时按合成优先级从前往后挑**（使用者 2026-12-27）：方案里没用的排在前面、
+      要留的排在后面，先变没用的；不在优先级里的最先变。
       还并列就取下标最小的一格，固定的挑法让日志好对。
 
     `need_connected`：开着「需要相连」的英雄名（使用者 2026-10-08，雷神）。**它们里已经
@@ -115,7 +115,7 @@ def pick_transform_slot(
         return None
     顺位 = {hero: i for i, hero in enumerate(priority)}
     相连 = {hero: connected_indexes(slots, hero) for hero in need_connected}
-    best: tuple[int, int, int, int] | None = None  # (不相连, 星级, 越靠后越大的顺位, 下标)
+    best: tuple[int, int, int, int] | None = None  # (不相连, 星级, 越靠前越大, 下标)
     for index, slot in enumerate(slots):
         if eligible_indexes is not None and index not in eligible_indexes:
             continue
@@ -127,7 +127,7 @@ def pick_transform_slot(
         if not min_star <= star <= max_star or (hero, star) in reserved:
             continue
         不相连 = 0 if index in 相连.get(hero, ()) else 1
-        候选 = (不相连, star, 顺位.get(hero, len(priority)), index)
+        候选 = (不相连, star, -顺位.get(hero, -1), index)
         if best is None or 候选[:3] > best[:3]:
             best = 候选
     return None if best is None else best[3]

@@ -413,7 +413,7 @@ def describe_transform(t) -> str:
         return "变身术：不用"
     return (
         f"变身术：开，每局 {t.per_battle} 次，{t.min_star}~{t.max_star} 星"
-        "（非主C符合星级就优先变身；同星级按合成优先级从后往前变）"
+        "（非主C符合星级就优先变身；同星级按合成优先级从前往后变）"
     )
 
 

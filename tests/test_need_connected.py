@@ -108,8 +108,7 @@ class 变身术Tests(unittest.TestCase):
         self.assertEqual(self._pick(slots, need_connected=["雷神"]), 11)
 
     def test_相连排在星级与优先级之前(self):
-        """相连的 3 星雷神 与 孤立的 3 星安妮：安妮优先级更靠后本来就先变；
-        再把安妮换成孤立的 3 星雷神之外的情形——孤立者先变，哪怕优先级靠前。"""
+        """相连的 3 星雷神优先级更靠前，本来该先变；但它们连着，先变孤立的安妮。"""
         slots = _盘(s5=("雷神", 3), s6=("雷神", 3), s11=("安妮", 3))
         self.assertEqual(self._pick(slots, need_connected=["雷神"]), 11)
 
@@ -119,8 +118,8 @@ class 变身术Tests(unittest.TestCase):
 
     def test_没传时与从前一样(self):
         slots = _盘(s5=("雷神", 3), s6=("雷神", 3), s11=("安妮", 3))
-        # 优先级「从后往前变」：安妮排在雷神后面，先变安妮
-        self.assertEqual(self._pick(slots), 11)
+        # 优先级「从前往后变」：雷神排在安妮前面，先变雷神（下标最小的一只）
+        self.assertEqual(self._pick(slots), 5)
 
 
 class 配置Tests(unittest.TestCase):

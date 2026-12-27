@@ -2011,7 +2011,7 @@ class AutomationRunner:
                 eligible_indexes=eligible,
                 # 能凑成对的留给合成（场上英雄数不够、还没坐满也一样留着）。
                 reserved=pending_merge_keys(slots, self._merge_rules) | self._maybe_pair_keys(slots),
-                # 同星级按合成优先级从后往前挑：与合成读的是同一份顺序。
+                # 同星级按合成优先级从前往后挑：与合成读的是同一份顺序。
                 priority=self._merge_rules.merge_priority,
                 # 开着「需要相连」的英雄，相连的个体最后才变（与合成同一份开关）。
                 need_connected=[

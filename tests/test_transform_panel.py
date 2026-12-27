@@ -59,7 +59,7 @@ class 立绘识别Tests(unittest.TestCase):
 
 class 主线核对Tests(unittest.TestCase):
     def _台(self):
-        台 = _台(规则=MergeRules(main_carry="白蛇", merge_priority=("死亡骑士", "青蛇")))
+        台 = _台(规则=MergeRules(main_carry="白蛇", merge_priority=("青蛇", "死亡骑士")))
         台.e._transform = TransformSettings(per_battle=2, max_star=4, min_star=3)
         return 台
 

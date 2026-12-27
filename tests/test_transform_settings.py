@@ -262,7 +262,7 @@ class 自检报告Tests(unittest.TestCase):
         from wechat_helper.app import describe_transform
 
         self.assertEqual(
-            "变身术：开，每局 1 次，2~4 星（非主C符合星级就优先变身；同星级按合成优先级从后往前变）",
+            "变身术：开，每局 1 次，2~4 星（非主C符合星级就优先变身；同星级按合成优先级从前往后变）",
             describe_transform(TransformSettings(True, 1, 4, 2)),
         )
 
@@ -279,15 +279,15 @@ class 自检报告Tests(unittest.TestCase):
 
 
 class 按合成优先级挑Tests(unittest.TestCase):
-    """使用者 2026-10-05：同样能变的格子里，**合成优先级排得越靠后越先变**——排得靠前的
-    （如天使，辅助）除了主C之外最该保留。先比星级，星级相同再看优先级。"""
+    """使用者 2026-12-27：同样能变的格子里，**合成优先级排得越靠前越先变**——方案里没用的
+    排在前面、要留的排在后面，先变没用的。先比星级，星级相同再看优先级。"""
 
-    优先级 = ("河掌柜", "天使", "孙悟空", "暴风", "死亡骑士", "妲己", "强袭")
+    优先级 = ("河掌柜", "死亡骑士", "孙悟空", "暴风", "妲己", "天使", "强袭")
 
     def _挑(self, slots, **kw):
         return pick_transform_slot(slots, "强袭", min_star=3, max_star=4, priority=self.优先级, **kw)
 
-    def test_同星级先变排在后面的(self):
+    def test_同星级先变排在前面的(self):
         self.assertEqual(1, self._挑([("天使", 4), ("死亡骑士", 4)]))
         self.assertEqual(0, self._挑([("死亡骑士", 4), ("天使", 4)]))
 
