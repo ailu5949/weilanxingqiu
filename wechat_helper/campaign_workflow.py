@@ -259,6 +259,8 @@ class CampaignEngine:
         if state == STATE_BATTLE:
             return self._on_battle(battle)
         if state in UPGRADE_STATES:
+            if self._spend is not None:
+                self._spend.card_shown()
             return self._on_cards(cards)
         if state == "BOSS_CHEST":
             return self._click(ACTION_CLOSE_CHEST)
@@ -553,7 +555,6 @@ class CampaignEngine:
                 can_summon=not full and battle.can_afford_summon and self._summon_landed(),
                 can_upgrade=battle.can_afford_upgrade, has_empty=not full,
                 below_min=self._hero_count < self._rules.min_heroes_on_board,
-                heroes=self._hero_count,
                 carry_present=any(s is not None and s[0] == self._rules.main_carry for s in slots),
             )]
         if action == ACT_MERGE:

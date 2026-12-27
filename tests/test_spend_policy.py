@@ -56,40 +56,40 @@ class 分段Tests(unittest.TestCase):
         p.reset()
         self.assertEqual("铺场", p.phase)
 
-    def test_主线_招到六个就强化一次_之后间隔越来越长(self):
-        """强化费用 100、200、400…涨得比召唤快，所以两次强化之间招的次数跟着加。"""
-        p = SpendPacer(SpendSettings(opening_heroes=6))
-        开局 = [_走(p, heroes=n)[0] for n in range(6)]
-        self.assertEqual([SUMMON] * 6, 开局)
-        self.assertEqual(
-            [UPGRADE, SUMMON, UPGRADE, SUMMON, SUMMON, UPGRADE, SUMMON, SUMMON, SUMMON, UPGRADE],
-            _走(p, 10, heroes=6))
+    def test_主线_开局固定招五次_有主C买得起也不强化(self):
+        """使用者 2026-12-27：开局招 5 个之后才能强化。数的是召唤次数，不是场上人数。"""
+        p = SpendPacer(SpendSettings(opening_summons=5))
+        self.assertEqual([SUMMON] * 5 + [UPGRADE] * 3, _走(p, 8, carry_present=True))
 
-    def test_主线_间隔最多六次_主C成型后减半(self):
-        p = SpendPacer(SpendSettings(opening_heroes=6))
-        _走(p, 9, has_empty=False, can_summon=False, heroes=14)
-        self.assertEqual([SUMMON] * 6 + [UPGRADE], _走(p, 7, heroes=9))
-        p.observe(board_full=False, star=3)
-        self.assertEqual([SUMMON] * 3 + [UPGRADE], _走(p, 4, heroes=9))
+    def test_主线_没有主C只召唤不强化_主C出来才强化(self):
+        p = SpendPacer(SpendSettings(opening_summons=5))
+        self.assertEqual([SUMMON] * 12, _走(p, 12))
+        self.assertEqual([UPGRADE], _走(p, carry_present=True))
 
-    def test_主线_合成后人太少先补_没满过也会强化(self):
-        p = SpendPacer(SpendSettings(opening_heroes=6))
-        _走(p, heroes=6)
-        self.assertEqual([SUMMON], _走(p, heroes=3))
+    def test_主线_有主C但强化买不起就召唤(self):
+        p = SpendPacer(SpendSettings(opening_summons=5))
+        _走(p, 5)
+        self.assertEqual([SUMMON], _走(p, can_upgrade=False, carry_present=True))
 
-    def test_主线_该召唤但招不起_够强化就强化(self):
-        p = SpendPacer(SpendSettings(opening_heroes=6))
-        _走(p, 2, heroes=6)
-        self.assertEqual([UPGRADE], _走(p, can_summon=False, heroes=6))
+    def test_主线_招不了也没主C_有空格就等_坐满了才强化(self):
+        p = SpendPacer(SpendSettings(opening_summons=5))
+        _走(p, 5)
+        self.assertEqual([WAIT], _走(p, can_summon=False))
+        self.assertEqual([UPGRADE], _走(p, can_summon=False, has_empty=False))
 
-    def test_主线_主C在场且买得起就强化(self):
-        """使用者 2026-12-27：召唤价早超过强化了还在招。主C在场时，钱够就一定先强化。"""
-        p = SpendPacer(SpendSettings(opening_heroes=6))
-        self.assertEqual([UPGRADE] * 5, _走(p, 5, heroes=3, carry_present=True))
+    def test_主线_新的一局重新数开局(self):
+        p = SpendPacer(SpendSettings(opening_summons=5))
+        _走(p, 6, carry_present=True)
+        p.reset()
+        self.assertEqual([SUMMON], _走(p, carry_present=True))
 
-    def test_主线_主C在场但强化买不起_照原节奏(self):
-        p = SpendPacer(SpendSettings(opening_heroes=6))
-        self.assertEqual([SUMMON], _走(p, heroes=3, can_upgrade=False, carry_present=True))
+    def test_主线_连点三次强化没弹选卡就先招一次(self):
+        """实机 2026-12-27 10:30：强化没点中，每 0.7 秒点一下，连点几十下。"""
+        p = SpendPacer(SpendSettings(opening_summons=5))
+        _走(p, 5)
+        self.assertEqual([UPGRADE] * 3 + [SUMMON, UPGRADE], _走(p, 5, carry_present=True))
+        p.card_shown()
+        self.assertEqual([UPGRADE] * 3, _走(p, 3, carry_present=True))
 
     def test_合作不受主C在场影响(self):
         self.assertEqual([SUMMON], _走(SpendPacer(), carry_present=True))

@@ -36,7 +36,7 @@ import time
 from PIL import Image
 
 from wechat_helper.policy.spend_policy import (
-    CAMPAIGN_OPENING_HEROES, SpendPacer, SpendSettings, carry_star,
+    CAMPAIGN_OPENING_SUMMONS, SpendPacer, SpendSettings, carry_star,
 )
 from wechat_helper.actions import ActionExecutor, ActionIntent, ActionOutcome, ACTION_UNKNOWN_EDGE_BLANK
 from wechat_helper.board_detector import SlotState, recover_occupied_slots, slot_region_for
@@ -383,7 +383,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
             skill_priorities=config.roles[campaign_role].skill_priorities,
             merge_rules=config.roles[campaign_role].merge_rules,
             transform=config.transform,
-            spend_pacer=SpendPacer(replace(spend, opening_heroes=CAMPAIGN_OPENING_HEROES)),
+            spend_pacer=SpendPacer(replace(spend, opening_summons=CAMPAIGN_OPENING_SUMMONS)),
             # 主线的双倍是看视频那颗，只有广告会员点了能直接领。
             ad_member=config.daily_tasks.guild.ad_member,
             unknown_grace_seconds=config.unknown_grace_seconds,

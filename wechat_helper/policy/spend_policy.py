@@ -10,11 +10,9 @@
 三段里场上英雄少于下限一律先招；轮到强化而钱不够就攒着（召唤更便宜，不攒永远够不着）。
 没配主C的打法停在第 2 段。合成不归这里管。
 
-**主线／历史关卡另一套节奏**（`opening_heroes` > 0，使用者 2026-12-26）：场上到 6 个人就强化，
-之后第 n 次与第 n+1 次强化之间招 n 次（最多 6 次，主C成型后减半）。依据是实拍的费用：
-强化 100→200→400→600→1K→1.5K→1.8K→2.5K→3K，召唤最多涨到 290，两次强化之间招的次数
-跟着费用比走，钱大致对半花。不靠「招满过一次」分段——这张棋盘很少招得满。
-**主C在场且强化买得起时一律先强化**（使用者 2026-12-27），上面的节奏只在其余情况生效。
+**主线／历史关卡另一套节奏**（`opening_summons` > 0，使用者 2026-12-27）：开局固定先招 5 次；之后
+主C在场且强化买得起就强化，主C没出来只招募（合成不归这里管）、不强化。坐满招不了时才不管主C。
+连着强化 `MAX_BLIND_UPGRADES` 次都没弹出选卡面板，当作没点中，先招一次。
 """
 from __future__ import annotations
 
@@ -29,10 +27,10 @@ WAIT = "wait"
 #: 攒钱最多攒这么久就放一次召唤：强化按钮万一被特效盖住、一直读成买不起，不能就此干等。
 MAX_SAVE_SECONDS = 20.0
 
-#: 主线：场上到这么多人就开始强化。
-CAMPAIGN_OPENING_HEROES = 6
-#: 主线：两次强化之间最多招几次。
-MAX_SUMMON_GAP = 6
+#: 主线：开局固定招这么多次，之后才考虑强化。
+CAMPAIGN_OPENING_SUMMONS = 5
+#: 主线：连着点这么多次强化都没弹选卡面板，就当没点中。
+MAX_BLIND_UPGRADES = 3
 
 
 @dataclass(frozen=True)
@@ -42,8 +40,8 @@ class SpendSettings:
     summons_per_upgrade: int = 4
     #: 成型段：每强化几次召唤一次。0 = 成型后只强化。
     upgrades_per_summon: int = 3
-    #: 主线节奏的开局人数；0 = 上面那套分段节奏（合作）。
-    opening_heroes: int = 0
+    #: 主线节奏的开局召唤次数；0 = 上面那套分段节奏（合作）。
+    opening_summons: int = 0
 
 
 def carry_star(slots: Iterable, carry: str | None) -> int:
@@ -63,8 +61,7 @@ class SpendPacer:
         self.formed = False
         self._summons = 0
         self._upgrades = 0
-        self._total_upgrades = 0
-        self._opened = False
+        self._total_summons = 0
         self._saving_since: float | None = None
 
     @property
@@ -76,14 +73,11 @@ class SpendPacer:
         self.formed = self.formed or star >= self.settings.formed_star
 
     def decide(self, *, can_summon: bool, can_upgrade: bool, has_empty: bool,
-               below_min: bool, heroes: int = 0, carry_present: bool = False) -> str:
-        """`can_summon` 是「招得起且有空格」；`heroes`、`carry_present`（主C在场上）只有主线节奏用。"""
-        if self.settings.opening_heroes and carry_present and can_upgrade:
-            action = UPGRADE
-        elif self.settings.opening_heroes:
-            action = self._decide_by_count(can_summon, can_upgrade, has_empty, heroes)
-        else:
-            action = self._decide(can_summon, can_upgrade, has_empty, below_min)
+               below_min: bool, carry_present: bool = False) -> str:
+        """`can_summon` 是「招得起且有空格」；`carry_present`（主C在场上）只有主线节奏用。"""
+        if self.settings.opening_summons:
+            return self._decide_campaign(can_summon, can_upgrade, has_empty, carry_present)
+        action = self._decide(can_summon, can_upgrade, has_empty, below_min)
         if action != WAIT:
             self._saving_since = None
             return action
@@ -113,28 +107,25 @@ class SpendPacer:
                 return upgrade_or_wait
         return SUMMON if can_summon else WAIT
 
-    def _decide_by_count(self, can_summon, can_upgrade, has_empty, heroes) -> str:
-        upgrade_or_wait = UPGRADE if can_upgrade else WAIT
-        if not has_empty:
-            return upgrade_or_wait
-        opening = self.settings.opening_heroes
-        self._opened = self._opened or heroes >= opening
-        # 开局铺场；之后合成把人吃得太少了也先补回来。
-        if not self._opened or heroes < opening - 2:
-            return SUMMON if can_summon else WAIT
-        gap = min(self._total_upgrades, MAX_SUMMON_GAP)
-        if self.formed:
-            gap = (gap + 1) // 2
-        if self._summons >= gap:
-            return upgrade_or_wait
-        return SUMMON if can_summon else upgrade_or_wait
+    def _decide_campaign(self, can_summon, can_upgrade, has_empty, carry_present) -> str:
+        summon_or_wait = SUMMON if can_summon else WAIT
+        if has_empty and self._total_summons < self.settings.opening_summons:
+            return summon_or_wait
+        if can_upgrade and (carry_present or not has_empty):
+            if not (can_summon and self._upgrades >= MAX_BLIND_UPGRADES):
+                return UPGRADE
+        return summon_or_wait
+
+    def card_shown(self) -> None:
+        """弹出了选卡面板：上一下强化确实点中了。"""
+        self._upgrades = 0
 
     def note(self, action: str) -> None:
         """一次召唤／强化真的点出去了。"""
         if action == SUMMON:
             self._summons += 1
+            self._total_summons += 1
             self._upgrades = 0
         elif action == UPGRADE:
             self._upgrades += 1
-            self._total_upgrades += 1
             self._summons = 0
