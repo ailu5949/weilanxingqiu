@@ -209,6 +209,17 @@ class 分段节奏接线Tests(unittest.TestCase):
         self.assertEqual(([ACTION_UPGRADE] * 3 + [ACTION_SUMMON]) * 2, 动作)
 
 
+class 主C在场先强化接线Tests(unittest.TestCase):
+    def test_一星主C在场也先强化_不在场照旧招(self):
+        from wechat_helper.policy.spend_policy import SpendPacer, SpendSettings
+        for 英雄, 期望 in (("白蛇", ACTION_UPGRADE), ("天使", ACTION_SUMMON)):
+            with self.subTest(英雄):
+                台 = _台(规则=MergeRules(main_carry="白蛇"))
+                台.e._spend = SpendPacer(SpendSettings(opening_heroes=6), clock=lambda: 台.t)
+                盘 = _盘({0: (英雄, 1)}, 空=(7,))
+                self.assertEqual(期望, 台.名("CAMPAIGN_BATTLE", battle=盘))
+
+
 class 主线结算Tests(unittest.TestCase):
     _页 = CampaignPage(back_point=(425, 1028), double_point=(193, 1026))
 

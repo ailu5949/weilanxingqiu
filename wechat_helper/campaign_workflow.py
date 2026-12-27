@@ -554,6 +554,7 @@ class CampaignEngine:
                 can_upgrade=battle.can_afford_upgrade, has_empty=not full,
                 below_min=self._hero_count < self._rules.min_heroes_on_board,
                 heroes=self._hero_count,
+                carry_present=any(s is not None and s[0] == self._rules.main_carry for s in slots),
             )]
         if action == ACT_MERGE:
             source, target = merge.pair

@@ -82,6 +82,18 @@ class 分段Tests(unittest.TestCase):
         _走(p, 2, heroes=6)
         self.assertEqual([UPGRADE], _走(p, can_summon=False, heroes=6))
 
+    def test_主线_主C在场且买得起就强化(self):
+        """使用者 2026-12-27：召唤价早超过强化了还在招。主C在场时，钱够就一定先强化。"""
+        p = SpendPacer(SpendSettings(opening_heroes=6))
+        self.assertEqual([UPGRADE] * 5, _走(p, 5, heroes=3, carry_present=True))
+
+    def test_主线_主C在场但强化买不起_照原节奏(self):
+        p = SpendPacer(SpendSettings(opening_heroes=6))
+        self.assertEqual([SUMMON], _走(p, heroes=3, can_upgrade=False, carry_present=True))
+
+    def test_合作不受主C在场影响(self):
+        self.assertEqual([SUMMON], _走(SpendPacer(), carry_present=True))
+
     def test_主C星级(self):
         盘 = [("白蛇", 2), None, ("白蛇", None), ("天使", 4)]
         self.assertEqual(2, carry_star(盘, "白蛇"))

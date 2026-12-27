@@ -14,6 +14,7 @@
 之后第 n 次与第 n+1 次强化之间招 n 次（最多 6 次，主C成型后减半）。依据是实拍的费用：
 强化 100→200→400→600→1K→1.5K→1.8K→2.5K→3K，召唤最多涨到 290，两次强化之间招的次数
 跟着费用比走，钱大致对半花。不靠「招满过一次」分段——这张棋盘很少招得满。
+**主C在场且强化买得起时一律先强化**（使用者 2026-12-27），上面的节奏只在其余情况生效。
 """
 from __future__ import annotations
 
@@ -75,9 +76,11 @@ class SpendPacer:
         self.formed = self.formed or star >= self.settings.formed_star
 
     def decide(self, *, can_summon: bool, can_upgrade: bool, has_empty: bool,
-               below_min: bool, heroes: int = 0) -> str:
-        """`can_summon` 是「招得起且有空格」；`heroes` 是场上人数，只有主线节奏用。"""
-        if self.settings.opening_heroes:
+               below_min: bool, heroes: int = 0, carry_present: bool = False) -> str:
+        """`can_summon` 是「招得起且有空格」；`heroes`、`carry_present`（主C在场上）只有主线节奏用。"""
+        if self.settings.opening_heroes and carry_present and can_upgrade:
+            action = UPGRADE
+        elif self.settings.opening_heroes:
             action = self._decide_by_count(can_summon, can_upgrade, has_empty, heroes)
         else:
             action = self._decide(can_summon, can_upgrade, has_empty, below_min)
