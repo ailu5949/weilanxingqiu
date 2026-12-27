@@ -295,6 +295,19 @@ class 机关与宠物Tests(unittest.TestCase):
                          fire_point=(49, 781))
         self.assertEqual([None, None], 意图)
 
+    def test_保底_整局读不出波次就按开打时间估(self):
+        """使用者 2026-12-28：要个保底。开打 60 秒还一次没读到，每 25 秒算一波。"""
+        _, 意图 = self._放(秒=40.0, 帧数=4, 台={"pet_wave": 4}, wave=None,
+                         pet_name="仙人天降", pet_point=(548, 778))
+        # 进帧时刻是开打后 0、40、80、120 秒：估成第 -、-、4、5 波，连着两帧够了才放。
+        self.assertEqual([None, None, None, ACTION_PET], [i and i.action for i in 意图])
+
+    def test_保底_读到过波次就不再估(self):
+        台 = _台(秒=100.0, pet_wave=4)
+        盘 = replace(_盘(召唤=False, 强化=False), pet_name="仙人天降", pet_point=(548, 778))
+        意图 = [台.走("CAMPAIGN_BATTLE", battle=replace(盘, wave=w)) for w in (2, None, None, None)]
+        self.assertEqual([None] * 4, 意图)
+
     def test_怪物靠近才放爆燃(self):
         规则 = {"fire": SkillTrigger("怪物靠近城墙4格")}
         _, 意图 = self._放(台=规则, monsters4=3, fire_point=(49, 781))

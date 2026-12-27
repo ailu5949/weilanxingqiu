@@ -241,7 +241,7 @@ class TextRecognizer:
     def read_wave(self, frame: Image.Image, region: Region) -> int | None:
         """读主线顶部「波次: 3/10」里斜杠左边那个数。
 
-        斜杠比数字高一截（实测 17 对 13），有时切不出来、有时被认成 7，所以按高度认它；
+        斜杠比数字高一截（实测 15~17 对 13），有时切不出来、有时被认成 7，所以按高度认它；
         切不出来时靠末尾的「10」（主线一关十波）。两样都对不上就返回 ``None``。
         """
         rgb = np.asarray(frame.convert("RGB").crop(region.to_pixels(*frame.size)))
@@ -249,7 +249,7 @@ class TextRecognizer:
         if len(glyphs) < 2:
             return None
         height = glyphs[0].image.shape[0]
-        cut = next((i for i, g in enumerate(glyphs) if g.image.shape[0] >= height + 3), None)
+        cut = next((i for i, g in enumerate(glyphs) if g.image.shape[0] >= height + 2), None)
         digits = [self._match(g.image) for g in (glyphs if cut is None else glyphs[:cut])]
         if not digits or None in digits:
             return None

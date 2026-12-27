@@ -97,24 +97,28 @@ class MechanismDetector:
         gray = _gray(rgb)
         hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
 
-        clock = _glyph_score(gray, self._clock, self._clock_center) >= GLYPH_THRESHOLD
+        # 两颗图标上下次序不固定、只剩一颗时落到下面那一格，所以两个位置都找。
+        slots = (self._clock_center, self._fire_center)
+        clock_center = max(slots, key=lambda c: _glyph_score(gray, self._clock, c))
+        clock = _glyph_score(gray, self._clock, clock_center) >= GLYPH_THRESHOLD
+        fire_center = max(slots, key=lambda c: _glyph_score(gray, self._fire, c))
 
-        ring = _disc(self._fire_center, 14, 22, gray.shape)
+        ring = _disc(fire_center, 14, 22, gray.shape)
         hue, sat, val = hsv[..., 0][ring], hsv[..., 1][ring], hsv[..., 2][ring]
         reddish = float((((hue <= 25) | (hue >= 170)) & (sat > 90) & (val > 40)).mean())
-        fire_glyph = _glyph_score(gray, self._fire, self._fire_center)
+        fire_glyph = _glyph_score(gray, self._fire, fire_center)
         fire = fire_glyph >= GLYPH_THRESHOLD * 0.9 and reddish >= _RING_RED_MIN
         ready = False
         if fire and fire_glyph >= READY_MIN_GLYPH:
-            disc = _disc(self._fire_center, 0, 18, gray.shape)
+            disc = _disc(fire_center, 0, 18, gray.shape)
             ready = float((hsv[..., 2][disc] < _DARK_VALUE).mean()) <= READY_MAX_DARK
 
         return MechanismReading(
             clock_present=clock,
             fire_present=fire,
             fire_ready=ready,
-            clock_point=self._clock_center if clock else None,
-            fire_point=self._fire_center if fire else None,
+            clock_point=clock_center if clock else None,
+            fire_point=fire_center if fire else None,
             wall_hp=self._wall_hp(hsv),
         )
 

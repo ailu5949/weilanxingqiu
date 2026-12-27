@@ -24,6 +24,7 @@ from collections import Counter
 import logging
 import time
 
+from dataclasses import replace
 from wechat_helper.actions import (
     ACTION_UNKNOWN_EDGE_BLANK, ActionIntent, ActionKind, ActionOutcome,
 )
@@ -93,6 +94,9 @@ ACTION_PET = "主线宠物技能"
 SKILL_RETRY_SECONDS = 3.0
 MAX_SKILL_CLICKS = 3
 _CLOCK_NAME, _FIRE_NAME = "定格时钟", "爆燃改装"
+#: 保底：开打这么久还一次没读到波次，就按时间估（每 `WAVE_SECONDS` 秒一波，宁可估晚）。
+WAVE_FALLBACK_SECONDS = 60.0
+WAVE_SECONDS = 25.0
 #: 结算页的奖励是滚出来的，进页等一下再点。
 RESULT_SETTLE_SECONDS = 1.5
 RESULT_FALLBACK_SECONDS = 10.0
@@ -199,6 +203,8 @@ class CampaignEngine:
         self._summon_paused_at: float | None = None
         #: 机关与宠物：上一帧的读数（条件要连着两帧成立）、各自点过几下、什么时候点的。
         self._previous_battle: CampaignBattle | None = None
+        self._battle_since: float | None = None
+        self._wave_seen = False
         self._skill_clicks: Counter = Counter()
         self._skill_at: dict[str, float] = {}
         self._pending_skill = ""
@@ -572,6 +578,7 @@ class CampaignEngine:
 
     def _skill_intent(self, battle: CampaignBattle) -> ActionIntent | None:
         """机关技能与宠物。条件要连着两帧成立：波次偶尔读错、特效偶尔像怪，都只闪一帧。"""
+        battle = self._estimate_wave(battle)
         previous, self._previous_battle = self._previous_battle, battle
         if previous is None:
             return None
@@ -605,6 +612,19 @@ class CampaignEngine:
         ):
             return release(ACTION_PET, battle.pet_name, battle.pet_point, f"第 {wave} 波起全放")
         return None
+
+    def _estimate_wave(self, battle: CampaignBattle) -> CampaignBattle:
+        """读到过波次就只认读数（读不出的帧多半是被面板压暗了）。"""
+        now = self._clock()
+        if self._battle_since is None:
+            self._battle_since = now
+        self._wave_seen = self._wave_seen or battle.wave is not None
+        elapsed = now - self._battle_since
+        if self._wave_seen or elapsed < WAVE_FALLBACK_SECONDS:
+            return battle
+        if self._previous_battle is None or self._previous_battle.wave is None:
+            logger.warning("主线：开打 %d 秒还读不出波次，机关与宠物改按时间估", int(elapsed))
+        return replace(battle, wave=1 + int(elapsed // WAVE_SECONDS))
 
     def _pick_transform(self, battle, previous, slots) -> ActionIntent | None:
         """挑一格符合星级设置的非主C点开。只认连着两帧读到一样的，不靠记忆花次数。"""

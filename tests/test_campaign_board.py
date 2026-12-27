@@ -78,6 +78,13 @@ class 读数Tests(unittest.TestCase):
             with self.subTest(格=格):
                 self.assertEqual(("妲己", 星), slots[格 - 1])
 
+    def test_实机读出波次_两颗机关上下位置互换也认得(self):
+        """实机 2026-12-28：斜杠只高 2 像素，波次整行读不出；爆燃在上、时钟在下，按固定位置认反了。"""
+        盘 = self.d.battle(_开("战斗_519_三星妲己"))
+        self.assertEqual((6, (49, 693), (49, 781)), (盘.wave, 盘.fire_point, 盘.clock_point))
+        盘 = self.d.battle(_开("战斗_第5波_只剩爆燃"))
+        self.assertEqual((5, (49, 781), None), (盘.wave, 盘.fire_point, 盘.clock_point))
+
     def test_红色箱体不是红点(self):
         """实机 2026-12-27：269 关第二个宝箱是红色的、血量没达成，曾被当成红点去点，弹出说明框后认不出而暂停。"""
         self.assertEqual((), self.d.page(_开("选关列表_红宝箱未达成"), "CAMPAIGN_LIST").chest_points)
