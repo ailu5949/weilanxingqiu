@@ -2758,7 +2758,8 @@ class TeamWorkflowEngine:
             state_version=self._state_version,
             confidence=confidence,
             point=point,
-            reason=f"变身术：先点格{battle.transform_slot}符合星级设置的非主C",
+            reason=(f"变身术：先点格{battle.transform_slot}符合星级设置的非主C"
+                    f"（认为是{battle.transform_hero}）"),
         )
 
     def _decide_hero_detail(
@@ -2790,7 +2791,8 @@ class TeamWorkflowEngine:
                     state_version=self._state_version,
                     confidence=confidence,
                     point=point,
-                    reason=f"变身术第 {session.transforms_used + 1} 次",
+                    reason=(f"变身术第 {session.transforms_used + 1} 次：打算变{planned}，"
+                            f"面板立绘认出 {hero_detail.hero or '认不出'}"),
                 )
             session.transform_waited += 1
             if session.transform_waited < TRANSFORM_WAIT_FRAMES:

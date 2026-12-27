@@ -29,6 +29,8 @@ MAX_SAVE_SECONDS = 20.0
 
 #: 主线：开局固定招这么多次，之后才考虑强化。
 CAMPAIGN_OPENING_SUMMONS = 5
+#: 点召唤后这么快就弹出选卡面板，按「这一下没点上」算。
+SWALLOWED_SECONDS = 1.5
 #: 主线：连着点这么多次强化都没弹选卡面板，就当没点中。
 MAX_BLIND_UPGRADES = 3
 
@@ -62,6 +64,7 @@ class SpendPacer:
         self._summons = 0
         self._upgrades = 0
         self._total_summons = 0
+        self._summoned_at: float | None = None
         self._saving_since: float | None = None
 
     @property
@@ -117,15 +120,25 @@ class SpendPacer:
         return summon_or_wait
 
     def card_shown(self) -> None:
-        """弹出了选卡面板：上一下强化确实点中了。"""
+        """弹出了选卡面板：上一下强化确实点中了。
+
+        刚点完召唤就弹面板，那一下多半被弹出中的面板吞掉了（实机 2026-12-27：开局只
+        召出 4 个就去强化，而强化要召满 5 次才能用），开局计数里不算它。算少了只是
+        多招一次。
+        """
         self._upgrades = 0
+        if self._summoned_at is not None and self._clock() - self._summoned_at <= SWALLOWED_SECONDS:
+            self._total_summons -= 1
+        self._summoned_at = None
 
     def note(self, action: str) -> None:
         """一次召唤／强化真的点出去了。"""
         if action == SUMMON:
             self._summons += 1
             self._total_summons += 1
+            self._summoned_at = self._clock()
             self._upgrades = 0
         elif action == UPGRADE:
+            self._summoned_at = None
             self._upgrades += 1
             self._summons = 0

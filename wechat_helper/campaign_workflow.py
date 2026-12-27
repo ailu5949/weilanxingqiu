@@ -631,13 +631,15 @@ class CampaignEngine:
         self._transform_mismatch = 0
         logger.info("主线变身目标：格%d %s%d星", slot + 1, hero, star)
         return self._click(ACTION_PICK_HERO, point=battle.slot_points[slot],
-                           reason="变身术：先点这一格")
+                           reason=f"变身术：打算变格{slot + 1} {hero}{star}星；场上 " + "、".join(
+                               f"{i + 1}:{s[0]}{s[1] or '?'}" for i, s in enumerate(slots) if s))
 
     def _await_transform(self, panel) -> ActionIntent | None:
         point = getattr(panel, "button_point", None)
         if point is not None:
             if not panel_disagrees(panel, self._transform_hero):
-                return self._click(ACTION_TRANSFORM, point=point)
+                return self._click(ACTION_TRANSFORM, point=point, reason=(
+                    f"打算变{self._transform_hero}，面板立绘认出 {getattr(panel, 'hero', None) or '认不出'}"))
             # 面板刚弹出时立绘可能还没画全，连着两帧对不上才算数。
             self._transform_mismatch += 1
             if self._transform_mismatch < 2:

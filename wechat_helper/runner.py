@@ -65,6 +65,7 @@ from wechat_helper.vision import REFERENCE_CLIENT_SIZE
 from wechat_helper.team_workflow import UPGRADE_STATES as _UPGRADE_STATES
 from wechat_helper.team_workflow import UPGRADE_NO_REFRESH_STATE, UPGRADE_REFRESH_ANCHORS
 from wechat_helper.team_workflow import ACTION_MERGE, ACTION_PICK_HERO, ACTION_TRANSFORM, ACTION_COPY_LOKI
+from wechat_helper.transform_snapshots import TransformSnapshots
 from wechat_helper.policy.loki_policy import CopyFeedback, pick_copy_pair
 from wechat_helper.loki_detector import COPY_SOURCE_INDEX, COPY_SOURCE_MATCH_THRESHOLD, copy_source_region
 from wechat_helper.battle_review import BattleReview
@@ -456,6 +457,7 @@ class AutomationRunner:
         unknown_capture_dir=None,
         invite_capture_dir=None,
         anomaly_archive=None,
+        transform_shots=None,
         ticket_detector=None,
         reforge_detector=None,
         transform_detector=None,
@@ -603,6 +605,8 @@ class AutomationRunner:
         #: 看见的是什么」，而后者才是唯一能分辨病因的东西（2026-08-10 14:32 的
         #: 「风如刀刃」——模板库里有、留一法也认得出，剩下的可能全都要看那一帧）。
         self._archive = anomaly_archive
+        #: 变身现场留图（`transform_snapshots.TransformSnapshots`）。`None` = 不留。
+        self._transform_shots = transform_shots
         #: 上一帧是不是已经在战斗外。**边沿触发**用，别每帧重置名额。
         #:
         #: 「一局」的边界取「回到大厅／主城那一下」，不取「进入 BATTLE 那一下」
@@ -1103,6 +1107,7 @@ class AutomationRunner:
             # 目录：它每局最多四张、另有滚动上限，没有代价，而多一个开关就多一处
             # 能关错，且关掉之后下次出问题照样只剩「认不出」三个字。
             anomaly_archive=AnomalyArchive(root=Path(config.cache_dir) / "待处理"),
+            transform_shots=TransformSnapshots(Path(config.cache_dir) / "变身现场"),
             # 合作券（队长票）那道闸。**三样必须一起给**：识别器、两个角色的
             # 整套设置、能不能降级——只给一部分的表现是「读了不用」或「换了
             # 路线没换打法」，两种都不报错。
@@ -1232,6 +1237,8 @@ class AutomationRunner:
 
         self._log_state_change(state, detection.confidence)
         self._start_archive_round(state)
+        if self._transform_shots is not None:
+            self._transform_shots.observe(state)
         self._check_captain_tickets(frame, state)
         self._check_role_limits(state)
 
@@ -1629,6 +1636,8 @@ class AutomationRunner:
         outcome = self._executor.execute(intent)
         self._engine.notify_result(intent, outcome)
         self._on_action_result(intent, outcome)
+        if self._transform_shots is not None:
+            self._transform_shots.record(frame, intent, outcome)
         self._log_outcome(intent, outcome)
 
         return TickReport(
