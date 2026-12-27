@@ -71,6 +71,13 @@ class 读数Tests(unittest.TestCase):
         self.assertTrue(points)
         self.assertTrue(all(x <= 440 for x, _ in points), points)
 
+    def test_三星妲己认得出(self):
+        """实机 2026-12-27：主线模板缺 3 星妲己，三组 3 星认不出或读成 2 星，永远不合。第 3 格取材，第 11 格留出；第 6 格是 2 星。"""
+        slots = self.d.battle(_开("战斗_519_三星妲己")).slots
+        for 格, 星 in ((3, 3), (11, 3), (6, 2)):
+            with self.subTest(格=格):
+                self.assertEqual(("妲己", 星), slots[格 - 1])
+
     def test_红色箱体不是红点(self):
         """实机 2026-12-27：269 关第二个宝箱是红色的、血量没达成，曾被当成红点去点，弹出说明框后认不出而暂停。"""
         self.assertEqual((), self.d.page(_开("选关列表_红宝箱未达成"), "CAMPAIGN_LIST").chest_points)
