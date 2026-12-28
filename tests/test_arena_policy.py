@@ -15,14 +15,19 @@ import unittest
 from wechat_helper.policy import arena_policy as ap
 
 
-def _pick(policy, *, quick_left=False, quick_right=False):
-    return policy.on_pick_page(quick_left=quick_left, quick_right=quick_right)
+def _pick(policy, *, quick_left=False, quick_middle=False, quick_right=False):
+    return policy.on_pick_page(
+        quick_left=quick_left, quick_middle=quick_middle, quick_right=quick_right)
 
 
 class 快速战斗Tests(unittest.TestCase):
     def test_有快速战斗就点_左边优先(self):
         p = ap.OpponentPicker(quick_battle=True)
         self.assertEqual(ap.PICK_QUICK_LEFT, _pick(p, quick_left=True, quick_right=True))
+
+    def test_左边没有而中间有_打中间(self):
+        p = ap.OpponentPicker(quick_battle=True)
+        self.assertEqual(ap.PICK_QUICK_MIDDLE, _pick(p, quick_middle=True, quick_right=True))
 
     def test_没换满五次_右侧有快速战斗也不点_换一批(self):
         """右侧加分太低（使用者 2026-10-07）：没换满 5 次，不管他有没有快速战斗都不打。"""

@@ -33,7 +33,7 @@ ACTION_BUY_CANCEL = "竞技券购买取消"
 ACTION_REWARD_BLANK = "竞技场恭喜获得空白处"
 ACTION_START_MATCH = "竞技场开始匹配"
 ACTION_REFRESH = "竞技场换一批"
-ACTION_QUICK = ("竞技场快速战斗左", "竞技场快速战斗右")
+ACTION_QUICK = ("竞技场快速战斗左", "竞技场快速战斗右", "竞技场快速战斗中")
 ACTION_OPPONENT = {"左": "竞技场对手左", "中": "竞技场对手中", "右": "竞技场对手右"}
 ACTION_QUICK_CONFIRM = "竞技场快速战斗确定"
 ACTION_CONFIRM_FIGHT = "竞技场确认战斗"
@@ -180,11 +180,15 @@ class ArenaBattleFlow:
         return 点(ACTION_CLOSE_TICKETS)
 
     def _on_pick(self, snap: ArenaSnapshot, 点) -> ActionIntent:
-        choice = self.picker.on_pick_page(quick_left=snap.quick_left, quick_right=snap.quick_right)
+        choice = self.picker.on_pick_page(
+            quick_left=snap.quick_left, quick_middle=snap.quick_middle,
+            quick_right=snap.quick_right)
         if choice == ap.PICK_QUICK_LEFT:
             return 点(ACTION_QUICK[0])
         if choice == ap.PICK_QUICK_RIGHT:
             return 点(ACTION_QUICK[1])
+        if choice == ap.PICK_QUICK_MIDDLE:
+            return 点(ACTION_QUICK[2])
         if choice == ap.PICK_REFRESH:
             return 点(ACTION_REFRESH)
         side = {ap.PICK_INSPECT_MIDDLE: "中", ap.PICK_INSPECT_LEFT: "左", ap.PICK_INSPECT_RIGHT: "右"}[choice]

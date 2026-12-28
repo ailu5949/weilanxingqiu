@@ -56,6 +56,16 @@ class 快速战斗按钮Tests(unittest.TestCase):
                 self.assertIn(s.quick_right, (True, False))
 
 
+    def test_中间那张也能快速战斗(self):
+        """使用者 2026-12-28：中间明明能快速战斗，却只打左边。"""
+        s = self.d.detect(_图("选择对手_三个都能快速战斗.png"), "ARENA_PICK_OPPONENT")
+        self.assertEqual((True, True, True), (s.quick_left, s.quick_middle, s.quick_right))
+
+    def test_中间是绿剑不算(self):
+        s = self.d.detect(_图("点击匹配会匹配到三个人，三个人战力都不同，加分也不同.png"), "ARENA_PICK_OPPONENT")
+        self.assertFalse(s.quick_middle)
+
+
 class 战力Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

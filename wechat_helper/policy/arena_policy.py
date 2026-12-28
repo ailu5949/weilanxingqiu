@@ -12,6 +12,7 @@ MAX_REFRESHES = 5
 
 PICK_QUICK_LEFT = "快速战斗左"
 PICK_QUICK_RIGHT = "快速战斗右"
+PICK_QUICK_MIDDLE = "快速战斗中"
 PICK_REFRESH = "换一批"
 PICK_INSPECT_MIDDLE = "点开中间"
 PICK_INSPECT_LEFT = "点开左侧"
@@ -52,10 +53,13 @@ class OpponentPicker:
         #: 找快速战斗那一段结束了没有（换满 5 次）。
         self._quick_exhausted = not quick_battle
 
-    def on_pick_page(self, *, quick_left: bool, quick_right: bool) -> str:
+    def on_pick_page(self, *, quick_left: bool, quick_right: bool,
+                     quick_middle: bool = False) -> str:
         if not self._quick_exhausted:
             if quick_left:
                 return PICK_QUICK_LEFT
+            if quick_middle:
+                return PICK_QUICK_MIDDLE
             # 最右侧那位加分太低（使用者 2026-10-07）：没换满 5 次之前，不管他有没有快速战斗
             # 一律不打，宁可换一批；换满之后才允许打右侧（含快速战斗）。
             if quick_right and self.refreshes >= MAX_REFRESHES:

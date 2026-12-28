@@ -8,7 +8,7 @@ runner 统一换算回实际客户区（`_scale_points`）。
 | 页面 | 读什么 |
 |---|---|
 | ARENA_TICKET_PANEL | 前三行（消耗 50/100/150 体力）哪几行有黄色「领取」；第四行（钻石买票）在不在 |
-| ARENA_PICK_OPPONENT | 左／右卡片底下是不是蓝色的「快速战斗」（中间那张永远是绿色剑） |
+| ARENA_PICK_OPPONENT | 三张卡片底下是不是蓝色的「快速战斗」（绿色剑＝没有） |
 | ARENA_CONFIRM | 上面对手、下面自己的战力数字（黄字深描边——游戏里第四套数字样式） |
 | ARENA_BATTLE | 强化／召唤的价格是不是红字（红 = 买不起，与合作副本同一个判据） |
 | ARENA_VICTORY | 「返回」在哪：上面多一块「输出统计」时两个按钮整体往下挪约 11% |
@@ -35,8 +35,8 @@ _TICKET_BUTTON_HALF_H = 16
 #: 黄色按钮的像素占比至少这么多才算「领取」（已领取是绿框白底，0/50 是深色字）。
 _YELLOW_MIN = 0.35
 
-#: 选择对手：左／右卡片底下那颗圆钮的中心。
-QUICK_CENTERS = ((107, 847), (491, 847))
+#: 选择对手：左／中／右卡片底下那颗圆钮的中心。中间那张卡整体抬高一截。
+QUICK_CENTERS = ((107, 847), (299, 795), (491, 847))
 _QUICK_HALF = 28
 _BLUE_MIN = 0.35
 
@@ -65,6 +65,7 @@ class ArenaSnapshot:
     claimable_rows: tuple[int, ...] = ()
     buy_available: bool = False
     quick_left: bool = False
+    quick_middle: bool = False
     quick_right: bool = False
     enemy_power: int | None = None
     my_power: int | None = None
@@ -152,11 +153,11 @@ class ArenaDetector:
                 buy_available=ratios[3] >= _YELLOW_MIN,
             )
         if state == "ARENA_PICK_OPPONENT":
-            left, right = (
+            left, middle, right = (
                 _blue_ratio(rgb[y - _QUICK_HALF : y + _QUICK_HALF, x - _QUICK_HALF : x + _QUICK_HALF]) >= _BLUE_MIN
                 for x, y in QUICK_CENTERS
             )
-            return ArenaSnapshot(quick_left=left, quick_right=right)
+            return ArenaSnapshot(quick_left=left, quick_middle=middle, quick_right=right)
         if state == "ARENA_CONFIRM":
             return ArenaSnapshot(
                 enemy_power=self._read_power(f, _ENEMY_POWER_BOX),
