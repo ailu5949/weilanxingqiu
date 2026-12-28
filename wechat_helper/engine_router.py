@@ -491,6 +491,12 @@ class EngineRouter:
         # 而有邀请可接的那一帧本来就不该去绕道。
         # 每帧从头算：交接标识只对产生它的那一帧有效，留到下一帧就成了旧标签。
         self._handoff = None
+        # 认得出的页面交给别的引擎处理时，合作引擎看不到它、「认不出」的起点会一直
+        # 留着，下一段过场一露面就超过宽限（实机 2026-12-28，招募途中 13 秒就暂停）。
+        if state != UNKNOWN_STATE:
+            clear = getattr(self._team, "note_recognised", None)
+            if clear is not None:
+                clear()
 
         # 被顶号／登录页排在**最前面**：那时游戏根本不在游戏里，别的引擎都没有意义。
         if self._relogin is not None:
@@ -512,7 +518,7 @@ class EngineRouter:
                 return None
             if state in DRUM_STATES or (
                 self._drum.active and not self._drum.done and state in _DRUM_ENTRY
-            ):
+            ) or (state == UNKNOWN_STATE and self._drum.expects_unknown):
                 return self._step_drum(state, confidence, drum_page)
 
         if self._campaign is not None:
@@ -649,6 +655,10 @@ class EngineRouter:
         if intent is not None:
             self._handoff = (intent.state, intent.state_version)
             self._drum_intent = self._handoff_key(intent)
+        if self._drum.stuck:
+            self._drum.stuck = False
+            if self._controller is not None:
+                self._controller.pause("pause_unknown_state")
         return intent
 
     # ------------------------------------------------------- 主线历史关卡

@@ -14,12 +14,15 @@ from types import SimpleNamespace
 from PIL import Image, ImageDraw
 
 from tests._live_config import live_user_payload
-from wechat_helper.actions import ActionIntent, ActionOutcome
+from wechat_helper.actions import ACTION_UNKNOWN_EDGE_BLANK, ActionIntent, ActionOutcome
 from wechat_helper.config import ConfigError, MiscTaskSettings, load_runtime_config
 from wechat_helper.daily_workflow import ACTION_BACK_ARROW, ACTION_NAV_TERRITORY
 from wechat_helper import drum_workflow as drum
 from wechat_helper.drum_detector import DrumDetector, DrumSnapshot
 from wechat_helper.engine_router import EngineRouter
+from wechat_helper.page_signatures import UNKNOWN_STATE
+from wechat_helper.runtime import RuntimeController, RuntimeState
+from wechat_helper.team_workflow import TeamWorkflowEngine
 from wechat_helper.page_signatures import (
     AnchorPageClassifier, build_anchor_matcher, load_page_signatures,
 )
@@ -268,6 +271,73 @@ class 分派Tests(unittest.TestCase):
         router.notify_result(intent, ActionOutcome.EXECUTED)
 
         self.assertEqual(1, self.engine.clicks_without_progress)
+
+
+class 过场Tests(unittest.TestCase):
+    """实机 2026-12-28 09:10：「累计获得」飞卡过场认不出，13 秒就暂停了。"""
+
+    def setUp(self):
+        self.clock = _Clock()
+        self.controller = RuntimeController()
+        self.controller.start()
+        self.team = TeamWorkflowEngine(controller=self.controller, clock=self.clock)
+        self.engine = drum.DrumRecruitEngine(enabled=True, clock=self.clock)
+        self.router = EngineRouter(
+            team_engine=self.team,
+            daily_engine=SimpleNamespace(arena_enabled=False),
+            settings=SimpleNamespace(enabled=False, startup_first=False),
+            coop_enabled=True,
+            drum_engine=self.engine,
+            controller=self.controller,
+            today=lambda: date(2026, 12, 28),
+        )
+
+    def _步(self, state, 秒=1.0, enough=None):
+        self.clock.now += 秒
+        page = None if enough is None else DrumSnapshot(enough)
+        confidence = 0.0 if state == UNKNOWN_STATE else 0.95
+        return self.router.step(state, confidence, drum_page=page)
+
+    def _招一次(self):
+        intent = self._步("SHOP_RECRUIT", enough=True)
+        self.router.notify_result(intent, ActionOutcome.EXECUTED)
+
+    def test_招募途中的过场只等不点(self):
+        self._招一次()
+        self._步("DRUM_ANIMATION")
+        for _ in range(15):
+            self.assertIsNone(self._步(UNKNOWN_STATE))
+        self.assertIs(RuntimeState.RUNNING, self.controller.state)
+
+        intent = self._步("DRUM_RESULT", enough=True)
+        self.assertEqual(drum.ACTION_DRUM_AGAIN, intent.action)
+
+    def test_过场计时每段各算各的(self):
+        self._招一次()
+        for _ in range(3):
+            for _ in range(15):
+                self._步(UNKNOWN_STATE)
+            self._步("DRUM_ANIMATION")
+        self.assertIs(RuntimeState.RUNNING, self.controller.state)
+
+    def test_过场太久先点上边缘_再不行就暂停(self):
+        self._招一次()
+        self._步(UNKNOWN_STATE)
+        intent = self._步(UNKNOWN_STATE, drum.UNKNOWN_CLICK_SECONDS)
+        self.assertEqual(ACTION_UNKNOWN_EDGE_BLANK, intent.action)
+        self.assertEqual((intent.state, intent.state_version),
+                         (self.router.current_state, self.router.state_version))
+
+        self._步(UNKNOWN_STATE, drum.UNKNOWN_PAUSE_SECONDS)
+        self.assertIs(RuntimeState.PAUSED, self.controller.state)
+
+    def test_别的引擎处理过认得出的页面_合作的未知计时要清零(self):
+        self.engine.finish("测试")
+        self._步("HOME")
+        self._步(UNKNOWN_STATE)
+        self._步("SHOP_RECRUIT", 30.0)
+        self._步(UNKNOWN_STATE)
+        self.assertIs(RuntimeState.RUNNING, self.controller.state)
 
 
 class 接线Tests(unittest.TestCase):

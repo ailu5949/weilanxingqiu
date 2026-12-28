@@ -1384,6 +1384,11 @@ class TeamWorkflowEngine:
         )
         self.reset_session()
 
+    def note_recognised(self) -> None:
+        """认出了页面：「认不出」的宽限与保底次数重新算。"""
+        self._unknown_since = None
+        self._edge_recovery.reset()
+
     def _handle_unknown_state(self) -> ActionIntent | None:
         """未知页先等连续四帧，再尝试最多两次上边缘恢复，超时仍暂停。
 

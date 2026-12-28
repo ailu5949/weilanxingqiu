@@ -11,9 +11,15 @@ from __future__ import annotations
 import logging
 import time
 
-from wechat_helper.actions import ActionIntent, ActionKind, ActionOutcome
+from wechat_helper.actions import (
+    ACTION_UNKNOWN_EDGE_BLANK,
+    ActionIntent,
+    ActionKind,
+    ActionOutcome,
+)
 from wechat_helper.daily_workflow import ACTION_BACK_ARROW, ACTION_NAV_TERRITORY
 from wechat_helper.drum_detector import DrumSnapshot
+from wechat_helper.page_signatures import UNKNOWN_STATE
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +49,11 @@ CLICK_SETTLE_SECONDS = 3.0
 MAX_FRUITLESS_CLICKS = 3
 #: 券数连着几帧读不出就收手。
 MAX_UNREADABLE_FRAMES = 3
+#: 招募途中的过场（飞卡、弹道具）认不出是常态，先安静等这么久，之后才点上边缘空白。
+UNKNOWN_CLICK_SECONDS = 20.0
+#: 点过空白仍认不出，从头算起到这个时长就暂停。
+UNKNOWN_PAUSE_SECONDS = 45.0
+MAX_EDGE_CLICKS = 2
 
 
 class DrumRecruitEngine:
@@ -63,6 +74,16 @@ class DrumRecruitEngine:
         self._clicked_at: float | None = None
         self.clicks_without_progress = 0
         self._unreadable = 0
+        #: 最后一个认得出的页面；是招募这几页时，接着认不出的画面归本引擎。
+        self._last_page = ""
+        self._unknown_since: float | None = None
+        self._edge_clicks = 0
+        #: 过场久到该暂停了，由路由取走。
+        self.stuck = False
+
+    @property
+    def expects_unknown(self) -> bool:
+        return self.active and self._last_page in DRUM_STATES
 
     @property
     def active(self) -> bool:
@@ -82,6 +103,10 @@ class DrumRecruitEngine:
         self.done = True
 
     def observe(self, state: str) -> None:
+        if state != UNKNOWN_STATE:
+            self._last_page = state
+            self._unknown_since = None
+            self._edge_clicks = 0
         if self.done and state in ("HOME", "MAIN_CITY"):
             self._finished = True
 
@@ -92,6 +117,10 @@ class DrumRecruitEngine:
             self._state = state
             self._state_version += 1
         self.observe(state)
+        if state == UNKNOWN_STATE:
+            # 点完画面变了，说明那一下起了作用。
+            self.clicks_without_progress = 0
+            return self._wait_unknown()
         if state == STATE_ANIMATION or (state == STATE_RESULT and previous == STATE_SHOP):
             self.clicks_without_progress = 0
         if confidence < self._min_confidence:
@@ -114,6 +143,22 @@ class DrumRecruitEngine:
             return self._click(ACTION_NAV_TERRITORY, state, confidence)
         if state in ENTRY_STATES:
             return self._click(ACTION_BACK_ARROW, state, confidence)
+        return None
+
+    def _wait_unknown(self) -> ActionIntent | None:
+        now = self._clock()
+        if self._unknown_since is None:
+            self._unknown_since = now
+        waited = now - self._unknown_since
+        if waited >= UNKNOWN_PAUSE_SECONDS:
+            # 清掉起点：人处理完再按开始时重新计时。
+            self._unknown_since = None
+            self._edge_clicks = 0
+            self.stuck = True
+            return None
+        settled = self._clicked_at is None or now - self._clicked_at >= CLICK_SETTLE_SECONDS
+        if waited >= UNKNOWN_CLICK_SECONDS and self._edge_clicks < MAX_EDGE_CLICKS and settled:
+            return self._click(ACTION_UNKNOWN_EDGE_BLANK, UNKNOWN_STATE, 0.0)
         return None
 
     def _recruit(self, state: str, confidence: float,
@@ -147,5 +192,7 @@ class DrumRecruitEngine:
         if outcome not in (ActionOutcome.EXECUTED, ActionOutcome.DRY_RUN):
             return
         self._clicked_at = self._clock()
+        if intent.action == ACTION_UNKNOWN_EDGE_BLANK:
+            self._edge_clicks += 1
         if intent.action in (ACTION_DRUM, ACTION_DRUM_AGAIN):
             self.clicks_without_progress += 1
