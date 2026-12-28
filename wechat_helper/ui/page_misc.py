@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""杂项任务页：`config/用户设置.json` 的「杂项任务」一节。目前只有「图腾洗炼」。
+"""杂项任务页：`config/用户设置.json` 的「杂项任务」一节：「擂鼓招募」与停用的「图腾洗炼」。
 
 结构照日常任务页的写法：页头一个总开关（对应「杂项任务 → 启用」），下面是
 「图腾洗炼」自己的子开关，再往下是洗炼位置 / 洗炼目标 / 目标判定三组选择。
@@ -61,14 +61,15 @@ from wechat_helper.ui.switch import Switch
 
 _SECTION = "杂项任务"
 _REFORGE = "图腾洗炼"
+_DRUM = "擂鼓招募"
 _LABEL_WIDTH = 90
 
-_TOP_HINT = (
-    "开着时本次运行会跳过合作模式（当队长/当队员/接受战斗邀请都不走）。"
-    "与日常任务并列，可以只开其中一个。"
+_TOP_HINT = "与日常任务并列，不分角色。"
+_DRUM_HINT = (
+    "首页 → 商城 → 擂鼓招募，一直招到招募券不足 10 张（每次花 10 张），再做别的功能。"
 )
 
-_RETIRED_NOTICE = "官方已改版，图腾洗炼已停用。配置里开着也一律按关闭处理，这一页不能再选。"
+_RETIRED_NOTICE = "官方已改版，图腾洗炼已停用。配置里开着也一律按关闭处理。"
 
 _REFORGE_NOTE = (
     "进度只记在内存，重启会把每个勾中的部位重看一遍（已达成的直接跳过，"
@@ -99,22 +100,6 @@ class MiscPage(QWidget):
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(10)
 
-        # 图腾洗炼已停用（`config.TOTEM_REFORGE_RETIRED`）：顶上写明，下面整页置灰。
-        # 置灰的是**一个外壳**而不是逐个控件，接线照旧——恢复时只改那个常量。
-        self._retired_notice = QLabel(_RETIRED_NOTICE if TOTEM_REFORGE_RETIRED else "")
-        self._retired_notice.setProperty("role", "error")
-        self._retired_notice.setWordWrap(True)
-        self._retired_notice.setVisible(TOTEM_REFORGE_RETIRED)
-        outer.addWidget(self._retired_notice)
-
-        self._shell = QWidget()
-        shell_box = QVBoxLayout(self._shell)
-        shell_box.setContentsMargins(0, 0, 0, 0)
-        shell_box.setSpacing(10)
-        outer.addWidget(self._shell)
-        outer.addStretch(1)
-        outer = shell_box
-
         head = QHBoxLayout()
         title = QLabel("启用杂项任务")
         title.setProperty("role", "group")
@@ -136,9 +121,31 @@ class MiscPage(QWidget):
         body_box = QVBoxLayout(self._body)
         body_box.setContentsMargins(0, 4, 0, 0)
         body_box.setSpacing(10)
-        body_box.addWidget(self._build_reforge_group())
+        drum_row = QHBoxLayout()
+        drum_title = QLabel(_DRUM)
+        drum_title.setProperty("role", "group")
+        drum_row.addWidget(drum_title)
+        self._drum_enabled = Switch()
+        self._drum_enabled.toggled.connect(self._on_drum_toggled)
+        drum_row.addWidget(self._drum_enabled)
+        drum_row.addStretch(1)
+        body_box.addLayout(drum_row)
+        drum_hint = QLabel(_DRUM_HINT)
+        drum_hint.setProperty("role", "dim")
+        drum_hint.setWordWrap(True)
+        body_box.addWidget(drum_hint)
+
+        # 图腾洗炼已停用（`config.TOTEM_REFORGE_RETIRED`）：写明并整组置灰。
+        self._retired_notice = QLabel(_RETIRED_NOTICE if TOTEM_REFORGE_RETIRED else "")
+        self._retired_notice.setProperty("role", "error")
+        self._retired_notice.setWordWrap(True)
+        self._retired_notice.setVisible(TOTEM_REFORGE_RETIRED)
+        body_box.addWidget(self._retired_notice)
+        group = self._build_reforge_group()
+        group.setEnabled(not TOTEM_REFORGE_RETIRED)
+        body_box.addWidget(group)
         outer.addWidget(self._body)
-        self._shell.setEnabled(not TOTEM_REFORGE_RETIRED)
+        outer.addStretch(1)
 
     def _build_reforge_group(self) -> QWidget:
         holder = QWidget()
@@ -293,6 +300,8 @@ class MiscPage(QWidget):
         try:
             self._enabled.setChecked(bool(section.get("启用", False)))
             self._reforge_enabled.setChecked(bool(reforge.get("启用", False)))
+            drum = section.get(_DRUM)
+            self._drum_enabled.setChecked(bool(isinstance(drum, dict) and drum.get("启用")))
             selected_slots = set(reforge.get("洗炼位置", []))
             for name, box in self._slot_boxes.items():
                 box.setChecked(name in selected_slots)
@@ -358,6 +367,14 @@ class MiscPage(QWidget):
         self._section()["启用"] = on
         self.changed.emit()
 
+    def _on_drum_toggled(self, on: bool) -> None:
+        if self._loading:
+            return
+        section = self._section()
+        section.setdefault("启用", self._enabled.isChecked())
+        section[_DRUM] = {"启用": on}
+        self.changed.emit()
+
     def _on_reforge_toggled(self, on: bool) -> None:
         self._refresh_body_enabled()
         if self._loading:
@@ -403,6 +420,12 @@ class MiscPage(QWidget):
 
     def enabled_switch(self) -> Switch:
         return self._enabled
+
+    def drum_switch(self) -> Switch:
+        return self._drum_enabled
+
+    def set_drum_enabled(self, on: bool) -> None:
+        self._drum_enabled.setChecked(on)
 
     def reforge_switch(self) -> Switch:
         return self._reforge_enabled

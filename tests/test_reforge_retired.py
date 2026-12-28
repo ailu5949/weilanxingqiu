@@ -123,7 +123,7 @@ class 自检报告Tests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_QT, "需要 PySide6")
-class 界面整页置灰Tests(unittest.TestCase):
+class 界面洗炼置灰Tests(unittest.TestCase):
     def setUp(self) -> None:
         from wechat_helper.config_io import load_document
         from wechat_helper.ui.page_misc import MiscPage
@@ -137,12 +137,12 @@ class 界面整页置灰Tests(unittest.TestCase):
     def test_顶部写明已停用(self):
         self.assertIn("图腾洗炼已停用", self._page.retired_notice_text())
 
-    def test_两个开关都选不了(self):
-        self.assertFalse(self._page.enabled_switch().isEnabled())
+    def test_洗炼开关选不了(self):
+        # 总开关要能开：同一节里还有擂鼓招募。
+        self.assertTrue(self._page.enabled_switch().isEnabled())
         self.assertFalse(self._page.reforge_switch().isEnabled())
 
     def test_下面的内容也选不了(self):
-        self.assertFalse(self._page.body_widget().isEnabled())
         self.assertFalse(self._page.reforge_body_widget().isEnabled())
 
 

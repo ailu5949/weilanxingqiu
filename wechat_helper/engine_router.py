@@ -57,6 +57,9 @@ from wechat_helper.campaign_workflow import (
     ACTIVE_STATES as _CAMPAIGN_ACTIVE, CAMPAIGN_STATES, ESCAPE_ACTIONS as _CAMPAIGN_ESCAPES,
 )
 from wechat_helper.misc_workflow import MISC_STATES
+from wechat_helper.drum_workflow import (
+    DRUM_STATES, ENTRY_STATES as _DRUM_ENTRY, ESCAPE_ACTIONS as _DRUM_ESCAPES,
+)
 from wechat_helper.page_signatures import UNKNOWN_STATE
 from wechat_helper.policy.invite_policy import invites_apply
 from wechat_helper.policy.mine_policy import MineBadge, MineSnapshot, detour_due
@@ -92,6 +95,7 @@ _CLAIMED_STATES = {
     "invite": INVITE_STATES,
     "relogin": RELOGIN_STATES,
     "campaign": CAMPAIGN_STATES,
+    "drum": DRUM_STATES,
 }
 
 #: 孤儿页面里能自己走出去的那一类：杂项任务引擎知道这几页各自怎么退
@@ -110,6 +114,7 @@ _ESCAPE_ACTIONS = {
     **_DAILY_ESCAPES,
     **_INVITE_ESCAPES,
     **_CAMPAIGN_ESCAPES,
+    **_DRUM_ESCAPES,
 }
 
 #: 孤儿自愈最多点几下。杂项引擎的逃生动作**故意不吃它自己那份预算**（预算耗尽
@@ -175,6 +180,7 @@ class EngineRouter:
         misc_active: bool = False,
         relogin_engine=None,
         campaign_engine=None,
+        drum_engine=None,
         controller=None,
         today=date.today,
     ) -> None:
@@ -194,6 +200,9 @@ class EngineRouter:
         #: 自动推主线历史关卡。开着时独占，直到它自己停下。
         self._campaign = campaign_engine
         self._campaign_intent: tuple[str, str, int] | None = None
+        #: 杂项任务·擂鼓招募。开着且没做完时优先于合作与日常。
+        self._drum = drum_engine
+        self._drum_intent: tuple[str, str, int] | None = None
         #: 暂停用。**只在孤儿页面上用得到**——其余暂停都由各引擎自己发起。
         #: 允许为 `None`（不少测试直接拼装 router），那时孤儿只记日志不暂停。
         self._controller = controller
@@ -456,6 +465,7 @@ class EngineRouter:
         coop_ticket=None,
         campaign_battle=None,
         campaign_page=None,
+        drum_page=None,
     ) -> ActionIntent | None:
         # 合作待机页的红点读数，**按帧记在这里、由 `_team_step` 取**——与 `_hero_detail`
         # 同一路数，`_team_step` 有三处调用，每加一个参数就改三处，漏一处就是间歇性失效。
@@ -490,6 +500,20 @@ class EngineRouter:
                 if intent is not None:
                     self._handoff = (intent.state, intent.state_version)
                 return intent
+
+        if self._drum is not None:
+            self._drum.observe(state)
+            if self._drum_only_done(state):
+                if self._controller is not None:
+                    self._controller.pause("pause_drum_done")
+                # 再按一次开始就重新招一趟。
+                self._drum.reset_run()
+                self._handoff = (state, self._team.state_version)
+                return None
+            if state in DRUM_STATES or (
+                self._drum.active and not self._drum.done and state in _DRUM_ENTRY
+            ):
+                return self._step_drum(state, confidence, drum_page)
 
         if self._campaign is not None:
             self._campaign.observe(state)
@@ -604,6 +628,28 @@ class EngineRouter:
             state, confidence, lobby, cards, battle, recruit, member_waiting, result,
             invite_dialog,
         )
+
+    # ------------------------------------------------------- 擂鼓招募
+
+    @property
+    def drum_engine(self):
+        return self._drum
+
+    def _drum_only_done(self, state: str) -> bool:
+        """只开了擂鼓招募、它又做完了：暂停而不是干耗着。"""
+        return (
+            self._drum.enabled and not self._drum.active and state != UNKNOWN_STATE
+            and not (self._coop_enabled or self._daily_enabled or self._misc_only)
+            and not (self._campaign is not None and self._campaign.enabled)
+        )
+
+    def _step_drum(self, state, confidence, page):
+        intent = self._drum.step(state, confidence, page)
+        self._handoff = (state, self._drum.state_version)
+        if intent is not None:
+            self._handoff = (intent.state, intent.state_version)
+            self._drum_intent = self._handoff_key(intent)
+        return intent
 
     # ------------------------------------------------------- 主线历史关卡
 
@@ -752,6 +798,8 @@ class EngineRouter:
             running.append("relogin")
         if self._campaign is not None:
             running.append("campaign")
+        if self._drum is not None:
+            running.append("drum")
         if self._invite is not None and invites_apply(
             accept_enabled=self._accept_battle_invite,
             coop_enabled=self._coop_running,
@@ -1131,6 +1179,10 @@ class EngineRouter:
             # router 自己换路的那两下：不计数，也不回填给任何引擎（它们没发过这一下）。
             return
         self._count_click(intent, outcome)
+        if self._drum is not None and self._handoff_key(intent) == self._drum_intent:
+            self._drum_intent = None
+            self._drum.notify_result(intent, outcome)
+            return
         if self._campaign is not None and self._handoff_key(intent) == self._campaign_intent:
             self._campaign_intent = None
             self._campaign.notify_result(intent, outcome)

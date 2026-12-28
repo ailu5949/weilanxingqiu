@@ -151,6 +151,10 @@ _EXPECTED_STATE_FILES = (
     ("CAMPAIGN_REWARD", "历史关卡/留出_恭喜获得_盖在列表.png"),
     ("CAMPAIGN_BATTLE", "历史关卡/留出_234506.png"),
     ("MAIN_DEFEAT", "历史关卡/主线失败_472.png"),
+    # 杂项任务·擂鼓招募。
+    ("SHOP_RECRUIT", "擂鼓招募/商城页.png"),
+    ("DRUM_ANIMATION", "擂鼓招募/招募动画.png"),
+    ("DRUM_RESULT", "擂鼓招募/累计获得.png"),
     ("MINE_NO_COMPASS", "矿鼠之家/没有任何罗盘.png"),
     # 兑换黄金罗盘那条支线的两页，都是盖在矿区页之上的弹框。
     (

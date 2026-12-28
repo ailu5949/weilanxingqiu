@@ -227,6 +227,7 @@ def report_misc_tasks(settings) -> None:
     from wechat_helper.reforge_detector import ReforgeDetector
 
     print("杂项任务")
+    print("  擂鼓招募：" + ("开（先招到招募券不足 10 张，再做别的）" if settings.drum_active else "关"))
     from wechat_helper.config import TOTEM_REFORGE_RETIRED, TOTEM_REFORGE_RETIRED_NOTICE
 
     if TOTEM_REFORGE_RETIRED:

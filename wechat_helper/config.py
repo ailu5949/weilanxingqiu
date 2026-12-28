@@ -285,6 +285,12 @@ class MiscTaskSettings:
     #: 配置里原本开着图腾洗炼、却因 `TOTEM_REFORGE_RETIRED` 被按关处理。只用来
     #: 提示（启动时说一句），不驱动任何行为。
     retired_requested: bool = False
+    #: 杂项任务 → 擂鼓招募。一次性任务：招到券不足为止，做完其余功能照常。
+    drum_recruit: bool = False
+
+    @property
+    def drum_active(self) -> bool:
+        return self.enabled and self.drum_recruit
 
     @property
     def active(self) -> bool:
@@ -378,6 +384,12 @@ TOTEM_REFORGE_RETIRED_NOTICE = "图腾洗炼已停用：官方已改版，配置
 
 def _parse_misc_tasks(value: object) -> MiscTaskSettings:
     """解析并校验「杂项任务」。**整节可缺 = 整块关掉。**"""
+    drum = False
+    if isinstance(value, dict) and value.get("启用") is True and "擂鼓招募" in value:
+        section = value["擂鼓招募"]
+        if not isinstance(section, dict) or not isinstance(section.get("启用"), bool):
+            raise ConfigError(f"用户设置的「{_MISC_SECTION} → 擂鼓招募 → 启用」必须是 true 或 false")
+        drum = section["启用"]
     if TOTEM_REFORGE_RETIRED:
         requested = (
             isinstance(value, dict)
@@ -385,7 +397,7 @@ def _parse_misc_tasks(value: object) -> MiscTaskSettings:
             and isinstance(value.get("图腾洗炼"), dict)
             and value["图腾洗炼"].get("启用") is True
         )
-        return MiscTaskSettings(retired_requested=requested)
+        return MiscTaskSettings(enabled=drum, drum_recruit=drum, retired_requested=requested)
     if value is None:
         return MiscTaskSettings()
     if not isinstance(value, dict):
@@ -396,7 +408,8 @@ def _parse_misc_tasks(value: object) -> MiscTaskSettings:
     if not enabled:
         # 外层关着时里面不校验——同上。
         return MiscTaskSettings(enabled=False)
-    return MiscTaskSettings(enabled=True, reforge=_parse_totem_reforge(value.get("图腾洗炼")))
+    return MiscTaskSettings(
+        enabled=True, drum_recruit=drum, reforge=_parse_totem_reforge(value.get("图腾洗炼")))
 
 
 #: 抢队节奏能配的范围。**上下限都不是拍脑袋的**：
@@ -1938,7 +1951,7 @@ def _parse_user_config(path: Path, preset_root: Path) -> dict:
 
     if (
         not coop["启用"] and not daily_tasks.enabled and not misc_tasks.active
-        and not campaign.enabled
+        and not campaign.enabled and not misc_tasks.drum_active
     ):
         # 原先这里是「合作模式关掉就报错」，理由写的是「目前只实现了合作模式
         # 这一项」。日常任务落地之后那个理由失效了：只跑采矿是个说得通的配置。

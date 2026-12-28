@@ -51,6 +51,7 @@ from wechat_helper.engine_router import EngineRouter
 from wechat_helper.invite_workflow import INVITE_STATES
 from wechat_helper.relogin_workflow import RELOGIN_STATES
 from wechat_helper.campaign_workflow import CAMPAIGN_STATES
+from wechat_helper.drum_workflow import DRUM_STATES
 from wechat_helper.misc_workflow import MISC_STATES
 from wechat_helper.page_signatures import load_page_signatures
 from wechat_helper.runtime import RuntimeState
@@ -67,7 +68,7 @@ class 每个签名页面都必须有主人Tests(unittest.TestCase):
         页面 = {名 for 名, 签名 in load_page_signatures().items() if 签名.resolves_to is None}
         无主 = 页面 - (
             TEAM_STATES | DAILY_STATES | MISC_STATES | INVITE_STATES | RELOGIN_STATES
-            | CAMPAIGN_STATES
+            | CAMPAIGN_STATES | DRUM_STATES
         )
 
         self.assertEqual(

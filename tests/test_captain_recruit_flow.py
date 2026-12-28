@@ -233,6 +233,7 @@ class EveryFixedPointActionIsRegisteredTests(unittest.TestCase):
         "wechat_helper.guild_workflow",
         "wechat_helper.relogin_workflow",
         "wechat_helper.campaign_workflow",
+        "wechat_helper.drum_workflow",
     )
 
     #: 坐标由意图自带、不查表的动作，不参与本条校验。

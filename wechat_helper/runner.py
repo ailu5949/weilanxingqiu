@@ -233,6 +233,7 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
     from wechat_helper.invite_workflow import InviteEngine
     from wechat_helper.relogin_workflow import ReloginEngine
     from wechat_helper.campaign_workflow import CampaignEngine
+    from wechat_helper.drum_workflow import DrumRecruitEngine
     from wechat_helper.misc_workflow import MiscTaskEngine
     from wechat_helper.daily_progress import CombinedProgress, DailyProgress, role_progress_path
 
@@ -389,6 +390,10 @@ def _build_engine(*, controller, config, slot_point, progress_by_role, stamina=N
             ad_member=config.daily_tasks.guild.ad_member,
             unknown_grace_seconds=config.unknown_grace_seconds,
         ),
+        drum_engine=DrumRecruitEngine(
+            enabled=config.misc_tasks.drum_active,
+            min_confidence=config.min_state_confidence,
+        ),
         misc_engine=MiscTaskEngine(
             controller=controller,
             settings=config.misc_tasks,
@@ -467,6 +472,7 @@ class AutomationRunner:
         battle_ready_detector=None,
         coop_ticket_detector=None,
         campaign_detector=None,
+        drum_detector=None,
         transform=None,
         role_settings=None,
         can_demote_to_member: bool = False,
@@ -487,6 +493,7 @@ class AutomationRunner:
         self._controller = controller
         #: 主线历史关卡的棋盘、红点、关卡号读数。
         self._campaign_detector = campaign_detector
+        self._drum_detector = drum_detector
         self._tracker = tracker
         self._detector = detector
         self._recruit_detector = recruit_detector
@@ -761,6 +768,8 @@ class AutomationRunner:
         from wechat_helper.arena_detector import ArenaDetector
         from wechat_helper.campaign_board import CampaignDetector
         from wechat_helper.campaign_workflow import CAMPAIGN_ACTIONS
+        from wechat_helper.drum_detector import DrumDetector
+        from wechat_helper.drum_workflow import DRUM_ACTIONS
         from wechat_helper.play_hall_detector import PlayHallDetector
         from wechat_helper.guild_detector import GuildDetector
         from wechat_helper.battle_ready_detector import BattleReadyDetector
@@ -961,6 +970,8 @@ class AutomationRunner:
             ACTION_BATTLE_READY,
             # 主线历史关卡。
             *CAMPAIGN_ACTIONS,
+            # 杂项任务·擂鼓招募。
+            *DRUM_ACTIONS,
         )
         forbidden = resolve_forbidden_actions(claim_double_reward=config.claim_double_reward)
 
@@ -1062,6 +1073,7 @@ class AutomationRunner:
             campaign_detector=CampaignDetector.build(
                 hero_detector=hero_detector, star_detector=star_detector
             ),
+            drum_detector=DrumDetector.build(),
             mount_detector=MountSkillDetector.build(),
             mechanism_detector=_build_mechanism_detector(),
             wave_reader=WaveReader.build(),
@@ -1591,6 +1603,11 @@ class AutomationRunner:
                     double_point=raw_page.double_point and self._scale_point(raw_page.double_point),
                 )
 
+        # 招募券够不够，只在按钮所在的两页上读。
+        drum = {}
+        if self._drum_detector is not None and state in ("SHOP_RECRUIT", "DRUM_RESULT"):
+            drum["drum_page"] = self._drum_detector.detect(frame, state)
+
         was_running = self._controller.state is RuntimeState.RUNNING
         intent = self._engine.step(
             state, detection.confidence, lobby, cards, battle, recruit,
@@ -1603,6 +1620,7 @@ class AutomationRunner:
             **({"hero_detail": hero_detail} if self._transform_detector is not None else {}),
             **({"coop_ticket": coop_ticket} if self._coop_ticket_detector is not None else {}),
             **campaign,
+            **drum,
             **({"arena": arena} if self._arena_detector is not None else {}),
             **({"planet": planet, "relic": relic} if self._play_hall_detector is not None else {}),
             **(
