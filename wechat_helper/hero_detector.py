@@ -147,11 +147,35 @@ def looks_like_baishe(rgb: np.ndarray, slot: Region) -> bool:
     return bool(正红.mean() >= _BAISHE_RED_MIN)
 
 
+QINGSHE = "青蛇"
+
+#: 青蛇颜色闸：整格里青绿色（那两条蛇）像素的占比下限。2026-12-28 实机 9 帧两侧棋盘
+#: 逐格量：真青蛇 0.031~0.054，其余占用格最高 0.013。
+_QINGSHE_TEAL_MIN = 0.02
+
+
+def looks_like_qingshe(rgb: np.ndarray, slot: Region) -> bool:
+    """这一格里有没有青蛇那身青绿色。与雷神、白蛇同一条理由：灰度模板不认颜色。"""
+    height, width = rgb.shape[:2]
+    left, top, right, bottom = slot.to_pixels(width, height)
+    块 = rgb[max(0, top) : min(height, bottom), max(0, left) : min(width, right)]
+    if 块.size == 0:
+        return False
+    hsv = cv2.cvtColor(块, cv2.COLOR_RGB2HSV)
+    色相, 饱和, 亮度 = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    青绿 = (色相 >= 60) & (色相 <= 92) & (饱和 > 70) & (亮度 > 150)
+    return bool(青绿.mean() >= _QINGSHE_TEAL_MIN)
+
+
 def color_excluded(rgb: np.ndarray, slot: Region) -> tuple[str, ...]:
     """颜色上不可能站在这一格的英雄；身份识别与星级联合判定共用这一份。"""
     return tuple(
         hero
-        for hero, looks_like in ((LEISHEN, looks_like_leishen), (BAISHE, looks_like_baishe))
+        for hero, looks_like in (
+            (LEISHEN, looks_like_leishen),
+            (BAISHE, looks_like_baishe),
+            (QINGSHE, looks_like_qingshe),
+        )
         if not looks_like(rgb, slot)
     )
 

@@ -78,6 +78,8 @@ class PreflightTests(unittest.TestCase):
             ("幻洛基", 3), ("幻洛基", 4),
             # 2026-11-30 接入白蛇：手上没有 4 星白蛇的画面。
             ("白蛇", 4),
+            # 2026-12-28 合作棋盘接入青蛇：同样没有 4 星的画面。
+            ("青蛇", 4),
         }
         self.assertEqual(
             report["star_class_covered"],
