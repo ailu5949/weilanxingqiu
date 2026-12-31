@@ -422,6 +422,9 @@ ACTION_LEAVE_TEAM = "退队按钮"
 #: 3 下约 5~8 秒。取「次数」而不是「秒数」，是因为点击被门控挡下时不该算数，
 #: 而按秒算分不出「点了没反应」与「压根没点成」。
 MAX_READY_ATTEMPTS = 3
+#: 点了「退队」之后先等这么久，期间什么都不点。原先不等：2 秒后又去点「准备」，
+#: 游戏若弹了确认框会被这一下关掉，页面换得慢也会被打断（实机 2026-12-31 空转 113 圈）。
+LEAVE_SETTLE_SECONDS = 5.0
 #: 队员已经准备好（或非彩虹层本就无需准备）之后，队长这么久还没开战就退队，
 #: 并把这个人的队伍拉黑 `DEFAULT_BLACKLIST_SECONDS` 秒（使用者 2026-12-21）。
 READY_STALL_SECONDS = 30.0
@@ -976,6 +979,11 @@ class TeamWorkflowEngine:
         self._friend_scroll_misses = 0
         #: 这一支队伍里「准备」已经真的点出去几下（见 MAX_READY_ATTEMPTS）。
         self._ready_attempts = 0
+        #: 这一页上「退」已经真的点出去几下、最后一下是什么时候；`leave_stuck` 表示
+        #: 等够了页面还没换（runner 据此留一帧现场）。离开等待页才清零。
+        self._leave_clicks = 0
+        self._leave_clicked_at = 0.0
+        self.leave_stuck = False
         #: 顺手领合作券：已经点出去几下，以及「点满了不再点」那句话说过没有。
         #: 见 `MAX_COOP_TICKET_CLICKS`。
         self._ticket_clicks = 0
@@ -1316,6 +1324,7 @@ class TeamWorkflowEngine:
                 self.session.challenge_started = False
                 self.session.challenge_clicked_at = None
             if state not in ("MEMBER_WAITING", UNKNOWN_STATE):
+                self._reset_leave_ladder()
                 self._ready_since = None
                 self._stall_said = False
             if state == "BATTLE":
@@ -1640,6 +1649,8 @@ class TeamWorkflowEngine:
         """
         from wechat_helper.policy.member_policy import ReadyButton
 
+        if self._leave_clicks:
+            return self._decide_leave_stuck(state, confidence)
         if snapshot is not None and snapshot.button is ReadyButton.CANCEL_READY:
             # **清零只认正面证据**：按钮变成「取消准备」说明先前那一下真的生效
             # 了。不拿「离开这一页」当清零——页面来回切是常态，那样会把预算清成
@@ -1677,6 +1688,31 @@ class TeamWorkflowEngine:
             kind=ActionKind.CLICK_AT,
             point=snapshot.button_point,
         )
+
+    def _decide_leave_stuck(self, state: str, confidence: float) -> ActionIntent | None:
+        """点过「退队」还停在等待页：先等，再换返回箭头，再退一次，最后暂停。"""
+        if self._clock() - self._leave_clicked_at < LEAVE_SETTLE_SECONDS:
+            return None
+        self.leave_stuck = True
+        if self._leave_clicks == 1:
+            logger.warning("点了「退队」页面没换，改点左下返回箭头")
+            return self._make_intent(ACTION_BACK_ARROW, state, confidence)
+        if self._leave_clicks == 2:
+            logger.warning("返回箭头也没退出去，再点一次「退队」")
+            return self._make_intent(ACTION_LEAVE_TEAM, state, confidence)
+        logger.warning("「退队」和返回箭头都没反应，多半游戏卡住了，请重开小程序")
+        self._reset_leave_ladder()  # 恢复运行后从头再试一遍
+        if self._controller is not None:
+            self._controller.pause("pause_leave_team_stuck")
+        return None
+
+    def _reset_leave_ladder(self) -> None:
+        self._leave_clicks = 0
+        self.leave_stuck = False
+
+    def _note_leave_click(self) -> None:
+        self._leave_clicks += 1
+        self._leave_clicked_at = self._clock()
 
     def _ready_stall_check(self, snapshot: MemberWaitingSnapshot | None) -> bool:
         """准备好了（或无需准备）之后是不是已经等满 `READY_STALL_SECONDS`。
@@ -2140,7 +2176,14 @@ class TeamWorkflowEngine:
             # **跟随执行结果**，理由与 `ACTION_JOIN_TEAM` 一字不差：门控拒绝那
             # 一下根本没发出去，与「点了没反应」是两回事，不该吃预算。
             self._ready_attempts += 1
+        elif (
+            intent.action == ACTION_BACK_ARROW
+            and intent.state == "MEMBER_WAITING"
+            and self._leave_clicks
+        ):
+            self._note_leave_click()
         elif intent.action == ACTION_LEAVE_TEAM:
+            self._note_leave_click()
             # 退队之后页面退回合作模式待机页，既有队员路线自己会再去抢一支。
             # **预算要清掉**，否则下一支队伍一进去就直接退队。
             self._ready_attempts = 0

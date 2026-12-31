@@ -62,6 +62,7 @@ PAUSE_REASONS: dict[str, str] = {
     "pause_license_expired": "授权已到期，续费后可继续使用",
     "pause_license_kicked": "这张卡已在别的电脑上激活，本机绑定已解除",
     "pause_license_invalid": "授权校验没通过，请到「授权」页看具体原因",
+    "pause_leave_team_stuck": "「退队」和返回箭头都没反应，多半游戏卡住了，请重开小程序后再按 F8",
     "pause_reforge_dialog_stuck": "洗炼出特效弹框点不掉，连点几下都还停在这一页",
 }
 

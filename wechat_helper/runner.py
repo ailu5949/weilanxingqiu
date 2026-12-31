@@ -83,6 +83,7 @@ from wechat_helper.anomaly_archive import (
     AnomalyArchive,
     HERO as ANOMALY_HERO,
     DIFFICULTY_PICKER as ANOMALY_DIFFICULTY_PICKER,
+    LEAVE_TEAM_STUCK as ANOMALY_LEAVE_TEAM_STUCK,
     SKILL_CARD as ANOMALY_SKILL_CARD,
     STAR as ANOMALY_STAR,
     TOP_BAR_NUMBER as ANOMALY_TOP_BAR_NUMBER,
@@ -1629,6 +1630,13 @@ class AutomationRunner:
                 else {}
             ),
         )
+        if (
+            self._archive is not None
+            and getattr(self._team_engine(), "leave_stuck", False) is True
+        ):
+            # 点了「退队」页面没换：游戏这时弹的是什么（或卡成什么样）只有现场帧说得清。
+            self._archive.note(ANOMALY_LEAVE_TEAM_STUCK, frame, "点了「退队」仍停在等待页")
+
         if was_running and self._controller.state is not RuntimeState.RUNNING:
             # 刚刚因为这一帧而暂停：把现场存下来。日志只能说「认不出」，
             # 说不出「看见了什么」——而那正是排查所需的唯一证据。
