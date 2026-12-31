@@ -342,6 +342,10 @@ ACTION_CLAIM_DOUBLE_REWARD = "双倍奖励按钮"
 #: 自己的「返回」。中间这两页此前整个不在签名表里，于是**开了双倍奖励就每局
 #: 停一次**（实机 2026-08-07 04:55：点完双倍 → UNKNOWN → 20 秒后暂停）。
 ACTION_CONFIRM_DOUBLE_REWARD = "双倍确认按钮"
+#: 没有周卡的号点「双倍奖励」弹的是「购买周卡后可使用双倍奖励」，只点「取消」——
+#: 那个框的「确认」可能走到付费。
+ACTION_CANCEL_WEEKLY_CARD = "周卡提示取消"
+WEEKLY_CARD_STATE = "DOUBLE_REWARD_WEEKLY_CARD"
 #: 强化弹窗中三张卡片的点击动作，下标 0/1/2 对应左/中/右。
 #: **卡片位置不代表技能身份**——选哪张由 `policy.skill_policy` 按优先级决定，
 #: 这里只是把「选中第 N 张」翻译成对应位置的点击。
@@ -466,6 +470,7 @@ MEMBER_IN_TEAM_STATES = frozenset(
         # 领双倍奖励那两页也还在队里，漏掉的话「被请离了」会误判成立。
         "DOUBLE_REWARD_CONFIRM",
         "DOUBLE_REWARD_CLAIMED",
+        "DOUBLE_REWARD_WEEKLY_CARD",
     }
 )
 
@@ -479,7 +484,9 @@ MEMBER_IN_TEAM_STATES = frozenset(
 RESULT_STATES = frozenset({"VICTORY_RESULT", "FAILURE_RESULT"})
 
 #: 领双倍奖励要多走的两页：确认框 →「已获得奖励」页。
-DOUBLE_REWARD_STATES = frozenset({"DOUBLE_REWARD_CONFIRM", "DOUBLE_REWARD_CLAIMED"})
+DOUBLE_REWARD_STATES = frozenset(
+    {"DOUBLE_REWARD_CONFIRM", "DOUBLE_REWARD_CLAIMED", WEEKLY_CARD_STATE}
+)
 
 #: 一局的**结算段落**：从结算页到领完双倍为止，全都还算这一局。
 #:
@@ -624,6 +631,7 @@ TEAM_STATES = (
             "FAILURE_RESULT",
             "DOUBLE_REWARD_CONFIRM",
             "DOUBLE_REWARD_CLAIMED",
+            "DOUBLE_REWARD_WEEKLY_CARD",
         }
     )
     | INVITE_DIALOG_STATES
@@ -686,6 +694,7 @@ FINISH_IN_PLACE_STATES = (
             "FAILURE_RESULT",
             "DOUBLE_REWARD_CONFIRM",
             "DOUBLE_REWARD_CLAIMED",
+            "DOUBLE_REWARD_WEEKLY_CARD",
         }
     )
     | frozenset(UPGRADE_STATES)
@@ -915,6 +924,8 @@ class TeamWorkflowEngine:
         self._min_confidence = min_confidence
         self._team_mode = team_mode
         self._claim_double_reward = claim_double_reward
+        #: 弹过「购买周卡后可使用双倍奖励」。本次运行不再点双倍；不随会话与换玩法清零。
+        self._double_needs_weekly_card = False
         #: 体力计数器（`policy.stamina_policy.StaminaTracker`）。
         #:
         #: **`None` 时这道闸整个不存在**，行为与加它之前一字不差——直接构造
@@ -1570,6 +1581,8 @@ class TeamWorkflowEngine:
             return self._decide_double_reward_confirm(state, confidence)
         if state == "DOUBLE_REWARD_CLAIMED":
             return self._return_to_lobby(state, confidence, result)
+        if state == WEEKLY_CARD_STATE:
+            return self._decide_weekly_card(state, confidence)
         return None
 
     def _decide_member_join(
@@ -1632,6 +1645,8 @@ class TeamWorkflowEngine:
             return self._decide_double_reward_confirm(state, confidence)
         if state == "DOUBLE_REWARD_CLAIMED":
             return self._return_to_lobby(state, confidence, result)
+        if state == WEEKLY_CARD_STATE:
+            return self._decide_weekly_card(state, confidence)
         return None
 
     def _decide_member_waiting(
@@ -3164,7 +3179,9 @@ class TeamWorkflowEngine:
             # 结论在匹配那一刻就定好了——这一页读不到体力（实测 0/4），
             # 留到这时只能靠推算。
             claim_double_reward=(
-                self._claim_double_reward and self.session.double_reward_affordable
+                self._claim_double_reward
+                and self.session.double_reward_affordable
+                and not self._double_needs_weekly_card
             ),
             already_claimed=self.session.double_reward_claimed,
             snapshot=result,
@@ -3289,6 +3306,13 @@ class TeamWorkflowEngine:
         点成功了页面就变成「已获得奖励」，这一支自然不再进来。
         """
         return self._make_intent(ACTION_CONFIRM_DOUBLE_REWARD, state, confidence)
+
+    def _decide_weekly_card(self, state: str, confidence: float) -> ActionIntent:
+        """周卡提示框：点「取消」回结算页，本次运行不再点双倍。"""
+        if not self._double_needs_weekly_card:
+            self._double_needs_weekly_card = True
+            logger.warning("双倍奖励要先买周卡：本次运行不再点「双倍奖励」")
+        return self._make_intent(ACTION_CANCEL_WEEKLY_CARD, state, confidence)
 
     def _return_to_lobby(
         self, state: str, confidence: float, result: ResultSnapshot | None

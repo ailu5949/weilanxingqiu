@@ -111,6 +111,7 @@ _EXPECTED_STATE_FILES = (
     # 「双倍奖励」弹出确认框 → UNKNOWN → 20 秒宽限过后 pause_unknown_state。
     ("DOUBLE_REWARD_CONFIRM", "双倍1.png"),
     ("DOUBLE_REWARD_CLAIMED", "双倍2.png"),
+    ("DOUBLE_REWARD_WEEKLY_CARD", "周卡提示_购买周卡后可使用双倍.png"),
     # 首页：关掉任何子页面都会回到这里，是误操作后的兜底恢复起点。
     ("HOME", "windows图10_游戏主页面.png"),
     # 以下四个是队员路线。MEMBER_WAITING 与 TEAM_READY 版式极像（同位置的

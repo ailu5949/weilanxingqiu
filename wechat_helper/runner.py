@@ -712,6 +712,7 @@ class AutomationRunner:
             ACTION_OPEN_INVITE_LIST,
             ACTION_CLAIM_DOUBLE_REWARD,
             ACTION_CONFIRM_DOUBLE_REWARD,
+            ACTION_CANCEL_WEEKLY_CARD,
             ACTION_CLOSE_CHEST,
             ACTION_PUBLISH_RECRUIT,
             ACTION_OPEN_UPGRADE,
@@ -842,6 +843,8 @@ class AutomationRunner:
             ACTION_CLAIM_DOUBLE_REWARD,
             # 领双倍是三页：结算页点双倍 → 确认框点确认 → 奖励页点返回。
             ACTION_CONFIRM_DOUBLE_REWARD,
+            # 没周卡时弹的提示框，只点「取消」。
+            ACTION_CANCEL_WEEKLY_CARD,
             ACTION_REFRESH_UPGRADE,
             ACTION_SUMMON,
             ACTION_SUMMON_FAST,
